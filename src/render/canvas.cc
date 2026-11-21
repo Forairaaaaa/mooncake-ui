@@ -1,0 +1,122 @@
+#include "mooncake_ui/render/canvas.h"
+
+#include <algorithm>
+#include <limits>
+#include <memory>
+
+namespace mcui::render {
+
+Canvas::Canvas(DisplayList& list, const Rect& viewport)
+    : list_(list), viewport_(viewport), clip_(viewport) {}
+
+void Canvas::SetLayer(uint8_t z_layer) { z_layer_ = z_layer; }
+void Canvas::SetClip(const Rect& clip) { clip_ = viewport_.Intersect(clip); }
+void Canvas::ResetClip() { clip_ = viewport_; }
+
+DrawCmd Canvas::MakeCommand(uint32_t id, CmdType type, const Rect& bounds, Color color,
+                            const Rect& dirty_hint) const {
+  return {.id = id,
+          .z_layer = z_layer_,
+          .type = type,
+          .bounds = bounds,
+          .clip = clip_,
+          .dirty_hint = dirty_hint,
+          .color = color};
+}
+
+Rect Canvas::GeometryBounds(int left, int top, int right, int bottom) const {
+  constexpr int kMin = std::numeric_limits<int16_t>::min();
+  constexpr int kMax = std::numeric_limits<int16_t>::max();
+  if (left < kMin || top < kMin || right - left > kMax || bottom - top > kMax) {
+    left = std::max<int>(left, viewport_.x);
+    top = std::max<int>(top, viewport_.y);
+    right = std::min(right, static_cast<int>(viewport_.x) + viewport_.width);
+    bottom = std::min(bottom, static_cast<int>(viewport_.y) + viewport_.height);
+  }
+  if (left >= right || top >= bottom) {
+    return {};
+  }
+  return {static_cast<int16_t>(left), static_cast<int16_t>(top), static_cast<int16_t>(right - left),
+          static_cast<int16_t>(bottom - top)};
+}
+
+bool Canvas::Clear(uint32_t id, Color color) { return FillRect(id, viewport_, color); }
+
+bool Canvas::FillRect(uint32_t id, const Rect& rect, Color color, const Rect& dirty_hint) {
+  DrawCmd cmd = MakeCommand(id, CmdType::kFillRect, rect, color, dirty_hint);
+  cmd.opaque = color.a == 255;
+  return !rect.Empty() && list_.Push(cmd);
+}
+
+bool Canvas::RoundRect(uint32_t id, const Rect& rect, int16_t radius, Color fill_color,
+                       int16_t border_width, Color border_color, const Rect& dirty_hint) {
+  DrawCmd cmd = MakeCommand(id, CmdType::kRoundRect, rect, fill_color, dirty_hint);
+  cmd.opaque = radius <= 0 && fill_color.a == 255 && (border_width <= 0 || border_color.a == 255);
+  std::construct_at(&cmd.payload.round_rect,
+                    decltype(cmd.payload.round_rect){radius, border_width, border_color});
+  return !rect.Empty() && list_.Push(cmd);
+}
+
+bool Canvas::Line(uint32_t id, Point p0, Point p1, int16_t thickness, Color color,
+                  const Rect& dirty_hint) {
+  if (thickness <= 0) {
+    return false;
+  }
+  const int pad = thickness / 2;
+  const Rect bounds =
+      GeometryBounds(std::min(p0.x, p1.x) - pad, std::min(p0.y, p1.y) - pad,
+                     std::max(p0.x, p1.x) + pad + 1, std::max(p0.y, p1.y) + pad + 1);
+  DrawCmd cmd = MakeCommand(id, CmdType::kLine, bounds, color, dirty_hint);
+  std::construct_at(&cmd.payload.line, decltype(cmd.payload.line){p0, p1, thickness});
+  return !bounds.Empty() && list_.Push(cmd);
+}
+
+bool Canvas::Arc(uint32_t id, Point center, int16_t radius, int16_t thickness, int16_t start_deg_10,
+                 int16_t end_deg_10, Color color, const Rect& dirty_hint) {
+  if (radius < 0 || thickness <= 0) {
+    return false;
+  }
+  const int extent = radius + thickness / 2;
+  const Rect bounds = GeometryBounds(center.x - extent, center.y - extent, center.x + extent + 1,
+                                     center.y + extent + 1);
+  DrawCmd cmd = MakeCommand(id, CmdType::kArc, bounds, color, dirty_hint);
+  std::construct_at(&cmd.payload.arc,
+                    decltype(cmd.payload.arc){center, radius, thickness, start_deg_10, end_deg_10});
+  return !bounds.Empty() && list_.Push(cmd);
+}
+
+bool Canvas::Text(uint32_t id, Point origin, const char* str, uint8_t scale, Color color,
+                  const Rect& dirty_hint) {
+  if (str == nullptr || scale == 0) {
+    return false;
+  }
+  decltype(DrawCmd{}.payload.text) text{
+      .origin = origin, .scale = scale, .text_len = 0, .text = {}};
+  while (text.text_len < sizeof(text.text) && str[text.text_len] != '\0') {
+    text.text[text.text_len] = str[text.text_len];
+    ++text.text_len;
+  }
+  if (text.text_len == 0) {
+    return false;
+  }
+  const Rect bounds = GeometryBounds(origin.x, origin.y, origin.x + (text.text_len * 6 - 1) * scale,
+                                     origin.y + 7 * scale);
+  DrawCmd cmd = MakeCommand(id, CmdType::kText, bounds, color, dirty_hint);
+  std::construct_at(&cmd.payload.text, text);
+  return !bounds.Empty() && list_.Push(cmd);
+}
+
+bool Canvas::Blit(uint32_t id, Point dst, const uint16_t* pixels, int16_t src_w, int16_t src_h,
+                  int16_t src_stride, bool opaque, const Rect& dirty_hint) {
+  if (pixels == nullptr || src_w <= 0 || src_h <= 0 || src_stride < src_w) {
+    return false;
+  }
+  const Rect bounds{dst.x, dst.y, src_w, src_h};
+  DrawCmd cmd = MakeCommand(id, CmdType::kBlit, bounds, {}, dirty_hint);
+  cmd.opaque = opaque;
+  std::construct_at(&cmd.payload.blit,
+                    decltype(cmd.payload.blit){pixels, src_w, src_h, src_stride, dst});
+  return list_.Push(cmd);
+}
+
+}

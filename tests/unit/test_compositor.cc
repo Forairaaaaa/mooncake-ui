@@ -1,0 +1,379 @@
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <iostream>
+#include <string>
+
+#include "headless_backend.h"
+#include "mooncake_ui/render/canvas.h"
+#include "mooncake_ui/render/compositor.h"
+#include "mooncake_ui/render/software_rasterizer.h"
+
+namespace {
+
+using mcui::backend::HeadlessBackend;
+using namespace mcui::render;
+
+#define CHECK(...)                                                              \
+  do {                                                                          \
+    if (!(__VA_ARGS__)) {                                                       \
+      std::cerr << __func__ << ':' << __LINE__ << ": " << #__VA_ARGS__ << '\n'; \
+      return false;                                                             \
+    }                                                                           \
+  } while (false)
+
+constexpr Color kBlack = Color::FromHex(0x000000);
+constexpr Color kWhite = Color::FromHex(0xffffff);
+constexpr Color kRed = Color::FromHex(0xff0000);
+constexpr Color kBlue = Color::FromHex(0x0000ff);
+constexpr Color kClear = Color::FromHex(0x183452);
+constexpr uint16_t kSentinel = 0x76fa;
+constexpr Rect kScreen{0, 0, 79, 57};
+
+uint16_t Pixel(const HeadlessBackend& backend, int x, int y) {
+  return backend.Framebuffer()[y * backend.Caps().width + x];
+}
+
+bool SamePixels(const HeadlessBackend& direct, const HeadlessBackend& strip) {
+  return direct.FramebufferPixelCount() == strip.FramebufferPixelCount() &&
+         std::memcmp(direct.Framebuffer(), strip.Framebuffer(),
+                     direct.FramebufferPixelCount() * sizeof(uint16_t)) == 0;
+}
+
+class CircleMask : public IMaskSpanProvider {
+ public:
+  Span RowSpan(int16_t y) const override {
+    constexpr int16_t kCenterX = 39;
+    constexpr int16_t kCenterY = 28;
+    constexpr int16_t kRadius = 24;
+    const int dy = y - kCenterY;
+    if (dy * dy > kRadius * kRadius) {
+      return {};
+    }
+    int dx = 0;
+    while ((dx + 1) * (dx + 1) + dy * dy <= kRadius * kRadius) {
+      ++dx;
+    }
+    return {static_cast<int16_t>(kCenterX - dx), static_cast<int16_t>(kCenterX + dx + 1)};
+  }
+};
+
+bool SubmitScene(DisplayList& list, bool updated, const uint16_t* sprite) {
+  list.Clear();
+  Canvas canvas(list, kScreen);
+  canvas.SetLayer(8);
+  if (!canvas.FillRect(1, {1, 1, 8, 3}, Color::FromHex(0xffffff, 128))) {
+    return false;
+  }
+  canvas.SetLayer(2);
+  canvas.SetClip({5, 4, 70, 49});
+  if (!canvas.FillRect(2, {1, 1, 6, 7}, kBlack) ||
+      !canvas.RoundRect(3, {5, 7, 24, 17}, 5, kRed, 2, kWhite) ||
+      !canvas.Line(4, {-2, 23}, {67, 40}, 3, kBlue) ||
+      !canvas.Arc(5, {38, 22}, 15, 3, 2700, 4000, kWhite) ||
+      !canvas.Text(6, {7, 46}, "L1 5x7", 1, kWhite) || !canvas.Blit(7, {67, 28}, sprite, 2, 2, 3)) {
+    return false;
+  }
+  canvas.ResetClip();
+  if (updated) {
+    return canvas.FillRect(9, {52, 2, 14, 8}, Color::FromHex(0x11ff11, 96));
+  }
+  return canvas.FillRect(8, {61, 46, 18, 11}, kRed);
+}
+
+bool BuffersMatchWithEmptyDeleteAndAlpha(PixelFormat format) {
+  constexpr int16_t kDirectStride = 82;
+  constexpr int16_t kTileWidth = 31;
+  constexpr int16_t kTileHeight = 16;
+  constexpr int16_t kTileStride = 34;
+  const DisplayCaps caps{.width = kScreen.width,
+                         .height = kScreen.height,
+                         .align_x = 4,
+                         .align_y = 2,
+                         .format = format};
+  const PixelFormat secondary_format =
+      format == PixelFormat::kRgb565 ? PixelFormat::kRgb565Swapped : PixelFormat::kRgb565;
+  std::array<uint16_t, kDirectStride * kScreen.height> direct_pixels;
+  std::array<uint16_t, kTileStride * kTileHeight> strip_pixels;
+  std::array<uint16_t, kTileStride * kTileHeight> second_pixels;
+  direct_pixels.fill(kSentinel);
+  strip_pixels.fill(kSentinel);
+  second_pixels.fill(kSentinel);
+
+  std::array<DrawCmd, 16> direct_previous{};
+  std::array<DrawCmd, 16> strip_previous{};
+  std::array<DrawCmd, 16> commands{};
+  DisplayList list(commands.data(), commands.size());
+
+  HeadlessBackend direct_backend(caps);
+  HeadlessBackend strip_backend(caps);
+  SoftwareRasterizer rasterizer;
+  Compositor direct(
+      direct_backend, rasterizer,
+      {.primary_surface = {direct_pixels.data(), caps.width, caps.height, kDirectStride, format},
+       .prev_cmd_storage = direct_previous.data(),
+       .prev_cmd_capacity = direct_previous.size(),
+       .clear_color = kClear,
+       .dirty_config = {.merge_overhead_px = 0}});
+  Compositor strip(
+      strip_backend, rasterizer,
+      {.mode = RenderMode::kPartialStrip,
+       .primary_surface = {strip_pixels.data(), kTileWidth, kTileHeight, kTileStride, format},
+       .secondary_surface = {second_pixels.data(), kTileWidth, kTileHeight, kTileStride,
+                             secondary_format},
+       .prev_cmd_storage = strip_previous.data(),
+       .prev_cmd_capacity = strip_previous.size(),
+       .clear_color = kClear,
+       .dirty_config = {.merge_overhead_px = 0}});
+  const uint16_t clear =
+      format == PixelFormat::kRgb565 ? kClear.ToRgb565() : kClear.ToRgb565Swapped();
+  CHECK(direct.RenderFrame(list).full_frame && strip.RenderFrame(list).full_frame);
+  CHECK(SamePixels(direct_backend, strip_backend));
+  CHECK(Pixel(strip_backend, 0, 0) == clear);
+  CHECK(strip_backend.PresentCallCount() == 12 && direct_backend.PresentCallCount() == 1);
+  CHECK(second_pixels[0] != kSentinel);
+  CHECK(direct_pixels[kScreen.width] == kSentinel && strip_pixels[kTileWidth] == kSentinel &&
+        second_pixels[kTileWidth] == kSentinel);
+
+  std::array<uint16_t, 6> sprite{0x07e0, 0x001f, kSentinel, 0xffe0, 0xf800, kSentinel};
+  CHECK(SubmitScene(list, false, sprite.data()));
+  const auto first_scene = direct.RenderFrame(list);
+  CHECK(first_scene.dirty_pixels == strip.RenderFrame(list).dirty_pixels);
+  CHECK(SamePixels(direct_backend, strip_backend));
+  CHECK(Pixel(strip_backend, 63, 52) ==
+        (format == PixelFormat::kRgb565 ? kRed.ToRgb565() : kRed.ToRgb565Swapped()));
+  constexpr auto kGreen = Color::FromHex(0x00ff00);
+  CHECK(Pixel(strip_backend, 67, 28) ==
+        (format == PixelFormat::kRgb565 ? kGreen.ToRgb565() : kGreen.ToRgb565Swapped()));
+
+  CHECK(SubmitScene(list, true, sprite.data()));
+  const auto direct_stats = direct.RenderFrame(list);
+  const auto strip_stats = strip.RenderFrame(list);
+  CHECK(!direct_stats.full_frame && direct_stats.dirty_pixels == strip_stats.dirty_pixels);
+  CHECK(SamePixels(direct_backend, strip_backend));
+  CHECK(Pixel(strip_backend, 63, 52) == clear);
+
+  const auto present = strip_backend.PresentCallCount();
+  const auto begin = strip_backend.BeginFrameCount();
+  const auto end = strip_backend.EndFrameCount();
+  const auto unchanged = strip.RenderFrame(list);
+  CHECK(unchanged.dirty_pixels == 0 && unchanged.cmd_count == 0 && !unchanged.full_frame);
+  CHECK(direct.RenderFrame(list).dirty_rect_count == 0);
+  CHECK(begin == strip_backend.BeginFrameCount() && end == strip_backend.EndFrameCount() &&
+        present == strip_backend.PresentCallCount());
+  CHECK(direct_backend.BeginFrameCount() == 3 && direct_backend.EndFrameCount() == 3 &&
+        direct_backend.PresentCallCount() ==
+            1 + first_scene.dirty_rect_count + direct_stats.dirty_rect_count);
+
+  sprite[0] = 0xffff;
+  direct.Invalidate({67, 28, 2, 2});
+  strip.Invalidate({67, 28, 2, 2});
+  CHECK(direct.RenderFrame(list).dirty_pixels == strip.RenderFrame(list).dirty_pixels);
+  CHECK(SamePixels(direct_backend, strip_backend) && Pixel(strip_backend, 67, 28) == 0xffff);
+  list.Clear();
+  CHECK(direct.RenderFrame(list).dirty_pixels == strip.RenderFrame(list).dirty_pixels);
+  CHECK(SamePixels(direct_backend, strip_backend) && Pixel(strip_backend, 67, 28) == clear);
+  return true;
+}
+
+bool RespectsMaskAndTargetClipping() {
+  CircleMask mask;
+  const DisplayCaps caps{.width = kScreen.width, .height = kScreen.height, .mask = &mask};
+  std::array<uint16_t, kScreen.Area()> direct_pixels;
+  std::array<uint16_t, 17 * 7> strip_pixels;
+  direct_pixels.fill(kSentinel);
+  strip_pixels.fill(kSentinel);
+  std::array<DrawCmd, 4> previous_a{};
+  std::array<DrawCmd, 4> previous_b{};
+  std::array<DrawCmd, 4> commands{};
+  DisplayList list(commands.data(), commands.size());
+  Canvas canvas(list, kScreen);
+  CHECK(canvas.Clear(1, kBlue));
+  CHECK(canvas.FillRect(2, {8, 17, 70, 12}, Color::FromHex(0xffffff, 128)));
+
+  SoftwareRasterizer rasterizer;
+  HeadlessBackend direct_backend(caps);
+  HeadlessBackend strip_backend(caps);
+  Compositor direct(direct_backend, rasterizer,
+                    {.primary_surface = {direct_pixels.data(), caps.width, caps.height, caps.width},
+                     .prev_cmd_storage = previous_a.data(),
+                     .prev_cmd_capacity = previous_a.size()});
+  Compositor strip(strip_backend, rasterizer,
+                   {.mode = RenderMode::kPartialStrip,
+                    .primary_surface = {strip_pixels.data(), 17, 7, 17},
+                    .prev_cmd_storage = previous_b.data(),
+                    .prev_cmd_capacity = previous_b.size()});
+
+  CHECK(direct.RenderFrame(list).full_frame && strip.RenderFrame(list).full_frame);
+  CHECK(SamePixels(direct_backend, strip_backend));
+  for (int16_t y = 0; y < caps.height; ++y) {
+    const Span span = mask.RowSpan(y);
+    for (int x = 0; x < caps.width; ++x) {
+      const bool visible = x >= span.x_min && x < span.x_max;
+      const int index = y * caps.width + x;
+      CHECK(visible ? direct_pixels[index] != kSentinel : direct_pixels[index] == kSentinel);
+      CHECK(visible ? Pixel(strip_backend, x, y) != 0 : Pixel(strip_backend, x, y) == 0);
+    }
+  }
+
+  std::array<uint16_t, 35> offset_pixels;
+  offset_pixels.fill(kSentinel);
+  const Surface offset{offset_pixels.data(), 5, 5, 7, PixelFormat::kRgb565Swapped};
+  rasterizer.FillRectRaw(offset, {37, 2}, {38, 1, 8, 5}, kBlue, &mask);
+  for (int y = 0; y < 5; ++y) {
+    const Span span = mask.RowSpan(static_cast<int16_t>(y + 2));
+    for (int x = 0; x < 7; ++x) {
+      const bool painted = y < 4 && x >= 1 && x < 5 && x + 37 >= span.x_min && x + 37 < span.x_max;
+      CHECK(offset_pixels[y * 7 + x] == (painted ? kBlue.ToRgb565Swapped() : kSentinel));
+    }
+  }
+  return true;
+}
+
+class CountingRasterizer : public SoftwareRasterizer {
+ public:
+  void FillRectRaw(const Surface& target, const Point& origin, const Rect& clip, Color color,
+                   const IMaskSpanProvider* mask) override {
+    ++clears;
+    SoftwareRasterizer::FillRectRaw(target, origin, clip, color, mask);
+  }
+
+  void Draw(const Surface& target, const Point& origin, const Rect& clip, const DrawCmd& cmd,
+            const IMaskSpanProvider* mask) override {
+    ++draws;
+    SoftwareRasterizer::Draw(target, origin, clip, cmd, mask);
+  }
+
+  int clears = 0;
+  int draws = 0;
+};
+
+bool CullsByDrawOrderWithoutClearing() {
+  std::array<uint16_t, kScreen.Area()> pixels{};
+  std::array<DrawCmd, 8> previous{};
+  std::array<DrawCmd, 8> commands{};
+  DisplayList list(commands.data(), commands.size());
+  Canvas canvas(list, kScreen);
+  canvas.SetLayer(10);
+  CHECK(canvas.FillRect(1, {4, 4, 8, 8}, Color::FromHex(0xffffff, 128)));
+  canvas.SetLayer(3);
+  CHECK(canvas.Clear(2, kBlue));
+  canvas.SetLayer(8);
+  CHECK(canvas.Clear(3, kBlack));
+  canvas.SetLayer(0);
+  CHECK(canvas.FillRect(4, {1, 1, 10, 10}, kRed));
+
+  CountingRasterizer rasterizer;
+  HeadlessBackend backend({.width = kScreen.width, .height = kScreen.height});
+  Compositor compositor(
+      backend, rasterizer,
+      {.primary_surface = {pixels.data(), kScreen.width, kScreen.height, kScreen.width},
+       .prev_cmd_storage = previous.data(),
+       .prev_cmd_capacity = previous.size(),
+       .clear_color = kRed});
+  const auto stats = compositor.RenderFrame(list);
+  CHECK(stats.culled_cmds == 2 && rasterizer.clears == 0 && rasterizer.draws == 2);
+  CHECK(Pixel(backend, 3, 5) == kBlack.ToRgb565());
+  CHECK(Pixel(backend, 4, 5) == Color::FromHex(0x808080).ToRgb565());
+
+  CHECK(list.Push({.id = 5,
+                   .z_layer = 20,
+                   .type = CmdType::kBlit,
+                   .opaque = true,
+                   .bounds = kScreen,
+                   .clip = kScreen,
+                   .payload = {.blit = {}}}));
+  compositor.InvalidateAll();
+  CHECK(compositor.RenderFrame(list).culled_cmds == 2);
+  CHECK(Pixel(backend, 3, 5) == kBlack.ToRgb565());
+  return true;
+}
+
+bool HandlesHistoryOverflowAndInvalidSurfaces() {
+  std::array<uint16_t, 64> pixels{};
+  std::array<DrawCmd, 2> guarded_history{DrawCmd{.id = 900}, DrawCmd{.id = 901}};
+  std::array<DrawCmd, 2> commands{};
+  DisplayList list(commands.data(), commands.size());
+  Canvas canvas(list, {0, 0, 8, 8});
+  CHECK(canvas.FillRect(1, {0, 0, 5, 5}, kRed) && canvas.FillRect(2, {4, 4, 4, 4}, kBlue));
+
+  HeadlessBackend backend({.width = 8, .height = 8});
+  SoftwareRasterizer rasterizer;
+  Compositor compositor(backend, rasterizer,
+                        {.primary_surface = {pixels.data(), 8, 8, 8},
+                         .prev_cmd_storage = guarded_history.data(),
+                         .prev_cmd_capacity = 1});
+  CHECK(compositor.RenderFrame(list).full_frame);
+  CHECK(Pixel(backend, 7, 7) == kBlue.ToRgb565());
+  CHECK(guarded_history[0].id == 900 && guarded_history[1].id == 901);
+  CHECK(compositor.RenderFrame(list).full_frame && backend.BeginFrameCount() == 2);
+  list.Clear();
+  CHECK(canvas.FillRect(1, {0, 0, 5, 5}, kRed));
+  CHECK(compositor.RenderFrame(list).full_frame);
+  CHECK(compositor.RenderFrame(list).dirty_rect_count == 0 && backend.BeginFrameCount() == 3);
+  CHECK(guarded_history[0].id == 1 && guarded_history[1].id == 901);
+
+  Compositor no_history(backend, rasterizer, {.primary_surface = {pixels.data(), 8, 8, 8}});
+  CHECK(no_history.RenderFrame(list).full_frame && no_history.RenderFrame(list).full_frame);
+  Compositor invalid(backend, rasterizer, {.primary_surface = {pixels.data(), 7, 8, 8}});
+  CHECK(invalid.RenderFrame(list).dirty_rect_count == 0 && backend.BeginFrameCount() == 5);
+  return true;
+}
+
+bool UpdatesOnlyReorderedOverlap() {
+  constexpr Rect kView{0, 0, 20, 12};
+  std::array<uint16_t, kView.Area()> pixels{};
+  std::array<DrawCmd, 3> history{};
+  std::array<DrawCmd, 3> commands{};
+  DisplayList list(commands.data(), commands.size());
+  Canvas canvas(list, kView);
+
+  HeadlessBackend backend({.width = kView.width, .height = kView.height});
+  SoftwareRasterizer rasterizer;
+  Compositor compositor(backend, rasterizer,
+                        {.primary_surface = {pixels.data(), kView.width, kView.height, kView.width},
+                         .prev_cmd_storage = history.data(),
+                         .prev_cmd_capacity = history.size(),
+                         .dirty_config = {.merge_overhead_px = 0}});
+  CHECK(canvas.FillRect(1, {1, 1, 8, 7}, kRed) && canvas.FillRect(2, {7, 6, 8, 4}, kBlue));
+  CHECK(compositor.RenderFrame(list).full_frame);
+  CHECK(Pixel(backend, 7, 6) == kBlue.ToRgb565());
+  std::swap(commands[0], commands[1]);
+  const auto stats = compositor.RenderFrame(list);
+  CHECK(stats.dirty_pixels == 4 && stats.dirty_rect_count == 1);
+  CHECK(Pixel(backend, 7, 6) == kRed.ToRgb565() && Pixel(backend, 9, 6) == kBlue.ToRgb565());
+  CHECK(backend.LastFrameDirtyRectCount() == 1);
+  const auto& rect = backend.LastFrameDirtyRects()[0];
+  CHECK(rect.x == 7 && rect.y == 6 && rect.width == 2 && rect.height == 2);
+  CHECK(backend.ExportStatsJson(stats).find("\"dirty_pixels\":4") != std::string::npos);
+  return true;
+}
+
+bool ClipsAndTruncatesPrimitiveInput() {
+  constexpr Rect kView{0, 0, 8, 8};
+  std::array<DrawCmd, 4> commands{};
+  DisplayList list(commands.data(), commands.size());
+  Canvas canvas(list, kView);
+  CHECK(canvas.Text(1, {0, 0}, "123456789012345678901234567890", 1, kWhite));
+  CHECK(list.Data()[0].payload.text.text_len == 24);
+  const uint16_t source = 0;
+  CHECK(!canvas.Blit(2, {0, 0}, nullptr, 1, 1, 1));
+  CHECK(!canvas.Blit(2, {0, 0}, &source, 1, 1, 0));
+  CHECK(!canvas.Line(2, {0, 0}, {1, 1}, 0, kBlue));
+  CHECK(!canvas.Arc(2, {0, 0}, -1, 1, 0, 3600, kBlue));
+  canvas.SetClip({2, 3, 8, 7});
+  CHECK(canvas.FillRect(3, kView, kRed));
+  const auto& clip = list.Data()[1].clip;
+  CHECK(clip.x == 2 && clip.y == 3 && clip.width == 6 && clip.height == 5);
+  return true;
+}
+
+}
+
+bool RunTests() {
+  return BuffersMatchWithEmptyDeleteAndAlpha(PixelFormat::kRgb565) &&
+         BuffersMatchWithEmptyDeleteAndAlpha(PixelFormat::kRgb565Swapped) &&
+         RespectsMaskAndTargetClipping() && CullsByDrawOrderWithoutClearing() &&
+         HandlesHistoryOverflowAndInvalidSurfaces() && UpdatesOnlyReorderedOverlap() &&
+         ClipsAndTruncatesPrimitiveInput();
+}

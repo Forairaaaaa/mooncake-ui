@@ -1,0 +1,42 @@
+#pragma once
+
+#include <cstdint>
+
+#include "mooncake_ui/render/display_list.h"
+#include "mooncake_ui/render/types.h"
+
+namespace mcui::render {
+
+class Canvas {
+ public:
+  Canvas(DisplayList& list, const Rect& viewport);
+
+  void SetLayer(uint8_t z_layer);
+  void SetClip(const Rect& clip);
+  void ResetClip();
+
+  bool Clear(uint32_t id, Color color);
+  bool FillRect(uint32_t id, const Rect& rect, Color color, const Rect& dirty_hint = {});
+  bool RoundRect(uint32_t id, const Rect& rect, int16_t radius, Color fill_color,
+                 int16_t border_width = 0, Color border_color = {}, const Rect& dirty_hint = {});
+  bool Line(uint32_t id, Point p0, Point p1, int16_t thickness, Color color,
+            const Rect& dirty_hint = {});
+  bool Arc(uint32_t id, Point center, int16_t radius, int16_t thickness, int16_t start_deg_10,
+           int16_t end_deg_10, Color color, const Rect& dirty_hint = {});
+  bool Text(uint32_t id, Point origin, const char* str, uint8_t scale, Color color,
+            const Rect& dirty_hint = {});
+  bool Blit(uint32_t id, Point dst, const uint16_t* pixels, int16_t src_w, int16_t src_h,
+            int16_t src_stride, bool opaque = true, const Rect& dirty_hint = {});
+
+ private:
+  DrawCmd MakeCommand(uint32_t id, CmdType type, const Rect& bounds, Color color,
+                      const Rect& dirty_hint) const;
+  Rect GeometryBounds(int left, int top, int right, int bottom) const;
+
+  DisplayList& list_;
+  Rect viewport_;
+  Rect clip_;
+  uint8_t z_layer_ = 0;
+};
+
+}
