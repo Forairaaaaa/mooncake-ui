@@ -12,6 +12,7 @@ add_library(mcui_render
   src/render/types.cc
   src/render/display_list.cc
   src/render/dirty_tracker.cc
+  src/render/font.cc
   src/render/software_rasterizer.cc
   src/render/canvas.cc
   src/render/compositor.cc
@@ -32,15 +33,46 @@ if(MCUI_BUILD_HEADLESS)
   mcui_compile_settings(l1_basic_dial)
 endif()
 
+option(MCUI_BUILD_WASM "Build the WebAssembly dial example" OFF)
+if(MCUI_BUILD_WASM OR (PROJECT_IS_TOP_LEVEL AND MCUI_BUILD_HEADLESS))
+  add_library(mcui_wasm backends/wasm/wasm_backend.cc)
+  target_include_directories(mcui_wasm PUBLIC backends/wasm)
+  target_link_libraries(mcui_wasm PUBLIC mcui::render)
+  mcui_compile_settings(mcui_wasm)
+endif()
+
+if(MCUI_BUILD_WASM)
+  add_executable(l1_wasm_dial examples/l1_wasm_dial/main.cc)
+  target_link_libraries(l1_wasm_dial PRIVATE mcui_wasm)
+  mcui_compile_settings(l1_wasm_dial)
+  target_link_options(l1_wasm_dial PRIVATE
+    --no-entry
+    -sMODULARIZE=1
+    -sEXPORT_ES6=1
+    -sALLOW_MEMORY_GROWTH=1
+    -sEXPORTED_FUNCTIONS=_malloc
+    -sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString,HEAPU8
+  )
+  set_target_properties(l1_wasm_dial PROPERTIES SUFFIX ".js")
+  configure_file(examples/l1_wasm_dial/index.html index.html COPYONLY)
+  foreach(component IN ITEMS mcui-screen mcui-devtools)
+    configure_file(backends/wasm/web/${component}.js web/${component}.js COPYONLY)
+  endforeach()
+endif()
+
 if(PROJECT_IS_TOP_LEVEL)
   include(CTest)
   if(BUILD_TESTING AND MCUI_BUILD_HEADLESS)
-    foreach(test IN ITEMS dirty_tracker compositor)
+    foreach(test IN ITEMS dirty_tracker compositor font m5gfx_backend wasm_backend)
       add_executable(test_${test} tests/unit/test_main.cc tests/unit/test_${test}.cc)
       mcui_compile_settings(test_${test})
       add_test(NAME test_${test} COMMAND test_${test})
     endforeach()
     target_link_libraries(test_dirty_tracker PRIVATE mcui::render)
     target_link_libraries(test_compositor PRIVATE mcui_headless)
+    target_link_libraries(test_font PRIVATE mcui::render)
+    target_include_directories(test_m5gfx_backend PRIVATE backends/m5gfx)
+    target_link_libraries(test_m5gfx_backend PRIVATE mcui::render)
+    target_link_libraries(test_wasm_backend PRIVATE mcui_wasm)
   endif()
 endif()

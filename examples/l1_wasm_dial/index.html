@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mooncake UI · WASM Dial</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 16px/1.5 system-ui, sans-serif;
+      background: #111714;
+      color: #e9ebd9;
+      accent-color: #c4ef71;
+    }
+    body { margin: 0; min-height: 100svh; display: grid; place-items: center; }
+    main { width: min(100% - 2.5rem, 55rem); padding-block: 2rem; }
+    h1 { font-size: clamp(2rem, 6vw, 3.5rem); line-height: 1.1; margin: 0; text-align: center; }
+    .workbench {
+      display: grid;
+      align-items: center;
+      gap: 1.75rem clamp(1.5rem, 5vw, 3.5rem);
+    }
+    .device { position: relative; width: min(80%, 19rem); margin: 0 auto; }
+    .bezel {
+      position: relative;
+      display: grid;
+      place-items: center;
+      aspect-ratio: 1;
+      border-radius: 50%;
+      border: 2px solid #536157;
+      background: linear-gradient(140deg, #59665d, #28352e 46%, #141d17 74%, #3d4e41);
+      box-shadow: 0 1rem 2.5rem #050905b0, inset 0 0 0 0.4rem #17211b85;
+    }
+    mcui-screen {
+      width: 87%;
+      border-radius: 50%;
+      background: #131a18;
+      box-shadow: 0 0 0 0.3rem #101711, 0 0 0 0.4rem #58655a;
+    }
+    .device button {
+      position: absolute;
+      z-index: 1;
+      left: 99%;
+      top: 50%;
+      translate: 0 -50%;
+      width: 1.75rem;
+      height: 3rem;
+      border: 1px solid #657268;
+      border-radius: 0.3rem 0.65rem 0.65rem 0.3rem;
+      background: repeating-linear-gradient(#59655a 0 2px, #3e4b40 3px 5px);
+      cursor: pointer;
+    }
+    .device button:active { transform: translateX(-0.16rem); }
+    .panel {
+      border: 1px solid #39463d;
+      border-radius: 1rem;
+      background: #19231c;
+      padding: 1.25rem;
+    }
+    h2 { font-size: 1.15rem; margin: 0 0 1rem; }
+    .controls { border-top: 1px solid #39463d; padding-top: 1rem; display: grid; gap: 0.65rem; }
+    .controls label { display: flex; justify-content: space-between; gap: 0.75rem; }
+    .led { display: inline-block; width: 0.65rem; height: 0.65rem; border-radius: 50%;
+      background: #c4ef71; margin-right: 0.4rem; }
+    .led[data-mode="amber"] { background: #ffbd6c; }
+    #sim-status { color: #ffbd6c; }
+    @media (min-width: 45rem) {
+      .workbench {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-areas: "title ." "device panel";
+      }
+      .workbench > h1 { grid-area: title; }
+      .device { grid-area: device; }
+      .panel { grid-area: panel; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="workbench">
+      <h1>WASM Dial</h1>
+      <div class="device">
+        <div class="bezel">
+          <mcui-screen width="240" height="240" mask="circle"></mcui-screen>
+        </div>
+        <button id="mode" type="button" aria-label="Toggle dial accent" title="Toggle dial accent"
+                disabled></button>
+      </div>
+      <section class="panel" aria-labelledby="panel-title">
+        <h2 id="panel-title">Display diagnostics</h2>
+        <mcui-devtools>
+          <!-- The application owns the simulated hardware controls. -->
+          <div slot="controls" class="controls">
+            <label for="level">Output <output id="level-value" for="level">42%</output></label>
+            <input id="level" type="range" min="0" max="100" value="42" disabled>
+            <output id="led-state" aria-live="polite">
+              <span class="led" aria-hidden="true"></span><span id="led-label">Lime LED</span>
+            </output>
+          </div>
+        </mcui-devtools>
+      </section>
+    </div>
+    <p id="sim-status" role="status" hidden></p>
+  </main>
+  <script type="module">
+    import "./web/mcui-devtools.js";
+
+    const screen = document.querySelector("mcui-screen");
+    const level = document.querySelector("#level");
+    const levelValue = document.querySelector("#level-value");
+    const mode = document.querySelector("#mode");
+    const led = document.querySelector(".led");
+    const ledLabel = document.querySelector("#led-label");
+    const status = document.querySelector("#sim-status");
+
+    async function start() {
+      const { default: createSimulator } = await import("./l1_wasm_dial.js");
+      const sim = await createSimulator();
+      if (!sim._mcui_sim_init()) throw new Error("simulator initialization failed");
+
+      const width = sim._mcui_sim_width();
+      const height = sim._mcui_sim_height();
+      const rgbaPtr = sim._mcui_sim_rgba_ptr();
+      const rgbaLength = sim._mcui_sim_rgba_len();
+      screen.setAttribute("width", width);
+      screen.setAttribute("height", height);
+
+      const nameCapacity = 32;
+      const payloadCapacity = 128;
+      const outName = sim._malloc(nameCapacity + payloadCapacity);
+      if (!outName) throw new Error("simulator event buffer allocation failed");
+      const outPayload = outName + nameCapacity;
+      let pointerDown = false;
+      let lastStats = {};
+      let fps = 0;
+      let lastTime = performance.now();
+      let fpsSince = lastTime;
+      let frames = 0;
+
+      // The same channel path serves DOM controls and the devtools automation API.
+      const send = (channel, payload) =>
+        Boolean(sim.ccall("mcui_sim_send", "number", ["string", "string"],
+          [String(channel), String(payload)]));
+      window.addEventListener("mcui:send", (event) => {
+        event.detail.delivered = send(event.detail.channel, event.detail.payload);
+      });
+
+      function setLevel(value) {
+        level.value = value;
+        levelValue.value = `${level.value}%`;
+        send("level", level.value);
+      }
+
+      level.addEventListener("input", () => setLevel(level.value));
+      mode.addEventListener("click", () => send("mode", "toggle"));
+      screen.addEventListener("mcui-pointer", ({ detail: { type, x } }) => {
+        if (type === "down") pointerDown = true;
+        if (pointerDown) setLevel(Math.round(100 * x / (width - 1)));
+        if (type === "up") pointerDown = false;
+      });
+
+      function pollEvents() {
+        while (sim._mcui_sim_poll_event(outName, nameCapacity, outPayload, payloadCapacity) === 1) {
+          const channel = sim.UTF8ToString(outName);
+          const payload = sim.UTF8ToString(outPayload);
+          if (channel === "led") {
+            led.dataset.mode = payload;
+            ledLabel.textContent = payload === "amber" ? "Amber LED" : "Lime LED";
+            mode.setAttribute("aria-pressed", String(payload === "amber"));
+          }
+        }
+      }
+
+      function frame(now) {
+        const elapsed = Math.round(Math.max(0, now - lastTime));
+        lastTime = now;
+        const refreshed = sim._mcui_sim_step(Math.min(elapsed, 100));
+        if (refreshed) {
+          lastStats = JSON.parse(sim.UTF8ToString(sim._mcui_sim_stats_json()));
+          const rgba = new Uint8ClampedArray(sim.HEAPU8.buffer, rgbaPtr, rgbaLength);
+          screen.updateFrame(rgba, lastStats.dirty_rects);
+        }
+
+        ++frames;
+        const fpsUpdated = now - fpsSince >= 500;
+        if (fpsUpdated) {
+          fps = 1000 * frames / (now - fpsSince);
+          fpsSince = now;
+          frames = 0;
+        }
+        if (refreshed || fpsUpdated) {
+          window.dispatchEvent(new CustomEvent("mcui:stats", { detail: { ...lastStats, fps } }));
+        }
+        pollEvents();
+        requestAnimationFrame(frame);
+      }
+
+      mode.disabled = false;
+      level.disabled = false;
+      requestAnimationFrame(frame);
+    }
+
+    start().catch((error) => {
+      status.textContent = error.message;
+      status.hidden = false;
+    });
+  </script>
+</body>
+</html>

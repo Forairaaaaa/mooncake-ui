@@ -10,10 +10,23 @@
         "MCUI_BUILD_HEADLESS": "ON",
         "BUILD_TESTING": "ON"
       }
+    },
+    {
+      "name": "wasm",
+      "generator": "Unix Makefiles",
+      "toolchainFile": "${sourceDir}/.tools/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+      "binaryDir": "${sourceDir}/build/wasm",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "MCUI_BUILD_WASM": "ON",
+        "MCUI_BUILD_HEADLESS": "OFF",
+        "BUILD_TESTING": "OFF"
+      }
     }
   ],
   "buildPresets": [
-    { "name": "headless", "configurePreset": "headless" }
+    { "name": "headless", "configurePreset": "headless" },
+    { "name": "wasm", "configurePreset": "wasm" }
   ],
   "testPresets": [
     {

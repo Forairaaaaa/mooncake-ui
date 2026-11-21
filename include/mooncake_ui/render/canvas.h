@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "mooncake_ui/render/display_list.h"
+#include "mooncake_ui/render/font.h"
 #include "mooncake_ui/render/types.h"
 
 namespace mcui::render {
@@ -24,6 +25,8 @@ class Canvas {
   bool Arc(uint32_t id, Point center, int16_t radius, int16_t thickness, int16_t start_deg_10,
            int16_t end_deg_10, Color color, const Rect& dirty_hint = {});
   bool Text(uint32_t id, Point origin, const char* str, uint8_t scale, Color color,
+            const Rect& dirty_hint = {});
+  bool Text(uint32_t id, Point origin, const char* str, const BitmapFont& font, Color color,
             const Rect& dirty_hint = {});
   bool Blit(uint32_t id, Point dst, const uint16_t* pixels, int16_t src_w, int16_t src_h,
             int16_t src_stride, bool opaque = true, const Rect& dirty_hint = {});

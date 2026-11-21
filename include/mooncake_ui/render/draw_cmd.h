@@ -6,6 +6,8 @@
 
 namespace mcui::render {
 
+struct BitmapFont;
+
 enum class CmdType : uint8_t {
   kFillRect = 0,
   kRoundRect = 1,
@@ -47,6 +49,7 @@ struct DrawCmd {
       uint8_t scale;
       uint8_t text_len;
       char text[24];
+      const BitmapFont* font = nullptr;
     } text;
     struct {
       const uint16_t* pixels;

@@ -5,6 +5,19 @@
 #include <memory>
 
 namespace mcui::render {
+namespace {
+
+auto CopyText(Point origin, const char* str, uint8_t scale, const BitmapFont* font) {
+  decltype(DrawCmd{}.payload.text) text{
+      .origin = origin, .scale = scale, .text_len = 0, .text = {}, .font = font};
+  while (text.text_len < sizeof(text.text) && str[text.text_len] != '\0') {
+    text.text[text.text_len] = str[text.text_len];
+    ++text.text_len;
+  }
+  return text;
+}
+
+}
 
 Canvas::Canvas(DisplayList& list, const Rect& viewport)
     : list_(list), viewport_(viewport), clip_(viewport) {}
@@ -33,7 +46,7 @@ Rect Canvas::GeometryBounds(int left, int top, int right, int bottom) const {
     right = std::min(right, static_cast<int>(viewport_.x) + viewport_.width);
     bottom = std::min(bottom, static_cast<int>(viewport_.y) + viewport_.height);
   }
-  if (left >= right || top >= bottom) {
+  if (left >= right || top >= bottom || left > kMax || top > kMax) {
     return {};
   }
   return {static_cast<int16_t>(left), static_cast<int16_t>(top), static_cast<int16_t>(right - left),
@@ -90,17 +103,44 @@ bool Canvas::Text(uint32_t id, Point origin, const char* str, uint8_t scale, Col
   if (str == nullptr || scale == 0) {
     return false;
   }
-  decltype(DrawCmd{}.payload.text) text{
-      .origin = origin, .scale = scale, .text_len = 0, .text = {}};
-  while (text.text_len < sizeof(text.text) && str[text.text_len] != '\0') {
-    text.text[text.text_len] = str[text.text_len];
-    ++text.text_len;
-  }
+  const auto text = CopyText(origin, str, scale, nullptr);
   if (text.text_len == 0) {
     return false;
   }
   const Rect bounds = GeometryBounds(origin.x, origin.y, origin.x + (text.text_len * 6 - 1) * scale,
                                      origin.y + 7 * scale);
+  DrawCmd cmd = MakeCommand(id, CmdType::kText, bounds, color, dirty_hint);
+  std::construct_at(&cmd.payload.text, text);
+  return !bounds.Empty() && list_.Push(cmd);
+}
+
+bool Canvas::Text(uint32_t id, Point origin, const char* str, const BitmapFont& font, Color color,
+                  const Rect& dirty_hint) {
+  if (str == nullptr) {
+    return false;
+  }
+  const auto text = CopyText(origin, str, 1, &font);
+
+  int pen_x = origin.x;
+  const int baseline_y = origin.y + font.baseline;
+  int left = std::numeric_limits<int>::max();
+  int top = left;
+  int right = std::numeric_limits<int>::min();
+  int bottom = right;
+  for (std::size_t cursor = 0; cursor < text.text_len;) {
+    const auto placement =
+        font.PlaceGlyph(DecodeUtf8Next(text.text, text.text_len, cursor), pen_x, baseline_y);
+    if (placement.glyph != nullptr) {
+      left = std::min(left, placement.x);
+      top = std::min(top, placement.y);
+      right = std::max(right, placement.x + placement.glyph->width);
+      bottom = std::max(bottom, placement.y + placement.glyph->height);
+    }
+  }
+  if (left >= right) {
+    return false;
+  }
+  const Rect bounds = GeometryBounds(left, top, right, bottom);
   DrawCmd cmd = MakeCommand(id, CmdType::kText, bounds, color, dirty_hint);
   std::construct_at(&cmd.payload.text, text);
   return !bounds.Empty() && list_.Push(cmd);

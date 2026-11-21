@@ -52,7 +52,8 @@ bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
       const auto& right = b.payload.text;
       const auto length = std::min<std::size_t>(left.text_len, sizeof(left.text));
       return Equal(left.origin, right.origin) && left.scale == right.scale &&
-             left.text_len == right.text_len && std::memcmp(left.text, right.text, length) == 0;
+             left.text_len == right.text_len && left.font == right.font &&
+             std::memcmp(left.text, right.text, length) == 0;
     }
     case CmdType::kBlit: {
       const auto& left = a.payload.blit;

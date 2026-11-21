@@ -6,6 +6,8 @@
 #include <limits>
 #include <numbers>
 
+#include "mooncake_ui/render/font.h"
+
 namespace mcui::render {
 namespace {
 
@@ -101,15 +103,21 @@ struct RasterArea {
 
   template <typename DrawRow>
   void VisitRows(const DrawRow& draw_row) const {
+    VisitRows(clip.x, clip.y, static_cast<int>(clip.x) + clip.width,
+              static_cast<int>(clip.y) + clip.height, draw_row);
+  }
+
+  template <typename DrawRow>
+  void VisitRows(int left, int top, int right, int bottom, const DrawRow& draw_row) const {
     if (!target.Valid() || clip.Empty()) {
       return;
     }
-    const int left = std::max(clip.x, origin.x);
-    const int top = std::max(clip.y, origin.y);
-    const int right =
-        std::min(static_cast<int>(clip.x) + clip.width, static_cast<int>(origin.x) + target.width);
-    const int bottom = std::min(static_cast<int>(clip.y) + clip.height,
-                                static_cast<int>(origin.y) + target.height);
+    left = std::max({left, static_cast<int>(clip.x), static_cast<int>(origin.x)});
+    top = std::max({top, static_cast<int>(clip.y), static_cast<int>(origin.y)});
+    right = std::min(
+        {right, static_cast<int>(clip.x) + clip.width, static_cast<int>(origin.x) + target.width});
+    bottom = std::min({bottom, static_cast<int>(clip.y) + clip.height,
+                       static_cast<int>(origin.y) + target.height});
 
     for (int y = top; y < bottom && left < right; ++y) {
       int first = left;
@@ -262,6 +270,14 @@ void DrawText(const RasterArea& area, const DrawCmd& cmd) {
   });
 }
 
+int GlyphCoverage(const uint8_t* row, int x, bool one_bit) {
+  if (one_bit) {
+    return ((row[x / 8] >> (7 - x % 8)) & 1) * 255;
+  }
+  const int nibble = (row[x / 2] >> (x % 2 == 0 ? 4 : 0)) & 0x0f;
+  return (nibble * 255 + 7) / 15;
+}
+
 void DrawBlit(const RasterArea& area, const DrawCmd& cmd) {
   const auto& blit = cmd.payload.blit;
   if (blit.pixels == nullptr || blit.src_w <= 0 || blit.src_h <= 0 ||
@@ -318,9 +334,40 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
     case CmdType::kArc:
       DrawArc(area, cmd);
       break;
-    case CmdType::kText:
-      DrawText(area, cmd);
+    case CmdType::kText: {
+      const auto& text = cmd.payload.text;
+      if (text.font == nullptr) {
+        DrawText(area, cmd);
+        break;
+      }
+      const BitmapFont& font = *text.font;
+      const bool one_bit = font.bpp == FontBpp::k1Bit;
+      const bool swapped = area.Swapped();
+      const std::size_t length = std::min<std::size_t>(text.text_len, sizeof(text.text));
+      const int baseline_y = text.origin.y + font.baseline;
+      int pen_x = text.origin.x;
+      for (std::size_t cursor = 0; cursor < length;) {
+        const auto placement =
+            font.PlaceGlyph(DecodeUtf8Next(text.text, length, cursor), pen_x, baseline_y);
+        if (placement.glyph == nullptr) {
+          continue;
+        }
+        const Glyph& glyph = *placement.glyph;
+        const uint8_t* bitmap = font.bitmap_data + glyph.bitmap_offset;
+        area.VisitRows(placement.x, placement.y, placement.x + glyph.width,
+                       placement.y + glyph.height,
+                       [&](uint16_t* pixels, int first, int last, int y) {
+                         const auto* row = bitmap + (y - placement.y) * placement.row_bytes;
+                         for (int x = first; x < last; ++x) {
+                           const int coverage = GlyphCoverage(row, x - placement.x, one_bit);
+                           Color color = cmd.color;
+                           color.a = static_cast<uint8_t>((coverage * color.a + 127) / 255);
+                           PutPixel(pixels[x - first], color, swapped);
+                         }
+                       });
+      }
       break;
+    }
     case CmdType::kBlit:
       DrawBlit(area, cmd);
       break;
