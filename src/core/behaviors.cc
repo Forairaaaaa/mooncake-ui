@@ -1,0 +1,194 @@
+#include "mooncake_ui/core/behaviors.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace mcui::core {
+namespace {
+
+bool ContainsPoint(const render::Rect& bounds, render::Point pos) {
+  return bounds.x <= pos.x && pos.x < bounds.Right() && bounds.y <= pos.y &&
+         pos.y < bounds.Bottom();
+}
+
+void SetPressed(WidgetStateSlot* slot, bool pressed) {
+  if (slot != nullptr && (!pressed || !slot->pressed)) {
+    slot->pressed = pressed;
+    slot->hold_confirmed = false;
+    slot->hold_elapsed_ms = 0;
+  }
+}
+
+template <typename T>
+bool WriteAndRead(const Binding<T>& binding, T next, T& value) {
+  if (!binding.Set(next)) {
+    return false;
+  }
+  const T previous = value;
+  value = binding.Get();
+  return value != previous;
+}
+
+int RangeSteps(const InputEvent& input, Axis axis) {
+  if (input.type == InputEventType::kEncoderDelta) {
+    return input.encoder_delta;
+  }
+  if (input.type != InputEventType::kKeyDown) {
+    return 0;
+  }
+  const bool horizontal = axis == Axis::kHorizontal;
+  if (input.key == (horizontal ? KeyCode::kRight : KeyCode::kDown)) {
+    return 1;
+  }
+  if (input.key == (horizontal ? KeyCode::kLeft : KeyCode::kUp)) {
+    return -1;
+  }
+  return 0;
+}
+
+bool UpdateRangePointer(const render::Rect& bounds, const InputEvent* input,
+                        const GestureEvent* gesture, render::Point& pos, bool& dragging) {
+  if ((input != nullptr && input->type == InputEventType::kPointerUp) ||
+      (gesture != nullptr && gesture->type == GestureType::kDragEnd)) {
+    dragging = false;
+    return false;
+  }
+  if (gesture != nullptr &&
+      (gesture->type == GestureType::kDragStart || gesture->type == GestureType::kDragMove) &&
+      ContainsPoint(bounds, gesture->pos)) {
+    dragging = true;
+    pos = gesture->pos;
+    return true;
+  }
+  if (input == nullptr) {
+    return false;
+  }
+  if (input->type == InputEventType::kPointerDown) {
+    dragging = ContainsPoint(bounds, input->pos);
+  }
+  if (dragging &&
+      (input->type == InputEventType::kPointerDown ||
+       input->type == InputEventType::kPointerMove) &&
+      ContainsPoint(bounds, input->pos)) {
+    pos = input->pos;
+    return true;
+  }
+  return false;
+}
+
+}
+
+ClickableResult UpdateClickable(const ClickableConfig& config, WidgetStateSlot* slot,
+                                const InputEvent* input, const GestureEvent* gesture,
+                                uint32_t dt_ms, bool is_focused) {
+  if (!config.enabled) {
+    SetPressed(slot, false);
+    return {};
+  }
+
+  const bool hold = config.hold_confirm_ms != 0;
+  ClickableResult result{.focused = is_focused};
+  if (input != nullptr) {
+    const bool select = is_focused && input->key == KeyCode::kSelect;
+    switch (input->type) {
+      case InputEventType::kPointerDown:
+        SetPressed(slot, ContainsPoint(config.bounds, input->pos));
+        break;
+      case InputEventType::kPointerUp:
+        result.clicked =
+            !hold && slot != nullptr && slot->pressed && ContainsPoint(config.bounds, input->pos);
+        SetPressed(slot, false);
+        break;
+      case InputEventType::kKeyDown:
+        if (select) {
+          if (hold) {
+            SetPressed(slot, true);
+          } else {
+            result.clicked = true;
+          }
+        }
+        break;
+      case InputEventType::kKeyUp:
+        if (hold && select) {
+          SetPressed(slot, false);
+        }
+        break;
+      case InputEventType::kEncoderClick:
+        result.clicked = !hold && is_focused;
+        break;
+      default:
+        break;
+    }
+  }
+  if (!hold && gesture != nullptr && gesture->type == GestureType::kTap &&
+      ContainsPoint(config.bounds, gesture->pos)) {
+    result.clicked = true;
+  }
+
+  result.pressed = slot != nullptr && slot->pressed;
+  if (hold && result.pressed) {
+    slot->hold_elapsed_ms +=
+        std::min(dt_ms, std::numeric_limits<uint32_t>::max() - slot->hold_elapsed_ms);
+    const bool complete = slot->hold_elapsed_ms >= config.hold_confirm_ms;
+    result.hold_progress =
+        complete ? 1.0f : static_cast<float>(slot->hold_elapsed_ms) / config.hold_confirm_ms;
+    result.confirmed = complete && !slot->hold_confirmed;
+    slot->hold_confirmed |= complete;
+  }
+  return result;
+}
+
+ToggleableResult UpdateToggleable(const ClickableConfig& config, WidgetStateSlot* slot,
+                                  const Binding<bool>& value, const InputEvent* input,
+                                  const GestureEvent* gesture, uint32_t dt_ms, bool is_focused) {
+  const auto click = UpdateClickable(config, slot, input, gesture, dt_ms, is_focused);
+  ToggleableResult result{
+      .checked = value.Get(), .pressed = click.pressed, .focused = click.focused};
+  if (click.clicked || click.confirmed) {
+    result.changed = WriteAndRead(value, !result.checked, result.checked);
+  }
+  return result;
+}
+
+RangeResult UpdateRange(const RangeConfig& config, WidgetStateSlot* slot,
+                        const Binding<float>& value, const InputEvent* input,
+                        const GestureEvent* gesture, bool is_focused) {
+  RangeResult result{.value = value.Get(), .focused = is_focused};
+  const double span = static_cast<double>(config.max_value) - config.min_value;
+  if (!std::isfinite(span) || span <= 0 || !config.enabled) {
+    SetPressed(slot, false);
+  } else {
+    result.dragging = slot != nullptr && slot->pressed;
+    render::Point pos;
+    const bool pointer = UpdateRangePointer(config.bounds, input, gesture, pos, result.dragging);
+    SetPressed(slot, result.dragging);
+
+    const int steps = is_focused && input != nullptr ? RangeSteps(*input, config.axis) : 0;
+    const double step = std::isfinite(config.step) && config.step > 0 ? config.step : 0.0;
+    if (pointer || steps != 0) {
+      double next = std::isfinite(result.value) ? result.value : config.min_value;
+      if (pointer) {
+        const bool horizontal = config.axis == Axis::kHorizontal;
+        const int extent = horizontal ? config.bounds.width : config.bounds.height;
+        const int along = horizontal ? pos.x - config.bounds.x : pos.y - config.bounds.y;
+        next = config.min_value + span * along / std::max(1, extent - 1);
+      } else {
+        next += steps * (step > 0 ? step : span / 20.0);
+      }
+      if (step > 0) {
+        next = config.min_value + std::round((next - config.min_value) / step) * step;
+      }
+      const float bounded = static_cast<float>(std::clamp(
+          next, static_cast<double>(config.min_value), static_cast<double>(config.max_value)));
+      result.changed = WriteAndRead(value, bounded, result.value);
+    }
+  }
+  if (std::isfinite(span) && span > 0 && std::isfinite(result.value)) {
+    const double normalized = (static_cast<double>(result.value) - config.min_value) / span;
+    result.normalized = static_cast<float>(std::clamp(normalized, 0.0, 1.0));
+  }
+  return result;
+}
+
+}

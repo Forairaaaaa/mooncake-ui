@@ -21,6 +21,21 @@ add_library(mcui::render ALIAS mcui_render)
 target_include_directories(mcui_render PUBLIC include)
 mcui_compile_settings(mcui_render)
 
+add_library(mcui_core STATIC
+  src/core/id.cc
+  src/core/observable.cc
+  src/core/gesture.cc
+  src/core/hit_test.cc
+  src/core/focus.cc
+  src/core/animator.cc
+  src/core/state_store.cc
+  src/core/behaviors.cc
+)
+add_library(mcui::core ALIAS mcui_core)
+target_include_directories(mcui_core PUBLIC include)
+target_link_libraries(mcui_core PUBLIC mcui::render)
+mcui_compile_settings(mcui_core)
+
 option(MCUI_BUILD_HEADLESS "Build the headless backend and dial example" ${PROJECT_IS_TOP_LEVEL})
 if(MCUI_BUILD_HEADLESS)
   add_library(mcui_headless backends/headless/headless_backend.cc)
@@ -31,6 +46,10 @@ if(MCUI_BUILD_HEADLESS)
   add_executable(l1_basic_dial examples/l1_basic_dial/main.cc)
   target_link_libraries(l1_basic_dial PRIVATE mcui_headless)
   mcui_compile_settings(l1_basic_dial)
+
+  add_executable(l2_headless_panel examples/l2_headless_panel/main.cc)
+  target_link_libraries(l2_headless_panel PRIVATE mcui::core mcui_headless)
+  mcui_compile_settings(l2_headless_panel)
 endif()
 
 option(MCUI_BUILD_WASM "Build the WebAssembly dial example" OFF)
@@ -74,5 +93,12 @@ if(PROJECT_IS_TOP_LEVEL)
     target_include_directories(test_m5gfx_backend PRIVATE backends/m5gfx)
     target_link_libraries(test_m5gfx_backend PRIVATE mcui::render)
     target_link_libraries(test_wasm_backend PRIVATE mcui_wasm)
+
+    foreach(test IN ITEMS observable input_gesture focus_hit animator_behaviors)
+      add_executable(test_${test} tests/unit/test_main.cc tests/unit/test_${test}.cc)
+      target_link_libraries(test_${test} PRIVATE mcui::core)
+      mcui_compile_settings(test_${test})
+      add_test(NAME test_${test} COMMAND test_${test})
+    endforeach()
   endif()
 endif()
