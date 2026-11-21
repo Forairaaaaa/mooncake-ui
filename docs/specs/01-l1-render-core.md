@@ -1,8 +1,10 @@
 # Spec 01: L1 渲染内核（`mcui::render`）与无头仿真最小闭环
 
-* **状态**：Draft → Ready for Implementation
+* **Spec 编号**：`01-l1-render-core`
+* **状态**：`Ready`
 * **目标阶段**：Phase 1
-* **前置阅读**：`AGENTS.md`、`docs/ARCHITECTURE.md`
+* **依赖的已验收 Spec**：None
+* **前置阅读**：`AGENTS.md`、`docs/SPEC_PROTOCOL.md`、`docs/ARCHITECTURE.md`
 * **编码约束提醒**：Google C++20（`-fno-exceptions -fno-rtti`）、`snake_case.h/.cc`、**非 `examples/` 严禁写任何注释**、热路径零动态堆分配。
 
 ## 1. 范围与非目标
@@ -318,7 +320,14 @@ struct CompositorConfig {
     * `SaveDirtyOverlayPng(const char* path)`：导出叠加红色脏矩形边框的调试 PNG。
     * `ExportStatsJson(const FrameStats& stats)`：输出包含分辨率、脏区列表、脏像素占比、剔除指令数的 JSON 字符串。
 
-## 4. 验收标准（Acceptance Criteria）
+## 4. 边界条件与错误处理
+
+* **禁用异常与 RTTI**：所有模块在 `-fno-exceptions -fno-rtti` 下编译，错误通过 `bool` 返回值、空 `Rect` / 空 `FrameStats` 或静态容量截断安全返回，严禁崩溃或越界。
+* **空/非法输入防御**：`Surface::Valid() == false`、空 `Rect`、`DisplayCaps` 宽高 `<= 0` 或 `align_x/y == 0`（按 `1` 处理）均需安全跳过，不得除零或解引用空指针。
+* **容量溢出行为**：`DisplayList::Push` 满容量返回 `false`；`DirtyTracker` 手动队列或结果达到容量上限时自动归并矩形，严禁动态扩容或越界写。
+* **文本与 Blit 截断**：`DrawCmd::payload.text` 超过 24 字节时安全截断并记录实际 `text_len`；`kBlit` 当 `pixels == nullptr` 或源尺寸 `<= 0` 时安全忽略。
+
+## 5. 验收标准（Acceptance Criteria）
 
 架构侧验收本阶段交付时，以下条款必须全部通过：
 
@@ -335,3 +344,7 @@ struct CompositorConfig {
      * 验证无变化帧不触发 `BeginFrame` / `Present` / `EndFrame`。
 3. **无头示例闭环**：
    * 运行 `l1_basic_dial` 示例，成功生成第 1 帧全屏 PNG、第 2 帧局部刷新 PNG、脏区标注 PNG 以及 JSON 诊断输出，且第 2 帧 `dirty_pixels` 显著小于整屏像素。
+
+## 6. 变更日志（Changelog）
+
+* **2026-11-21**：按 `docs/SPEC_PROTOCOL.md` 对齐元信息头、补充边界条件与错误处理章节，状态锁定为 `Ready`。
