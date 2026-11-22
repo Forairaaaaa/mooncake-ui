@@ -27,6 +27,8 @@ bool SameRect(const Rect& a, const Rect& b) {
   return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
 }
 
+bool SameColor(Color a, Color b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; }
+
 struct FrameStorage {
   std::array<DrawCmd, 96> commands{};
   DisplayList list{commands.data(), commands.size()};
@@ -56,7 +58,7 @@ bool StackPositionsAndClipping() {
   });
   CHECK(SameRect(label, {13, 44, 11, 11}));
   CHECK(SameRect(divider, {33, 44, 2, 16}));
-  CHECK(SameRect(bar, {37, 44, 70, 10}));
+  CHECK(SameRect(bar, {37, 44, 70, 6}));
   CHECK(overflow.Empty());
 
   page.Card({.height = 35}, [&] {
@@ -64,8 +66,8 @@ bool StackPositionsAndClipping() {
     page.Spacer(4);
     label = page.Label({.text = "CARD"});
   });
-  CHECK(SameRect(bar, {14, 70, 92, 10}));
-  CHECK(SameRect(label, {14, 90, 92, 7}));
+  CHECK(SameRect(bar, {14, 70, 92, 6}));
+  CHECK(SameRect(label, {14, 86, 92, 11}));
 
   Rect arc;
   page.ZStack({.padding = 1, .height = 12}, [&] {
@@ -120,7 +122,7 @@ bool FontAndProgressDefaults() {
   });
   CHECK(SameRect(label, {0, 0, 18, 17}) && empty.Empty());
   const auto* hit = frame.hits.FindById(32);
-  CHECK(hit != nullptr && SameRect(hit->bounds, {22, 0, 11, 32}));
+  CHECK(hit != nullptr && SameRect(hit->bounds, {22, 0, 11, 34}));
   const auto* text = frame.list.FindById(SubDrawId(31, 0));
   CHECK(text != nullptr && text->payload.text.font == &font);
 
@@ -131,7 +133,7 @@ bool FontAndProgressDefaults() {
   CHECK(frame.list.FindById(SubDrawId(33, 0)) != nullptr);
   CHECK(frame.list.FindById(SubDrawId(33, 1)) == nullptr);
   const auto* fill = frame.list.FindById(SubDrawId(34, 1));
-  CHECK(fill != nullptr && fill->bounds.width == 20);
+  CHECK(fill != nullptr && fill->bounds.width == 20 && SameColor(fill->color, theme.accent));
   CHECK(frame.list.FindById(SubDrawId(35, 1)) == nullptr);
   CHECK(frame.list.FindById(SubDrawId(36, 0)) != nullptr);
   CHECK(frame.list.FindById(SubDrawId(36, 1)) == nullptr);
@@ -156,7 +158,7 @@ bool ButtonsAndHitRegistration() {
   CHECK(build(&input, 0)[0].pressed);
   CHECK(frame.hits.Count() == 3);
   const auto* button = frame.hits.FindById(kButton.id);
-  CHECK(button != nullptr && SameRect(button->bounds, {0, 0, 160, 32}));
+  CHECK(button != nullptr && SameRect(button->bounds, {0, 0, 160, 34}));
   CHECK(button->z_layer == 3 && button->focusable && button->enabled);
   const auto* disabled = frame.hits.FindById(3);
   CHECK(disabled != nullptr && disabled->focusable && !disabled->enabled);
@@ -201,7 +203,7 @@ bool SwitchAndSliderBindings() {
   CHECK(!rejected.changed && !rejected.checked && !read_only_value);
   first.Slider(range);
   const auto* slider = frame.hits.FindById(3);
-  CHECK(slider != nullptr && SameRect(slider->bounds, {0, 68, 160, 28}) &&
+  CHECK(slider != nullptr && SameRect(slider->bounds, {0, 64, 160, 28}) &&
         focus.SetFocus(range.id, frame.hits));
 
   const auto build_range = [&](const InputEvent* input, const GestureEvent* gesture = nullptr) {
@@ -695,7 +697,7 @@ bool IconsAndListItemsUseDefaultsAndHooks() {
   const ListItemProps row{.id = kRowId, .title = "Main", .subtitle = "Sub", .trailing_text = "On",
                           .icon = &kIcon, .show_chevron = true};
   CHECK(page.ListItem(row).clicked);
-  CHECK(frame.hits.FindById(kRowId)->bounds.height == 44);
+  CHECK(frame.hits.FindById(kRowId)->bounds.height == 48);
   const CmdType row_types[] = {CmdType::kRoundRect, CmdType::kAlphaMask, CmdType::kText,
                               CmdType::kText, CmdType::kText, CmdType::kLine, CmdType::kLine};
   for (uint32_t i = 0; i < std::size(row_types); ++i) {
@@ -730,9 +732,370 @@ bool IconsAndListItemsUseDefaultsAndHooks() {
   return true;
 }
 
+bool StudioThemeTokens() {
+  constexpr Color Theme::* kTokens[] = {
+      &Theme::bg,         &Theme::surface,      &Theme::surface_pressed,
+      &Theme::accent,     &Theme::accent_muted, &Theme::border,
+      &Theme::focus_ring, &Theme::text_primary, &Theme::text_secondary,
+      &Theme::disabled,   &Theme::on_accent,
+  };
+  constexpr uint8_t kDark[] = {16, 24, 40, 232, 48, 40, 120, 232, 136, 80, 16};
+  constexpr uint8_t kLight[] = {240, 248, 232, 32, 224, 224, 136, 24, 104, 176, 248};
+  const auto dark = DefaultDarkTheme();
+  const auto light = DefaultLightTheme();
+  for (std::size_t i = 0; i < std::size(kTokens); ++i) {
+    const auto token = kTokens[i];
+    CHECK(SameColor(dark.*token, Color::FromRgb(kDark[i], kDark[i], kDark[i])));
+    CHECK(SameColor(light.*token, Color::FromRgb(kLight[i], kLight[i], kLight[i])));
+    for (const auto color : {dark.*token, light.*token}) {
+      const uint16_t rgb565 = color.ToRgb565();
+      CHECK(((rgb565 >> 5) & 63) == 2 * (rgb565 >> 11) && (rgb565 >> 11) == (rgb565 & 31));
+    }
+  }
+  for (const auto& theme : {dark, light}) {
+    CHECK(theme.radius == 8 && theme.padding == 10 && theme.gap == 8);
+    CHECK(theme.button_height == 34 && theme.slider_height == 28 && theme.progress_height == 6);
+    CHECK(theme.switch_width == 42 && theme.switch_height == 24 && theme.caption_font == nullptr);
+  }
+  return true;
+}
+
+bool StudioButtonAndCardStyles() {
+  FrameStorage frame;
+  const Theme theme = DefaultLightTheme();
+  const InputEvent press{.type = InputEventType::kPointerDown, .pos = {60, 15}};
+  const auto build = [&](bool enabled, const InputEvent* input = nullptr) {
+    frame.list.Clear();
+    PageBuilder page({.canvas = &frame.canvas,
+                      .viewport = kScreen,
+                      .state_store = &frame.state,
+                      .input = input,
+                      .theme = &theme});
+    return page.Button(
+        {.id = 1, .label = "Apply", .enabled = enabled, .variant = ButtonVariant::kPrimary});
+  };
+  CHECK(!build(true).pressed);
+  const auto* fill = frame.list.FindById(SubDrawId(1, 0));
+  const auto* text = frame.list.FindById(SubDrawId(1, 2));
+  CHECK(fill != nullptr && fill->type == CmdType::kRoundRect &&
+        fill->payload.round_rect.radius == 17 &&
+        fill->payload.round_rect.border_width == 0 && SameColor(fill->color, theme.accent));
+  CHECK(text != nullptr && SameColor(text->color, theme.on_accent) &&
+        SameRect(text->clip, {10, 0, 140, 34}));
+  CHECK(build(true, &press).pressed);
+  CHECK(SameColor(frame.list.Data()[0].color, theme.text_secondary));
+  CHECK(!build(false).pressed);
+  CHECK(SameColor(frame.list.Data()[0].color, theme.disabled) &&
+        frame.list.Data()[0].payload.round_rect.border_width == 0 &&
+        SameColor(frame.list.Data()[1].color, theme.on_accent));
+
+  frame.list.Clear();
+  PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen, .theme = &theme});
+  page.Button({.id = 2, .label = "Cancel"});
+  page.Card({.id = 5, .height = 36}, [] {});
+  fill = frame.list.FindById(SubDrawId(2, 0));
+  CHECK(fill != nullptr && fill->payload.round_rect.border_width == 1 &&
+        fill->payload.round_rect.radius == 17 && SameColor(fill->color, theme.surface));
+  const auto* card = frame.list.FindById(SubDrawId(5, 0));
+  CHECK(card != nullptr && card->payload.round_rect.radius == theme.radius + 2);
+  return true;
+}
+
+bool StudioSwitchTones(Theme theme, bool dark) {
+  constexpr WidgetId kSwitchId = 3;
+  const InputEvent press{.type = InputEventType::kPointerDown, .pos = {20, 12}};
+  const auto check = [&](bool checked, bool enabled, bool pressed, Color track_color,
+                         Color thumb_color, int16_t border_width) {
+    FrameStorage frame;
+    PageBuilder page({.canvas = &frame.canvas,
+                      .viewport = kScreen,
+                      .state_store = &frame.state,
+                      .input = pressed ? &press : nullptr,
+                      .theme = &theme});
+    const auto state = page.Switch({.id = kSwitchId, .value = Binding<bool>::FromPointer(&checked),
+                                   .enabled = enabled});
+    CHECK(state.checked == checked && state.pressed == pressed);
+    const auto* track = frame.list.FindById(SubDrawId(kSwitchId, 0));
+    const auto* thumb = frame.list.FindById(SubDrawId(kSwitchId, 1));
+    const int16_t thumb_x = checked ? 21 : 3;
+    CHECK(track != nullptr && SameRect(track->bounds, {0, 0, 42, 24}) &&
+          SameColor(track->color, track_color));
+    CHECK(thumb != nullptr && SameRect(thumb->bounds, {thumb_x, 3, 18, 18}) &&
+          SameColor(thumb->color, thumb_color) &&
+          thumb->payload.round_rect.border_width == border_width);
+    if (border_width != 0) {
+      CHECK(SameColor(thumb->payload.round_rect.border_color, theme.border));
+    }
+    return true;
+  };
+  const Color off_thumb = dark ? theme.text_secondary : theme.surface;
+  const Color disabled_thumb = dark ? theme.surface_pressed : theme.surface;
+  const int16_t border_width = dark ? 0 : 1;
+  CHECK(check(false, true, false, theme.accent_muted, off_thumb, border_width));
+  CHECK(check(false, true, true, theme.surface_pressed, off_thumb, border_width));
+  CHECK(check(true, true, false, theme.accent, theme.on_accent, 0));
+  CHECK(check(true, false, false, theme.disabled, disabled_thumb, 0));
+  CHECK(check(false, false, false, theme.disabled, disabled_thumb, 0));
+  theme.accent = Color::FromHex(0x3878a8);
+  theme.on_accent = Color::FromHex(0xf0f8f8);
+  CHECK(check(true, true, false, theme.accent, theme.on_accent, 0));
+  return true;
+}
+
+bool StudioSliderTones(const Theme& theme, bool dark) {
+  constexpr WidgetId kSliderId = 4;
+  const InputEvent press{.type = InputEventType::kPointerDown, .pos = {60, 15}};
+  const auto check = [&](bool enabled, bool dragged) {
+    FrameStorage frame;
+    float value = 40.0f;
+    PageBuilder page({.canvas = &frame.canvas,
+                      .viewport = kScreen,
+                      .state_store = &frame.state,
+                      .input = dragged ? &press : nullptr,
+                      .theme = &theme});
+    const auto state = page.Slider(
+        {.id = kSliderId, .value = Binding<float>::FromPointer(&value), .enabled = enabled});
+    CHECK(state.dragging == dragged);
+    const auto* track = frame.list.FindById(SubDrawId(kSliderId, 0));
+    const auto* fill = frame.list.FindById(SubDrawId(kSliderId, 1));
+    const auto* thumb = frame.list.FindById(SubDrawId(kSliderId, 2));
+    CHECK(track != nullptr && track->bounds.height == 4 && track->payload.round_rect.radius == 2 &&
+          SameColor(track->color, theme.accent_muted));
+    CHECK(fill != nullptr && SameColor(fill->color, enabled ? theme.accent : theme.disabled));
+    const Color enabled_thumb = dark ? theme.text_primary : theme.surface;
+    CHECK(thumb != nullptr && thumb->bounds.height == 14 &&
+          SameColor(thumb->color, enabled ? enabled_thumb : theme.disabled));
+    const bool outlined = enabled && (!dark || dragged);
+    CHECK(thumb->payload.round_rect.border_width == (outlined ? 1 : 0));
+    if (outlined) {
+      CHECK(SameColor(thumb->payload.round_rect.border_color,
+                      dark ? theme.border : (dragged ? theme.accent : theme.text_secondary)));
+    }
+    return true;
+  };
+  CHECK(check(true, false));
+  CHECK(check(true, true));
+  CHECK(check(false, false));
+  return true;
+}
+
+bool ButtonPillFocusAndHoldProgress() {
+  constexpr WidgetId kButtonId = 6;
+  const Theme theme = DefaultLightTheme();
+  const InputEvent press{.type = InputEventType::kKeyDown, .key = KeyCode::kSelect};
+  for (const int16_t width : {64, 8}) {
+    for (const auto variant : {ButtonVariant::kPrimary, ButtonVariant::kSecondary}) {
+      FrameStorage frame;
+      const ButtonProps props{.id = kButtonId, .hold_confirm_ms = 20, .width = width,
+                              .variant = variant};
+      PageBuilder register_hit({.viewport = kScreen, .next_hits = &frame.hits, .theme = &theme});
+      register_hit.Button(props);
+      FocusManager focus;
+      CHECK(focus.SetFocus(kButtonId, frame.hits));
+      PageBuilder page({.canvas = &frame.canvas,
+                        .viewport = kScreen,
+                        .state_store = &frame.state,
+                        .focus = &focus,
+                        .input = &press,
+                        .dt_ms = 20,
+                        .theme = &theme});
+      const auto result = page.Button(props);
+      CHECK(result.focused && result.confirmed && result.hold_progress == 1.0f);
+      const auto* face = frame.list.FindById(SubDrawId(kButtonId, 0));
+      const auto* progress = frame.list.FindById(SubDrawId(kButtonId, 1));
+      const auto* ring = frame.list.FindById(SubDrawId(kButtonId, 3));
+      const bool primary = variant == ButtonVariant::kPrimary;
+      const int radius = width == 64 ? 17 : 4;
+      const int inset = width == 64 ? 17 : 3;
+      CHECK(face != nullptr && face->payload.round_rect.radius == radius - (primary ? 2 : 0));
+      CHECK(ring != nullptr && ring->payload.round_rect.radius == radius &&
+            SameColor(ring->payload.round_rect.border_color, theme.focus_ring));
+      CHECK(progress != nullptr && progress->type == CmdType::kFillRect &&
+            SameColor(progress->color, primary ? theme.on_accent : theme.text_secondary) &&
+            SameRect(progress->bounds, {static_cast<int16_t>(inset),
+                                        static_cast<int16_t>(primary ? 28 : 30),
+                                        static_cast<int16_t>(width - 2 * inset), 2}));
+    }
+  }
+  return true;
+}
+
+bool SegmentedControlInteractionAndStyle(const Theme& theme, bool dark) {
+  FrameStorage frame;
+  const char* const options[] = {"First", "Second", "Third"};
+  Observable<int> selected{-5};
+  SegmentedControlProps props{.id = 17,
+                              .options = options,
+                              .option_count = std::size(options),
+                              .selected = Binding<int>::FromObservable(selected),
+                              .width = 101};
+  FocusManager focus;
+  const auto build = [&](const InputEvent* input = nullptr, const GestureEvent* gesture = nullptr) {
+    frame.hits.Clear();
+    frame.list.Clear();
+    PageBuilder page({.canvas = &frame.canvas,
+                      .viewport = kScreen,
+                      .next_hits = &frame.hits,
+                      .focus = &focus,
+                      .input = input,
+                      .gesture = gesture,
+                      .theme = &theme});
+    return page.SegmentedControl(props);
+  };
+  const auto initial = build();
+  CHECK(initial.selected == 0 && !initial.changed && !initial.focused && selected.Get() == -5);
+  const auto* hit = frame.hits.FindById(props.id);
+  CHECK(hit != nullptr && SameRect(hit->bounds, {0, 0, 101, 34}));
+  const auto* track = frame.list.FindById(SubDrawId(props.id, 0));
+  CHECK(track != nullptr && track->payload.round_rect.radius == 17 &&
+        SameColor(track->color, dark ? theme.surface : theme.surface_pressed) &&
+        track->payload.round_rect.border_width == 1 &&
+        SameColor(track->payload.round_rect.border_color, theme.border));
+  InputEvent right{.type = InputEventType::kKeyDown, .key = KeyCode::kRight};
+  CHECK(!build(&right).changed);
+  GestureEvent tap{.type = GestureType::kTap, .pos = {33, 10}};
+  CHECK(!build(nullptr, &tap).changed);
+  tap.pos.x = 34;
+  CHECK(build(nullptr, &tap).changed && selected.Get() == 1);
+  const auto* highlight = frame.list.FindById(SubDrawId(props.id, 1));
+  CHECK(highlight != nullptr && highlight->payload.round_rect.radius == 15 &&
+        highlight->bounds.x == 35 &&
+        SameColor(highlight->color, dark ? theme.accent_muted : theme.surface) &&
+        highlight->payload.round_rect.border_width == (dark ? 0 : 1));
+  CHECK(dark || SameColor(highlight->payload.round_rect.border_color, theme.border));
+  const auto* active_text = frame.list.FindById(SubDrawId(props.id, 4));
+  const auto* inactive_text = frame.list.FindById(SubDrawId(props.id, 3));
+  CHECK(active_text != nullptr && SameColor(active_text->color, theme.text_primary));
+  CHECK(inactive_text != nullptr && SameColor(inactive_text->color, theme.text_secondary));
+  CHECK(!build(nullptr, &tap).changed);
+  tap.pos.x = 101;
+  CHECK(!build(nullptr, &tap).changed && selected.Get() == 1);
+
+  CHECK(focus.SetFocus(props.id, frame.hits));
+  const auto focused = build(&right);
+  CHECK(focused.changed && focused.focused && focused.selected == 2 && selected.Get() == 2);
+  const auto* ring = frame.list.FindById(SubDrawId(props.id, 2));
+  CHECK(ring != nullptr && ring->payload.round_rect.radius == 17 &&
+        SameColor(ring->payload.round_rect.border_color, theme.focus_ring));
+  CHECK(!build(&right).changed);
+  const InputEvent left{.type = InputEventType::kKeyDown, .key = KeyCode::kLeft};
+  CHECK(build(&left).selected == 1 && selected.Get() == 1);
+  const InputEvent encoder{.type = InputEventType::kEncoderDelta, .encoder_delta = -3};
+  CHECK(build(&encoder).selected == 0 && selected.Get() == 0);
+  selected.Set(99);
+  CHECK(build().selected == 2 && selected.Get() == 99);
+  props.enabled = false;
+  tap.pos.x = 0;
+  const auto disabled = build(&left, &tap);
+  CHECK(!disabled.changed && !disabled.focused && disabled.selected == 2 && selected.Get() == 99);
+  const auto* disabled_text = frame.list.FindById(SubDrawId(props.id, 3));
+  CHECK(disabled_text != nullptr && SameColor(disabled_text->color, theme.disabled));
+  const auto* selected_disabled_text = frame.list.FindById(SubDrawId(props.id, 5));
+  CHECK(selected_disabled_text != nullptr &&
+        SameColor(selected_disabled_text->color, theme.disabled));
+  return true;
+}
+
+bool SegmentedControlBoundariesAndStyleHook() {
+  FrameStorage frame;
+  int selected = 0;
+  const char* const options[] = {nullptr, "Middle", "Last"};
+  SegmentedControlProps props{.id = 13,
+                              .options = options,
+                              .option_count = std::size(options),
+                              .selected = Binding<int>::FromPointer(&selected),
+                              .width = 2};
+  const GestureEvent tap{.type = GestureType::kTap, .pos = {1, 2}};
+  const auto context = PageContext{.canvas = &frame.canvas, .viewport = kScreen, .gesture = &tap};
+  PageBuilder narrow(context);
+  CHECK(narrow.SegmentedControl(props).changed && selected == 1);
+  CHECK(narrow.Diagnostics().dropped_cmds == 0);
+  const auto* frame_cmd = frame.list.FindById(SubDrawId(props.id, 0));
+  const auto* highlight = frame.list.FindById(SubDrawId(props.id, 1));
+  CHECK(frame_cmd != nullptr && frame_cmd->payload.round_rect.radius == 1);
+  CHECK(highlight != nullptr && highlight->payload.round_rect.radius == 0);
+
+  frame.list.Clear();
+  props.option_count = 1;
+  PageBuilder single(context);
+  const auto one = single.SegmentedControl(props);
+  CHECK(one.selected == 0 && !one.changed && frame.list.Count() == 2);
+  const auto count = frame.list.Count();
+  props.option_count = 0;
+  const auto empty = single.SegmentedControl(props);
+  CHECK(empty.selected == 0 && !empty.changed && !empty.focused && frame.list.Count() == count);
+  props.option_count = std::size(options);
+  props.options = nullptr;
+  CHECK(!single.SegmentedControl(props).changed && frame.list.Count() == count);
+
+  props.options = options;
+  props.width = 100;
+  DisplayList full_list(nullptr, 0);
+  Canvas full_canvas(full_list, kScreen);
+  PageBuilder full({.canvas = &full_canvas, .viewport = kScreen});
+  full.SegmentedControl(props);
+  CHECK(full.Diagnostics().dropped_cmds == 4);
+
+  SegmentedControlResult observed;
+  const StyleHooks styles{
+      .user_data = &observed,
+      .draw_segmented = [](Canvas&, WidgetId, const Rect&, const SegmentedControlProps&,
+                           const SegmentedControlResult& state, const Theme&,
+                           void* data) { *static_cast<SegmentedControlResult*>(data) = state; },
+  };
+  frame.list.Clear();
+  auto custom_context = context;
+  custom_context.styles = &styles;
+  PageBuilder custom(custom_context);
+  CHECK(custom.SegmentedControl(props).changed && observed.changed && observed.selected == 0);
+  CHECK(frame.list.Count() == 0);
+  return true;
+}
+
+bool CaptionFontAndListItemLineGap() {
+  constexpr Glyph kGlyph{'A', 1, 1, 0, -1, 2, 0};
+  constexpr uint8_t kPixel = 0x80;
+  const BitmapFont body{18, 13, FontBpp::k1Bit, &kGlyph, 1, &kPixel, 1};
+  const BitmapFont caption{14, 10, FontBpp::k1Bit, &kGlyph, 1, &kPixel, 1};
+  Theme theme;
+  theme.body_font = &body;
+  theme.caption_font = &caption;
+  theme.caption_scale = 3;
+  FrameStorage frame;
+  const PageContext context{
+      .canvas = &frame.canvas, .viewport = kScreen, .next_hits = &frame.hits, .theme = &theme};
+  PageBuilder page(context);
+  CHECK(page.Label({.id = 1, .text = "A", .role = TextRole::kCaption}).height == 18);
+  const auto* label = frame.list.FindById(SubDrawId(1, 0));
+  CHECK(label != nullptr && label->payload.text.font == &caption && label->payload.text.scale == 1);
+  page.ListItem({.id = 2, .title = "A", .subtitle = "A", .trailing_text = "A"});
+  const auto* row = frame.hits.FindById(2);
+  const auto* row_fill = frame.list.FindById(SubDrawId(2, 0));
+  CHECK(row_fill != nullptr && row_fill->payload.round_rect.radius == theme.radius);
+  const auto* title = frame.list.FindById(SubDrawId(2, 2));
+  const auto* subtitle = frame.list.FindById(SubDrawId(2, 3));
+  const auto* trailing = frame.list.FindById(SubDrawId(2, 4));
+  CHECK(row != nullptr && row->bounds.height == 48 && title != nullptr && subtitle != nullptr &&
+        trailing != nullptr && trailing->payload.text.font == &caption);
+  CHECK(title->payload.text.font == &body && subtitle->payload.text.font == &caption);
+  CHECK(subtitle->payload.text.origin.y - title->payload.text.origin.y - body.line_height == 3);
+  CHECK(title->clip.y - row->bounds.y == (48 - 18 - 14 - 3) / 2);
+  CHECK(trailing->clip.Right() == row->bounds.Right() - theme.padding);
+
+  theme.caption_font = nullptr;
+  theme.body_font = nullptr;
+  PageBuilder fallback(context);
+  CHECK(fallback.Label({.id = 3, .text = "A", .role = TextRole::kCaption}).height == 25);
+  const auto* fallback_text = frame.list.FindById(SubDrawId(3, 0));
+  CHECK(fallback_text != nullptr && fallback_text->payload.text.font == nullptr &&
+        fallback_text->payload.text.scale == 3);
+  return true;
+}
 }
 
 bool RunTests() {
+  const Theme dark = DefaultDarkTheme();
+  const Theme light = DefaultLightTheme();
   return StackPositionsAndClipping() && FontAndProgressDefaults() && ButtonsAndHitRegistration() &&
          SwitchAndSliderBindings() && OcclusionAndPointerRelease() &&
          StyleOverrideKeepsInteraction() && OnlyTopSliderHandlesOverlappingGestures() &&
@@ -740,5 +1103,11 @@ bool RunTests() {
          PageDrawIdsAreStableAndUnique() && ScrollViewClipsDrawingAndTouch() &&
          ScrollViewTracksRealDragThroughDirectionChanges() &&
          ScrollViewFollowsKeyboardAndEncoder() && HorizontalScrollAndWideLogicalPlacement() &&
-         IconsAndListItemsUseDefaultsAndHooks();
+         IconsAndListItemsUseDefaultsAndHooks() && StudioThemeTokens() &&
+         StudioButtonAndCardStyles() && ButtonPillFocusAndHoldProgress() &&
+         StudioSwitchTones(dark, true) && StudioSwitchTones(light, false) &&
+         StudioSliderTones(dark, true) && StudioSliderTones(light, false) &&
+         SegmentedControlInteractionAndStyle(dark, true) &&
+         SegmentedControlInteractionAndStyle(light, false) &&
+         SegmentedControlBoundariesAndStyleHook() && CaptionFontAndListItemLineGap();
 }

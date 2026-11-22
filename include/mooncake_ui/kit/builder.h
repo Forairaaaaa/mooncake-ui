@@ -102,6 +102,7 @@ class PageBuilder {
   render::Rect Icon(const IconProps& props);
 
   core::ClickableResult Button(const ButtonProps& props);
+  SegmentedControlResult SegmentedControl(const SegmentedControlProps& props);
   core::ClickableResult ListItem(const ListItemProps& props);
   core::ToggleableResult Switch(const SwitchProps& props);
   core::RangeResult Slider(const SliderProps& props);
@@ -182,7 +183,8 @@ class PageBuilder {
   bool IsVisible(const render::Rect& rect) const;
   core::WidgetId ResolveId(core::WidgetId id);
   bool AcceptsPointer(core::WidgetId id, render::Point pos) const;
-  Interaction PrepareInteraction(core::WidgetId id, const LayoutRect& rect, bool enabled);
+  Interaction PrepareInteraction(core::WidgetId id, const LayoutRect& rect, bool enabled,
+                                 bool needs_slot = true);
 
   PageContext context_;
   Theme theme_;

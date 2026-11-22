@@ -3,15 +3,17 @@
 #include <algorithm>
 #include <array>
 #include <cinttypes>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
 
 #include "M5Unified.h"
-#include "demo_icons.h"
 #include "mooncake_ui/kit/builder.h"
 #include "mooncake_ui/render/compositor.h"
+#include "studio_fonts.h"
+#include "studio_icons.h"
 
 namespace mcui::examples::m5unified_demo {
 
@@ -23,9 +25,11 @@ using render::Rect;
 
 constexpr uint32_t kConfirmMs = 600;
 constexpr auto kScrollId = core::HashId("settings-scroll");
+constexpr auto kProfileId = core::HashId("profile");
 constexpr auto kOutputId = core::HashId("output");
 constexpr auto kSwitchId = core::HashId("signal-switch");
 constexpr auto kConfirmId = core::HashId("confirm");
+constexpr const char* kProfiles[] = {"Standard", "Voice", "Cinema"};
 
 struct Telemetry {
   render::FrameStats frame{};
@@ -36,28 +40,18 @@ struct Telemetry {
 
 struct PageLayout {
   explicit PageLayout(const Rect& screen) {
-    const int margin =
-        screen.width < 160 ? screen.width / 12 : std::min(screen.width, screen.height) / 6;
-    const auto width = static_cast<int16_t>(screen.width - 2 * margin);
-    title_scale = width >= 132 ? 2 : 1;
-    title_height = 7 * title_scale + 3;
-    gap = screen.height >= 160 ? 4 : 2;
-    control_height = std::clamp(screen.height / 9, 10, 24);
-    meter_height = std::clamp(screen.height / 16, 4, 14);
-    const int content_height =
-        title_height + 3 * control_height + meter_height + 4 * kLabelHeight + 8 * gap;
-    const auto height = static_cast<int16_t>(std::min<int>(screen.height, content_height));
-    bounds = {static_cast<int16_t>(margin), static_cast<int16_t>((screen.height - height) / 2),
-              width, height};
+    const int16_t margin_x = std::min(12, screen.width / 20);
+    const int16_t margin_y = std::min(12, screen.height / 20);
+    bounds = {static_cast<int16_t>(screen.x + margin_x), static_cast<int16_t>(screen.y + margin_y),
+              static_cast<int16_t>(screen.width - 2 * margin_x),
+              static_cast<int16_t>(screen.height - 2 * margin_y)};
+    content_width = std::max(1, bounds.width - 8);
   }
 
-  static constexpr int16_t kLabelHeight = 9;
+  static constexpr int16_t kTitleHeight = 24;
+  static constexpr int16_t kLabelHeight = 18;
   Rect bounds;
-  uint8_t title_scale;
-  int16_t title_height;
-  int16_t gap;
-  int16_t control_height;
-  int16_t meter_height;
+  int16_t content_width;
 };
 
 // Convert the board's active touch into a single pointer stream.
@@ -103,8 +97,9 @@ class DemoPage {
  public:
   explicit DemoPage(const Rect& screen)
       : screen_(screen), layout_(screen), gestures_({screen.width, screen.height}) {
-    theme_.title_scale = layout_.title_scale;
-    theme_.gap = layout_.gap;
+    theme_.title_font = &kStudioTitleFont;
+    theme_.body_font = &kStudioBodyFont;
+    theme_.caption_font = &kStudioCaptionFont;
   }
 
   void Tick(uint32_t now_ms, uint32_t dt_ms) {
@@ -119,7 +114,7 @@ class DemoPage {
     if (input.type == InputEventType::kPointerDown) {
       pointer_mode_ = true;
       focus_.ClearFocus();
-      adjusting_output_ = false;
+      editing_ = false;
     }
     std::array<core::GestureEvent, 2> events;
     const std::size_t count = gestures_.ProcessPointer(input, events.data(), events.size());
@@ -144,10 +139,10 @@ class DemoPage {
     }
     if (key == KeyCode::kSelect) {
       select_down_ = pressed;
-      if (pressed && focus_.Focused() == kOutputId) {
-        adjusting_output_ = !adjusting_output_;
+      if (pressed && (focus_.Focused() == kOutputId || focus_.Focused() == kProfileId)) {
+        editing_ = !editing_;
       }
-    } else if (!adjusting_output_) {
+    } else if (!editing_) {
       if (pressed && !select_down_) {
         focus_.HandleNavigation(input, hits_);
       }
@@ -169,8 +164,11 @@ class DemoPage {
                          .focus = &focus_,
                          .theme = &theme_});
     DrawPage(ui, telemetry, now_ms);
-    if (focus_.Sync(hits_) == core::kInvalidWidgetId && !pointer_mode_) {
-      focus_.MoveNext(hits_);
+    if (focus_.Sync(hits_) == core::kInvalidWidgetId) {
+      editing_ = false;
+      if (!pointer_mode_) {
+        focus_.MoveNext(hits_);
+      }
     }
   }
 
@@ -188,60 +186,104 @@ class DemoPage {
   }
 
   void DrawPage(kit::PageBuilder& ui, const Telemetry& telemetry, uint32_t now_ms) {
+    ui.HStack({.height = PageLayout::kTitleHeight}, [&] {
+      ui.Icon({.asset = &kStudioTuneIcon, .height = PageLayout::kTitleHeight});
+      ui.Label({.text = "Mooncake UI",
+                .role = kit::TextRole::kTitle,
+                .height = PageLayout::kTitleHeight});
+    });
     ui.ScrollView({.id = kScrollId}, [&] {
-      ui.HStack({.height = layout_.title_height}, [&] {
-        ui.Icon({.asset = &kDemoSignalIcon, .color_override = theme_.accent,
-                 .use_color_override = true, .height = layout_.title_height});
-        ui.Label(
-            {.text = "Mooncake UI", .role = kit::TextRole::kTitle, .height = layout_.title_height});
+      ui.HStack({.width = layout_.content_width, .height = theme_.button_height}, [&] {
+        ui.Label({.text = editing_ && focus_.Focused() == kProfileId ? "Adjust" : "Profile",
+                  .width = 44,
+                  .height = theme_.button_height});
+        const auto profile =
+            ui.SegmentedControl({.id = kProfileId,
+                                 .options = kProfiles,
+                                 .option_count = std::size(kProfiles),
+                                 .selected = core::Binding<int>::FromObservable(profile_)});
+        confirmed_ &= !profile.changed;
       });
       DrawControls(ui, now_ms);
+      DrawApply(ui);
       ui.ListItem({.id = core::HashId("signal-info"),
                    .title = "Signal info",
-                   .trailing_text = signal_.Get() ? "ON" : "OFF",
-                   .icon = &kDemoSignalIcon});
+                   .trailing_text = signal_.Get() ? "On" : "Off",
+                   .icon = &kStudioGraphicEqIcon,
+                   .width = layout_.content_width});
       ui.ListItem({.id = core::HashId("render-stats"),
                    .title = "Render stats",
-                   .icon = &kDemoSignalIcon});
+                   .icon = &kStudioAnalyticsIcon,
+                   .width = layout_.content_width});
       DrawTelemetry(ui, telemetry);
     });
   }
 
   void DrawControls(kit::PageBuilder& ui, uint32_t now_ms) {
-    char output_label[24];
-    std::snprintf(output_label, sizeof(output_label), "%s %d%%",
-                  adjusting_output_ ? "Adjust" : "Output", static_cast<int>(output_.Get()));
-    ui.Label({.text = output_label, .height = PageLayout::kLabelHeight});
-    const auto output = ui.Slider({.id = kOutputId,
-                                   .value = core::Binding<float>::FromObservable(output_),
-                                   .step = 5.0f,
-                                   .height = layout_.control_height});
-
-    ui.HStack({.height = layout_.control_height}, [&] {
-      ui.Label({.text = "Signal", .height = layout_.control_height});
-      const auto signal = ui.Switch({.id = kSwitchId,
-                                     .value = core::Binding<bool>::FromObservable(signal_),
-                                     .height = layout_.control_height});
-      confirmed_ &= !signal.changed;
+    constexpr int16_t kPadding = 10;
+    constexpr int16_t kGap = 8;
+    const int row_width = layout_.content_width - 2 * kPadding;
+    ui.Card({.gap = 4, .padding = kPadding, .width = layout_.content_width, .height = 100}, [&] {
+      char value[8];
+      std::snprintf(value, sizeof(value), "%d%%", static_cast<int>(output_.Get()));
+      const int value_width = kStudioCaptionFont.MeasureText(value, sizeof(value)).width;
+      ui.HStack({.gap = kGap, .height = 20}, [&] {
+        ui.Label(
+            {.text = editing_ && focus_.Focused() == kOutputId ? "Adjust output" : "Output level",
+             .width = static_cast<int16_t>(std::max(1, row_width - value_width - kGap)),
+             .height = 20});
+        ui.Label({.text = value, .role = kit::TextRole::kCaption, .height = 20});
+      });
+      const auto output = ui.Slider(
+          {.id = kOutputId, .value = core::Binding<float>::FromObservable(output_), .step = 5.0f});
+      ui.HStack({.gap = kGap, .height = theme_.switch_height}, [&] {
+        const int available = std::max(1, row_width - theme_.switch_width - kGap);
+        const int16_t label_width = std::min(92, available);
+        ui.Label({.text = "Signal preview", .width = label_width, .height = theme_.switch_height});
+        const int16_t meter_width = std::max(0, available - label_width - kGap);
+        if (meter_width > 0) {
+          const auto period = 1200u - static_cast<uint32_t>(profile_.Get()) * 200u;
+          const auto phase = now_ms % period;
+          const float pulse = 2.0f * std::min(phase, period - phase) / period;
+          DrawSignalMeter(ui, meter_width, signal_.Get() ? output.normalized * pulse : 0.0f);
+        }
+        const auto signal =
+            ui.Switch({.id = kSwitchId, .value = core::Binding<bool>::FromObservable(signal_)});
+        confirmed_ &= !signal.changed;
+      });
+      confirmed_ &= !output.changed;
     });
-    ui.CustomCanvas(
-        {.id = core::HashId("meter"), .height = layout_.meter_height},
-        [&](render::Canvas& canvas, const Rect& rect, core::WidgetId id) {
-          const auto phase = now_ms % 1200;
-          const float pulse = static_cast<float>(std::min(phase, 1200 - phase)) / 600.0f;
-          const auto fill_width = static_cast<int16_t>(rect.width * output.normalized * pulse);
-          canvas.FillRect(kit::SubDrawId(id, 0), rect, theme_.accent_muted);
-          if (signal_.Get() && fill_width > 0) {
-            canvas.FillRect(kit::SubDrawId(id, 1), {rect.x, rect.y, fill_width, rect.height},
-                            theme_.accent);
-          }
-        });
-    confirmed_ &= !output.changed;
+  }
+
+  void DrawSignalMeter(kit::PageBuilder& ui, int16_t width, float level) const {
+    ui.CustomCanvas({.id = core::HashId("signal-preview"), .width = width,
+                     .height = theme_.switch_height},
+                    [&](render::Canvas& canvas, const Rect& rect, core::WidgetId id) {
+      const int16_t height = std::min(rect.height, theme_.progress_height);
+      const int16_t y = rect.y + (rect.height - height) / 2;
+      canvas.RoundRect(kit::SubDrawId(id, 0), {rect.x, y, rect.width, height}, height / 2,
+                       theme_.border);
+      const auto fill = static_cast<int16_t>(std::lround(rect.width * level));
+      if (fill > 0) {
+        canvas.RoundRect(kit::SubDrawId(id, 1), {rect.x, y, fill, height}, height / 2,
+                         theme_.accent);
+      }
+    });
+  }
+
+  void DrawApply(kit::PageBuilder& ui) {
+    if (confirmed_) {
+      ui.Card({.padding = 8, .width = layout_.content_width, .height = theme_.button_height}, [&] {
+        ui.Label({.text = "Settings applied", .height = kStudioBodyFont.line_height});
+      });
+      return;
+    }
     const auto confirm = ui.Button({.id = kConfirmId,
-                                    .label = confirmed_ ? "Applied" : "Hold to confirm",
+                                    .label = "Hold to apply",
                                     .hold_confirm_ms = kConfirmMs,
-                                    .height = layout_.control_height});
-    confirmed_ |= confirm.confirmed;
+                                    .width = layout_.content_width,
+                                    .variant = kit::ButtonVariant::kPrimary});
+    confirmed_ = confirm.confirmed;
   }
 
   static void DrawTelemetry(kit::PageBuilder& ui, const Telemetry& telemetry) {
@@ -261,16 +303,17 @@ class DemoPage {
   Rect screen_;
   PageLayout layout_;
   kit::Theme theme_ = kit::DefaultDarkTheme();
+  core::Observable<int> profile_{0};
   core::Observable<float> output_{60.0f};
   core::Observable<bool> signal_{true};
   std::array<core::WidgetStateSlot, 6> slots_{};
   core::UiStateStore state_{slots_.data(), slots_.size()};
-  std::array<core::HitEntry, 5> entries_{};
+  std::array<core::HitEntry, 6> entries_{};
   core::HitRegistry hits_{entries_.data(), entries_.size()};
   core::FocusManager focus_;
   core::GestureRecognizer gestures_;
   uint32_t frame_index_ = 0;
-  bool adjusting_output_ = false;
+  bool editing_ = false;
   bool select_down_ = false;
   bool pointer_mode_ = false;
   bool confirmed_ = false;

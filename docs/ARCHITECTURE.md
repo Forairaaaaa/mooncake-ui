@@ -1,6 +1,6 @@
-# mooncake-ui 架构设计文档（v0.3 基线）
+# mooncake-ui 架构设计文档（v0.4 基线）
 
-> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v0.3 基线**实际架构与接口边界；历史阶段 Spec 归档于 `docs/specs/archive/`。
+> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v0.4 基线**实际架构与接口边界；设计规范见 `docs/DESIGN_SYSTEM.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
 
 ## 1. 核心理念：MCU 优先、做“分层库”不做“全家桶框架”
 
@@ -21,10 +21,10 @@
                     v                           v                       v
 +-----------------------------------------------------------------------+
 |  L3  mcui::kit : 可组合 UI 库与声明式页面层                            |
-|      - Theme Token + 可替换 StyleHooks + PageDiagnostics 零堆诊断      |
+|      - Balanced Studio 双主题 (RGB565 无色偏) + StyleHooks + 零堆诊断  |
 |      - 单遍栈式 PageBuilder (VStack/HStack/ZStack/Card/ScrollView)     |
 |      - 控件集 (Label/Divider/ProgressBar/ProgressArc/Icon/ListItem/    |
-|        Button/Switch/Slider) + CustomCanvas 裁剪锁隔离逃生舱           |
+|        Button[Primary/Secondary]/SegmentedControl/Switch/Slider)       |
 +-----------------------------------------------------------------------+
                                     | 依赖
                                     v
@@ -56,7 +56,7 @@
 +-----------------------------------------------------------------------+
 ```
 
-## 3. 各层已验收核心能力（v0.3 基线）
+## 3. 各层已验收核心能力（v0.4 基线）
 
 ### 3.1 L1：`mcui::render`
 * **基础类型与掩码（`types.h`、`surface.h`）**：`Rect`、`Point`、`Size`、`Color`（RGB565 / RGB565Swapped）、`DisplayCaps`、通用行跨度掩码 `IMaskSpanProvider`、非拥有 `Surface`。
@@ -70,8 +70,8 @@
 * **动效与 Headless 行为（`animator.h`、`state_store.h`、`behaviors.h`）**：数值稳定的 `SpringState`（含矩阵快速幂大步长收敛）与 `ScrollState`（惯性阻尼 + 越界回弹），`UiStateStore::HasActiveAnimations()` 驱动空闲休眠；`UpdateClickable`（区分 `PressSource`、失焦自动取消按键长按）、`UpdateToggleable`、`UpdateRange`（拖拽归属防串动）。
 
 ### 3.3 L3：`mcui::kit`
-* **主题与可插拔样式（`theme.h`、`style.h`）**：值语义 `Theme` Token + `StyleHooks` 单控件绘制函数覆写钩子（覆盖基础控件、图标、列表项与滚动条）。
-* **声明式构建器与滚动容器（`builder.h`）**：单遍零堆分配 `PageBuilder`（`VStack`、`HStack`、`ZStack`、`Card`、`ScrollView`、`Spacer`），内置 `Label`/`Divider`/`ProgressBar`/`ProgressArc`/`Icon`/`ListItem`/`Button`/`Switch`/`Slider` 共 9 个精简控件、`PageDiagnostics` 零堆诊断、`ScrollView` 视口裁剪/离屏双剔除/触摸惯性拖滚/按键旋钮焦点自动滚入，以及基于 `ClipGuard` 隔离的 `CustomCanvas` 降层逃生舱。
+* **设计系统与双主题（`theme.h`、`style.h`、`docs/DESIGN_SYSTEM.md`）**：Balanced Studio 中性设计体系（RGB565 无色偏 `DefaultDarkTheme` Studio Graphite 与 `DefaultLightTheme` Studio Paper、`on_accent`、`caption_font`）+ `StyleHooks` 单控件绘制函数覆写钩子（覆盖基础控件、图标、列表项、滚动条与分段控件）。
+* **声明式构建器与滚动容器（`builder.h`）**：单遍零堆分配 `PageBuilder`（`VStack`、`HStack`、`ZStack`、`Card`、`ScrollView`、`Spacer`），内置 `Label`/`Divider`/`ProgressBar`/`ProgressArc`/`Icon`/`ListItem`/`Button`（`kPrimary`/`kSecondary` 全圆角胶囊）/`SegmentedControl`（灰槽浮起胶囊）/`Switch`/`Slider` 共 10 个精简控件、`PageDiagnostics` 零堆诊断、`ScrollView` 视口裁剪/离屏双剔除/触摸惯性拖滚/按键旋钮焦点自动滚入，以及基于 `ClipGuard` 隔离的 `CustomCanvas` 降层逃生舱。
 
 ## 4. 生态打包与目录结构
 
@@ -87,11 +87,12 @@ mooncake-ui/
 ├── Kconfig                       # ESP-IDF L2/L3 裁剪开关
 ├── library.json                  # PlatformIO 库清单
 ├── docs/
-│   ├── ARCHITECTURE.md           # 本文档 (v0.3 现行基线)
+│   ├── ARCHITECTURE.md           # 本文档 (v0.4 现行基线)
+│   ├── DESIGN_SYSTEM.md          # Balanced Studio 审美规范与 Impeccable 视觉验收规矩
 │   ├── DEVELOPMENT.md            # 本机测试、WASM、OrbStack Docker 与烧录指南
 │   ├── SPEC_PROTOCOL.md          # 跨模型 Spec 协作协议
 │   └── specs/
-│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–09)
+│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–10)
 ├── include/mooncake_ui/          # render/ (10), core/ (9), kit/ (3)
 ├── src/                          # render/ (7), core/ (8), kit/ (3)
 ├── backends/                     # m5gfx/, headless/, wasm/

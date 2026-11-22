@@ -79,6 +79,58 @@ def read_bitmap(text):
     return font["line_height"], font["baseline"], glyphs
 
 
+def parse_charset(charset):
+    codepoints = set()
+    for item in charset.split(","):
+        match = re.fullmatch(r"\s*(U\+[0-9A-Fa-f]+|[0-9]+)"
+                             r"(?:\s*-\s*(U\+[0-9A-Fa-f]+|[0-9]+))?\s*", item)
+        if match is None:
+            raise ValueError("--charset expects comma-separated codepoints or ranges (e.g. 32-126)")
+        first, last = match.groups()
+        first, last = (int(value[2:], 16) if value.startswith("U+") else int(value)
+                       for value in (first, last or first))
+        if not 0 <= first <= last <= 0x10FFFF or (first <= 0xDFFF and last >= 0xD800):
+            raise ValueError("--charset ranges must contain only Unicode scalar values")
+        if last - first + 1 > 65535:
+            raise ValueError("--charset may contain at most 65535 glyphs")
+        codepoints.update(range(first, last + 1))
+        if len(codepoints) > 65535:
+            raise ValueError("--charset may contain at most 65535 glyphs")
+    return sorted(codepoints)
+
+
+def rasterize_font(font, codepoints):
+    ascent, descent = font.getmetrics()
+    glyphs = []
+    for codepoint in codepoints:
+        char = chr(codepoint)
+        mask, (x_offset, y_offset) = font.getmask2(char, mode="L", anchor="ls")
+        advance = int(font.getlength(char) + 0.5)
+        bounds = mask.getbbox()
+        if bounds is None:
+            glyphs.append(Glyph(codepoint, 0, 0, 0, 0, advance, []))
+            continue
+        left, top, right, bottom = bounds
+        width = mask.size[0]
+        pixels = bytes(mask)
+        rows = [[(pixel + 8) // 17 for pixel in pixels[y * width + left:y * width + right]]
+                for y in range(top, bottom)]
+        glyphs.append(Glyph(codepoint, right - left, bottom - top,
+                            x_offset + left, y_offset + top, advance, rows))
+    return ascent + descent, ascent, glyphs
+
+
+def read_truetype(path, size, charset):
+    codepoints = parse_charset(charset)
+    try:
+        from PIL import ImageFont
+        font = ImageFont.truetype(str(path), size, layout_engine=ImageFont.Layout.BASIC)
+    except ImportError as error:
+        raise ValueError("TTF/OTF baking requires Pillow. Install it with: python -m pip install "
+                         "pillow") from error
+    return rasterize_font(font, codepoints)
+
+
 def pack_glyph(glyph, bpp):
     pixels_per_byte = 8 // bpp
     for row in glyph.rows:
@@ -122,25 +174,36 @@ def generate(name, bpp, line_height, baseline, glyphs):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Bake a BDF or JSON bitmap font into a C++ header.",
+        description="Bake a BDF, JSON, TTF or OTF font into a C++ bitmap font header.",
         epilog="JSON has line_height, baseline and glyphs. Each glyph has codepoint (integer or "
                "character), advance, optional x_offset and y_offset relative to the pen and "
                "baseline, and rows of hex coverage digits (. = 0, # = 15).")
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--format", choices=("bdf", "json"), help="defaults to the input extension")
+    parser.add_argument("--format", choices=("bdf", "json", "ttf"),
+                        help="defaults to the input extension (OTF uses ttf)")
     parser.add_argument("--bpp", type=int, choices=(1, 4), default=4)
     parser.add_argument("--name", default="kBakedFont", help="C++ bitmap font name")
+    parser.add_argument("--size", type=int, default=14, help="TTF/OTF pixel size (default: 14)")
+    parser.add_argument("--charset", default="32-126",
+                        help="TTF/OTF decimal or U+hex codepoints and ranges (default: 32-126)")
     args = parser.parse_args()
     input_format = args.format or args.input.suffix.lower().lstrip(".")
-    if input_format not in ("bdf", "json"):
-        parser.error("select --format bdf or json")
+    if not args.format and input_format == "otf":
+        input_format = "ttf"
+    if input_format not in ("bdf", "json", "ttf"):
+        parser.error("select --format bdf, json or ttf")
+    if input_format == "ttf" and not 1 <= args.size <= 255:
+        parser.error("--size must be in 1..255")
     if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", args.name) is None:
         parser.error("--name must be a C++ identifier beginning with a letter")
     try:
-        text = args.input.read_text(encoding="utf-8")
-        read = read_bdf if input_format == "bdf" else read_bitmap
-        args.output.write_text(generate(args.name, args.bpp, *read(text)), encoding="utf-8")
+        if input_format == "ttf":
+            font = read_truetype(args.input, args.size, args.charset)
+        else:
+            read = read_bdf if input_format == "bdf" else read_bitmap
+            font = read(args.input.read_text(encoding="utf-8"))
+        args.output.write_text(generate(args.name, args.bpp, *font), encoding="utf-8")
     except (IndexError, KeyError, OSError, StopIteration, TypeError, ValueError) as error:
         parser.exit(1, f"{parser.prog}: {error or 'incomplete font data'}\n")
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 
 namespace mcui::kit {
@@ -72,6 +73,18 @@ int64_t FocusAdjustment(int64_t start, int64_t end, int64_t child_start, int64_t
 
 float NormalizeProgress(float value) {
   return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
+}
+
+int64_t SegmentStep(const core::InputEvent* input) {
+  if (input != nullptr) {
+    if (input->type == core::InputEventType::kEncoderDelta) {
+      return input->encoder_delta;
+    }
+    if (input->type == core::InputEventType::kKeyDown) {
+      return (input->key == core::KeyCode::kRight) - (input->key == core::KeyCode::kLeft);
+    }
+  }
+  return 0;
 }
 
 template <typename Fn, typename... Args>
@@ -357,7 +370,7 @@ bool PageBuilder::AcceptsPointer(WidgetId id, render::Point pos) const {
 }
 
 PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const LayoutRect& rect,
-                                                         bool enabled) {
+                                                         bool enabled, bool needs_slot) {
   Rect hit_rect = rect.ToRect();
   if (scroll_ != nullptr) {
     const auto& clip = scroll_->visible_clip;
@@ -369,14 +382,15 @@ PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const Layo
         (scroll_ == nullptr && hit_rect.Empty()) ||
         !context_.next_hits->Register({id, hit_rect, context_.z_layer, true, enabled});
   }
+  auto* store = needs_slot ? context_.state_store : nullptr;
   Interaction route{
       .hit_rect = hit_rect,
-      .slot = context_.state_store == nullptr ? nullptr : context_.state_store->GetOrCreate(id),
+      .slot = store == nullptr ? nullptr : store->GetOrCreate(id),
       .input = context_.input,
       .gesture = context_.gesture,
       .focused = context_.focus != nullptr && context_.focus->Focused() == id,
   };
-  if (context_.state_store != nullptr && route.slot == nullptr) {
+  if (store != nullptr && route.slot == nullptr) {
     ++diagnostics_.dropped_slots;
   }
   if (scroll_ != nullptr && enabled && route.focused) {
@@ -481,12 +495,51 @@ core::ClickableResult PageBuilder::Button(const ButtonProps& props) {
   return state;
 }
 
+SegmentedControlResult PageBuilder::SegmentedControl(const SegmentedControlProps& props) {
+  if (props.option_count == 0 || props.options == nullptr) {
+    return {};
+  }
+  const LayoutRect placement =
+      AllocateRect(props.width, DefaultSize(props.height, theme_.button_height));
+  const Rect rect = placement.ToRect();
+  const WidgetId id = ResolveId(props.id);
+  const auto route = PrepareInteraction(id, placement, props.enabled, false);
+  const auto last = static_cast<int64_t>(
+      std::min<std::size_t>(props.option_count - 1, std::numeric_limits<int>::max()));
+  const auto clamp_index = [last](int64_t index) {
+    return static_cast<int>(std::clamp<int64_t>(index, 0, last));
+  };
+  SegmentedControlResult state{.selected = clamp_index(props.selected.Get()),
+                               .focused = props.enabled && route.focused};
+  if (props.enabled) {
+    int next = state.selected;
+    const auto* gesture = route.gesture;
+    if (gesture != nullptr && gesture->type == core::GestureType::kTap && rect.width > 0 &&
+        route.hit_rect.Contains({gesture->pos.x, gesture->pos.y, 1, 1})) {
+      const auto x = static_cast<std::size_t>(gesture->pos.x - rect.x);
+      const auto width = static_cast<std::size_t>(rect.width);
+      const auto count = props.option_count;
+      const auto index = x * (count / width) + x * (count % width) / width;
+      next = static_cast<int>(std::min(index, static_cast<std::size_t>(last)));
+    } else if (state.focused) {
+      next = clamp_index(state.selected + SegmentStep(route.input));
+    }
+    if (next != state.selected) {
+      props.selected.Set(next);
+      state.selected = next;
+      state.changed = true;
+    }
+  }
+  DrawStyled(rect, &StyleHooks::draw_segmented, id, rect, props, state);
+  return state;
+}
+
 core::ClickableResult PageBuilder::ListItem(const ListItemProps& props) {
   const bool has_subtitle = props.subtitle != nullptr && props.subtitle[0] != '\0';
   const int default_height =
-      has_subtitle ? std::max<int>(theme_.button_height + 12,
-                                  internal::TextHeight(TextRole::kBody, theme_) +
-                                      internal::TextHeight(TextRole::kCaption, theme_) + 14)
+      has_subtitle ? std::max({48, theme_.button_height + 12,
+                               internal::TextHeight(TextRole::kBody, theme_) +
+                                   internal::TextHeight(TextRole::kCaption, theme_) + 14})
                    : theme_.button_height + 4;
   const LayoutRect placement = AllocateRect(props.width, DefaultSize(props.height, default_height));
   const Rect rect = placement.ToRect();

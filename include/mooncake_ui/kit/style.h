@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include "mooncake_ui/core/behaviors.h"
@@ -40,6 +41,11 @@ struct ProgressArcProps {
   int16_t thickness = 6;
 };
 
+enum class ButtonVariant : uint8_t {
+  kSecondary = 0,
+  kPrimary = 1,
+};
+
 struct ButtonProps {
   core::WidgetId id = core::kInvalidWidgetId;
   const char* label = "";
@@ -47,6 +53,23 @@ struct ButtonProps {
   uint32_t hold_confirm_ms = 0;
   int16_t width = 0;
   int16_t height = 0;
+  ButtonVariant variant = ButtonVariant::kSecondary;
+};
+
+struct SegmentedControlProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  const char* const* options = nullptr;
+  std::size_t option_count = 0;
+  core::Binding<int> selected{};
+  bool enabled = true;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct SegmentedControlResult {
+  int selected = 0;
+  bool changed = false;
+  bool focused = false;
 };
 
 struct SwitchProps {
@@ -135,6 +158,9 @@ struct StyleHooks {
   void (*draw_scrollbar)(render::Canvas& canvas, core::WidgetId id, const render::Rect& viewport,
                          const ScrollbarState& state, const Theme& theme,
                          void* user_data) = nullptr;
+  void (*draw_segmented)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                         const SegmentedControlProps& props, const SegmentedControlResult& state,
+                         const Theme& theme, void* user_data) = nullptr;
 };
 
 constexpr uint32_t SubDrawId(core::WidgetId widget_id, uint32_t slot) {
