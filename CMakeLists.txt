@@ -36,7 +36,17 @@ target_include_directories(mcui_core PUBLIC include)
 target_link_libraries(mcui_core PUBLIC mcui::render)
 mcui_compile_settings(mcui_core)
 
-option(MCUI_BUILD_HEADLESS "Build the headless backend and dial example" ${PROJECT_IS_TOP_LEVEL})
+add_library(mcui_kit STATIC
+  src/kit/theme.cc
+  src/kit/default_styles.cc
+  src/kit/builder.cc
+)
+add_library(mcui::kit ALIAS mcui_kit)
+target_include_directories(mcui_kit PUBLIC include)
+target_link_libraries(mcui_kit PUBLIC mcui::core mcui::render)
+mcui_compile_settings(mcui_kit)
+
+option(MCUI_BUILD_HEADLESS "Build the headless backend and examples" ${PROJECT_IS_TOP_LEVEL})
 if(MCUI_BUILD_HEADLESS)
   add_library(mcui_headless backends/headless/headless_backend.cc)
   target_include_directories(mcui_headless PUBLIC backends/headless)
@@ -50,6 +60,10 @@ if(MCUI_BUILD_HEADLESS)
   add_executable(l2_headless_panel examples/l2_headless_panel/main.cc)
   target_link_libraries(l2_headless_panel PRIVATE mcui::core mcui_headless)
   mcui_compile_settings(l2_headless_panel)
+
+  add_executable(l3_settings_demo examples/l3_settings_demo/main.cc)
+  target_link_libraries(l3_settings_demo PRIVATE mcui::kit mcui_headless)
+  mcui_compile_settings(l3_settings_demo)
 endif()
 
 option(MCUI_BUILD_WASM "Build the WebAssembly dial example" OFF)
@@ -100,5 +114,10 @@ if(PROJECT_IS_TOP_LEVEL)
       mcui_compile_settings(test_${test})
       add_test(NAME test_${test} COMMAND test_${test})
     endforeach()
+
+    add_executable(test_kit tests/unit/test_main.cc tests/unit/test_kit.cc)
+    target_link_libraries(test_kit PRIVATE mcui::kit)
+    mcui_compile_settings(test_kit)
+    add_test(NAME test_kit COMMAND test_kit)
   endif()
 endif()

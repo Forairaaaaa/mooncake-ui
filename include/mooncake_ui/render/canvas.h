@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include "mooncake_ui/render/display_list.h"
@@ -10,11 +11,17 @@ namespace mcui::render {
 
 class Canvas {
  public:
+  static constexpr std::size_t kMaxClipStackDepth = 8;
+
   Canvas(DisplayList& list, const Rect& viewport);
 
   void SetLayer(uint8_t z_layer);
+  uint8_t Layer() const;
   void SetClip(const Rect& clip);
   void ResetClip();
+  Rect Clip() const;
+  bool PushClip(const Rect& clip);
+  bool PopClip();
 
   bool Clear(uint32_t id, Color color);
   bool FillRect(uint32_t id, const Rect& rect, Color color, const Rect& dirty_hint = {});
@@ -32,6 +39,12 @@ class Canvas {
             int16_t src_stride, bool opaque = true, const Rect& dirty_hint = {});
 
  private:
+  struct ClipScope {
+    Rect bounds;
+    Rect previous;
+  };
+
+  const Rect& ClipBounds() const;
   DrawCmd MakeCommand(uint32_t id, CmdType type, const Rect& bounds, Color color,
                       const Rect& dirty_hint) const;
   Rect GeometryBounds(int left, int top, int right, int bottom) const;
@@ -39,6 +52,8 @@ class Canvas {
   DisplayList& list_;
   Rect viewport_;
   Rect clip_;
+  ClipScope clip_stack_[kMaxClipStackDepth]{};
+  std::size_t clip_depth_ = 0;
   uint8_t z_layer_ = 0;
 };
 

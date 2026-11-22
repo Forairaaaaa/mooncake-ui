@@ -1,0 +1,423 @@
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+
+#include "mooncake_ui/core/observable.h"
+#include "mooncake_ui/kit/builder.h"
+#include "mooncake_ui/render/display_list.h"
+
+namespace {
+
+using namespace mcui::core;
+using namespace mcui::kit;
+using namespace mcui::render;
+
+#define CHECK(...)                                                              \
+  do {                                                                          \
+    if (!(__VA_ARGS__)) {                                                       \
+      std::cerr << __func__ << ':' << __LINE__ << ": " << #__VA_ARGS__ << '\n'; \
+      return false;                                                             \
+    }                                                                           \
+  } while (false)
+
+constexpr Rect kScreen{0, 0, 160, 160};
+
+bool SameRect(const Rect& a, const Rect& b) {
+  return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+}
+
+struct FrameStorage {
+  std::array<DrawCmd, 96> commands{};
+  DisplayList list{commands.data(), commands.size()};
+  Canvas canvas{list, kScreen};
+  std::array<HitEntry, 12> entries{};
+  HitRegistry hits{entries.data(), entries.size()};
+  std::array<WidgetStateSlot, 12> slots{};
+  UiStateStore state{slots.data(), slots.size()};
+};
+
+bool StackPositionsAndClipping() {
+  Theme theme = DefaultDarkTheme();
+  theme.gap = 3;
+  theme.padding = 4;
+  PageBuilder page({.viewport = {10, 20, 100, 100}, .theme = &theme});
+  CHECK(SameRect(page.Label({.text = "TITLE", .role = TextRole::kTitle}), {10, 20, 100, 18}));
+
+  Rect label, divider, bar, overflow;
+  page.HStack({.gap = 2, .padding = 3, .height = 22}, [&] {
+    label = page.Label({.text = "AB"});
+    page.Spacer(5);
+    page.Spacer(0);
+    page.Spacer(-1);
+    divider = page.Divider({.thickness = 2});
+    bar = page.ProgressBar({.width = 100});
+    overflow = page.Label({.text = "OVERFLOW"});
+  });
+  CHECK(SameRect(label, {13, 44, 11, 11}));
+  CHECK(SameRect(divider, {33, 44, 2, 16}));
+  CHECK(SameRect(bar, {37, 44, 70, 10}));
+  CHECK(overflow.Empty());
+
+  page.Card({.height = 35}, [&] {
+    bar = page.ProgressBar({});
+    page.Spacer(4);
+    label = page.Label({.text = "CARD"});
+  });
+  CHECK(SameRect(bar, {14, 70, 92, 10}));
+  CHECK(SameRect(label, {14, 90, 92, 7}));
+
+  Rect arc;
+  page.ZStack({.padding = 1, .height = 12}, [&] {
+    arc = page.ProgressArc({});
+    page.Spacer(99);
+    label = page.Label({.width = 20});
+  });
+  CHECK(SameRect(arc, {11, 105, 64, 10}));
+  CHECK(SameRect(label, {11, 105, 20, 10}));
+  CHECK(SameRect(page.Divider(), {10, 119, 100, 1}));
+  CHECK(page.Label({.text = "OVERFLOW"}).Empty());
+
+  PageBuilder nested({.viewport = kScreen});
+  std::size_t visited = 0;
+  bool exceeded_limit = false;
+  const auto descend_to_limit = [&](auto&& self, std::size_t level) -> void {
+    ++visited;
+    if (level < PageBuilder::kMaxLayoutDepth) {
+      nested.VStack({}, [&] { self(self, level + 1); });
+    } else {
+      nested.VStack({}, [&] { exceeded_limit = true; });
+      nested.Card({}, [&] { exceeded_limit = true; });
+    }
+  };
+  descend_to_limit(descend_to_limit, 1);
+  CHECK(visited == PageBuilder::kMaxLayoutDepth && !exceeded_limit);
+  nested.ZStack({}, [&] { ++visited; });
+  CHECK(visited == PageBuilder::kMaxLayoutDepth + 1);
+  return true;
+}
+
+bool FontAndProgressDefaults() {
+  constexpr Glyph kGlyph{'A', 1, 1, 0, 0, 9, 0};
+  constexpr uint8_t kPixel = 0x80;
+  const BitmapFont font{.line_height = 13,
+                        .bpp = FontBpp::k1Bit,
+                        .glyphs = &kGlyph,
+                        .glyph_count = 1,
+                        .bitmap_data = &kPixel,
+                        .bitmap_size = 1};
+  Theme theme;
+  theme.title_font = &font;
+  theme.padding = 3;
+  FrameStorage frame;
+  PageBuilder page(
+      {.canvas = &frame.canvas, .viewport = kScreen, .next_hits = &frame.hits, .theme = &theme});
+  Rect label, empty;
+  page.HStack({.gap = 2, .height = 40}, [&] {
+    label = page.Label({.id = 31, .text = "AA", .role = TextRole::kTitle});
+    empty = page.Label({.text = nullptr});
+    page.Button({.id = 32, .label = "A"});
+  });
+  CHECK(SameRect(label, {0, 0, 18, 17}) && empty.Empty());
+  const auto* hit = frame.hits.FindById(32);
+  CHECK(hit != nullptr && SameRect(hit->bounds, {22, 0, 11, 32}));
+  const auto* text = frame.list.FindById(SubDrawId(31, 0));
+  CHECK(text != nullptr && text->payload.text.font == &font);
+
+  page.ProgressBar({.id = 33, .value = std::numeric_limits<float>::quiet_NaN()});
+  page.ProgressBar({.id = 34, .value = 2.0f, .width = 20});
+  page.ProgressBar({.id = 35, .value = -0.5f});
+  page.ProgressArc({.id = 36, .value = std::numeric_limits<float>::infinity()});
+  CHECK(frame.list.FindById(SubDrawId(33, 0)) != nullptr);
+  CHECK(frame.list.FindById(SubDrawId(33, 1)) == nullptr);
+  const auto* fill = frame.list.FindById(SubDrawId(34, 1));
+  CHECK(fill != nullptr && fill->bounds.width == 20);
+  CHECK(frame.list.FindById(SubDrawId(35, 1)) == nullptr);
+  CHECK(frame.list.FindById(SubDrawId(36, 0)) != nullptr);
+  CHECK(frame.list.FindById(SubDrawId(36, 1)) == nullptr);
+  return true;
+}
+
+bool ButtonsAndHitRegistration() {
+  FrameStorage frame;
+  PageContext context{
+      .viewport = kScreen, .state_store = &frame.state, .next_hits = &frame.hits, .z_layer = 3};
+  constexpr ButtonProps kButton{.id = 1, .label = "GO"};
+  constexpr ButtonProps kHold{.id = 2, .label = "HOLD", .hold_confirm_ms = 200};
+  FocusManager focus;
+  const auto build = [&](const InputEvent* input, uint32_t elapsed) {
+    frame.hits.Clear();
+    context.input = input;
+    context.dt_ms = elapsed;
+    PageBuilder ui(context);
+    return std::array{ui.Button(kButton), ui.Button(kHold), ui.Button({.id = 3, .enabled = false})};
+  };
+  InputEvent input{.type = InputEventType::kPointerDown, .pos = {15, 10}};
+  CHECK(build(&input, 0)[0].pressed);
+  CHECK(frame.hits.Count() == 3);
+  const auto* button = frame.hits.FindById(kButton.id);
+  CHECK(button != nullptr && SameRect(button->bounds, {0, 0, 160, 32}));
+  CHECK(button->z_layer == 3 && button->focusable && button->enabled);
+  const auto* disabled = frame.hits.FindById(3);
+  CHECK(disabled != nullptr && disabled->focusable && !disabled->enabled);
+  CHECK(!focus.SetFocus(3, frame.hits) && focus.SetFocus(kButton.id, frame.hits));
+  context.focus = &focus;
+  input.type = InputEventType::kPointerUp;
+  const auto click = build(&input, 0)[0];
+  CHECK(click.clicked && click.focused && !click.pressed);
+
+  input = {.type = InputEventType::kPointerDown, .pos = {15, 55}};
+  const auto half = build(&input, 100)[1];
+  CHECK(half.pressed && !half.confirmed && half.hold_progress == 0.5f);
+  const auto full = build(nullptr, 100)[1];
+  CHECK(full.confirmed && full.hold_progress == 1.0f);
+  CHECK(!build(nullptr, 100)[1].confirmed);
+  input.type = InputEventType::kPointerUp;
+  CHECK(!build(&input, 0)[1].pressed);
+  CHECK(build(nullptr, 300)[1].hold_progress == 0.0f);
+  return true;
+}
+
+bool SwitchAndSliderBindings() {
+  FrameStorage frame;
+  Observable<bool> enabled{false};
+  Observable<float> level{0.0f};
+  bool read_only_value = false;
+  const auto read = [](const void* data) { return *static_cast<const bool*>(data); };
+  const SwitchProps checked{.id = 1, .value = Binding<bool>::FromObservable(enabled)};
+  const SwitchProps locked{.id = 2, .value = Binding<bool>::FromCallbacks(&read_only_value, read)};
+  const SliderProps range{.id = 3, .value = Binding<float>::FromObservable(level), .step = 20};
+  FocusManager focus;
+  PageContext context{
+      .viewport = kScreen, .state_store = &frame.state, .next_hits = &frame.hits, .focus = &focus};
+
+  GestureEvent tap{.type = GestureType::kTap, .pos = {10, 10}};
+  context.gesture = &tap;
+  PageBuilder first(context);
+  const auto flip = first.Switch(checked);
+  CHECK(flip.changed && flip.checked && enabled.Get());
+  tap.pos = {10, 40};
+  const auto rejected = first.Switch(locked);
+  CHECK(!rejected.changed && !rejected.checked && !read_only_value);
+  first.Slider(range);
+  const auto* slider = frame.hits.FindById(3);
+  CHECK(slider != nullptr && SameRect(slider->bounds, {0, 68, 160, 28}) &&
+        focus.SetFocus(range.id, frame.hits));
+
+  const auto build_range = [&](const InputEvent* input, const GestureEvent* gesture = nullptr) {
+    context.input = input;
+    context.gesture = gesture;
+    frame.hits.Clear();
+    PageBuilder ui(context);
+    ui.Switch(checked);
+    ui.Switch(locked);
+    return ui.Slider(range);
+  };
+  InputEvent input{.type = InputEventType::kPointerDown, .pos = {49, 80}};
+  const auto down = build_range(&input);
+  CHECK(down.dragging && down.changed && down.value == 40.0f && down.focused);
+  const GestureEvent drag{.type = GestureType::kDragMove, .pos = {103, 80}};
+  const auto moved = build_range(nullptr, &drag);
+  CHECK(moved.dragging && moved.changed && moved.value == 60.0f);
+  input.type = InputEventType::kPointerUp;
+  CHECK(!build_range(&input).dragging);
+  input = {.type = InputEventType::kEncoderDelta, .encoder_delta = 1};
+  const auto encoded = build_range(&input);
+  CHECK(encoded.changed && encoded.value == 80.0f && encoded.normalized == 0.8f);
+
+  frame.hits.Clear();
+  PageBuilder vertical({.viewport = kScreen, .next_hits = &frame.hits});
+  vertical.Slider({.id = 4, .axis = Axis::kVertical});
+  const auto* vertical_hit = frame.hits.FindById(4);
+  CHECK(vertical_hit != nullptr && SameRect(vertical_hit->bounds, {0, 0, 28, 160}));
+  return true;
+}
+
+bool OcclusionAndPointerRelease() {
+  FrameStorage frame;
+  std::array<HitEntry, 2> entries{};
+  HitRegistry previous(entries.data(), entries.size());
+  CHECK(previous.Register({1, kScreen, 0, true, true}));
+  CHECK(previous.Register({2, kScreen, 1, true, true}));
+  InputEvent pointer{.type = InputEventType::kPointerDown, .pos = {7, 8}};
+  GestureEvent tap{.type = GestureType::kTap, .pos = pointer.pos};
+  const auto build = [&](const InputEvent* input, const GestureEvent* gesture) {
+    PageContext context{.viewport = kScreen,
+                        .state_store = &frame.state,
+                        .prev_hits = &previous,
+                        .input = input,
+                        .gesture = gesture};
+    PageBuilder lower(context);
+    context.z_layer = 1;
+    PageBuilder upper(context);
+    return std::array{lower.Button({.id = 1}), upper.Button({.id = 2})};
+  };
+  const auto down = build(&pointer, nullptr);
+  CHECK(!down[0].pressed && down[1].pressed);
+  pointer.type = InputEventType::kPointerUp;
+  previous.Clear();
+  CHECK(previous.Register({1, kScreen, 2, true, true}));
+  const auto up = build(&pointer, nullptr);
+  CHECK(!up[0].clicked && up[1].clicked && !up[1].pressed);
+  CHECK(previous.Register({2, kScreen, 3, true, true}));
+  const auto taps = build(nullptr, &tap);
+  CHECK(!taps[0].clicked && taps[1].clicked);
+  previous.Clear();
+  CHECK(build(nullptr, &tap)[0].clicked);
+  return true;
+}
+
+bool StyleOverrideKeepsInteraction() {
+  FrameStorage frame;
+  int callbacks = 0;
+  bool saw_click = false;
+  struct HookData {
+    int& count;
+    bool& clicked;
+  } data{callbacks, saw_click};
+  StyleHooks styles{
+      .draw_button =
+          [](Canvas& canvas, WidgetId id, const Rect& rect, const ButtonProps&,
+             const ClickableResult& state, const Theme& theme, void* user_data) {
+            auto& hook = *static_cast<HookData*>(user_data);
+            ++hook.count;
+            hook.clicked = state.clicked;
+            canvas.FillRect(SubDrawId(id, 7), rect, theme.accent);
+          },
+      .user_data = &data,
+  };
+  const GestureEvent tap{.type = GestureType::kTap, .pos = {1, 1}};
+  PageBuilder ui({.canvas = &frame.canvas,
+                  .viewport = kScreen,
+                  .gesture = &tap,
+                  .z_layer = 7,
+                  .styles = &styles});
+  CHECK(ui.Button({.id = 1, .label = "TAP"}).clicked);
+  ui.Divider({.id = 2});
+  CHECK(callbacks == 1 && saw_click && frame.list.Count() == 2);
+  CHECK(frame.list.FindById(SubDrawId(1, 0)) == nullptr);
+  const auto* command = frame.list.FindById(SubDrawId(1, 7));
+  CHECK(command != nullptr && command->z_layer == 7 && command->type == CmdType::kFillRect);
+  CHECK(frame.canvas.Layer() == 0);
+  CHECK(frame.list.FindById(SubDrawId(2, 0)) != nullptr);
+  return true;
+}
+
+bool CustomCanvasScopes() {
+  FrameStorage frame;
+  constexpr Rect kOuter{4, 5, 30, 30};
+  constexpr Rect kExpected{4, 5, 16, 15};
+  frame.canvas.SetClip(kOuter);
+  frame.canvas.SetLayer(9);
+  PageBuilder ui({.canvas = &frame.canvas, .viewport = kScreen, .z_layer = 3});
+  bool drew = false;
+  const Rect allocated = ui.CustomCanvas(
+      {.id = 11, .width = 20, .height = 20}, [&](Canvas& canvas, const Rect&, WidgetId id) {
+        canvas.SetClip({8, 8, 1, 1});
+        canvas.ResetClip();
+        drew = canvas.FillRect(SubDrawId(id, 0), kScreen, Color{});
+        canvas.SetClip(kScreen);
+        canvas.SetLayer(6);
+        drew &= canvas.FillRect(SubDrawId(id, 1), kScreen, Color{});
+      });
+  CHECK(drew && SameRect(allocated, {0, 0, 20, 20}));
+  CHECK(frame.list.Count() == 2 && frame.list.Data()[0].z_layer == 3 &&
+        frame.list.Data()[1].z_layer == 6);
+  CHECK(SameRect(frame.list.Data()[0].clip, kExpected));
+  CHECK(SameRect(frame.list.Data()[1].clip, kExpected));
+  CHECK(SameRect(frame.canvas.Clip(), kOuter) && frame.canvas.Layer() == 9);
+
+  frame.canvas.SetClip({10, 11, 2, 3});
+  CHECK(frame.canvas.PushClip({11, 12, 1, 2}));
+  CHECK(SameRect(frame.canvas.Clip(), {11, 12, 1, 2}));
+  CHECK(frame.canvas.PopClip() && SameRect(frame.canvas.Clip(), {10, 11, 2, 3}));
+  frame.canvas.SetClip(kOuter);
+  CHECK(frame.canvas.PushClip({8, 9, 10, 10}));
+  for (std::size_t depth = 1; depth < Canvas::kMaxClipStackDepth; ++depth) {
+    CHECK(frame.canvas.PushClip(kScreen));
+  }
+  CHECK(!frame.canvas.PushClip(kScreen));
+  bool called = false;
+  ui.CustomCanvas({.height = 20}, [&](Canvas&, const Rect&, WidgetId) { called = true; });
+  CHECK(!called && SameRect(frame.canvas.Clip(), {8, 9, 10, 10}) && frame.canvas.Layer() == 9);
+  for (std::size_t depth = 0; depth < Canvas::kMaxClipStackDepth; ++depth) {
+    CHECK(frame.canvas.PopClip());
+  }
+  CHECK(!frame.canvas.PopClip() && SameRect(frame.canvas.Clip(), kOuter));
+  frame.canvas.ResetClip();
+  CHECK(SameRect(frame.canvas.Clip(), kScreen));
+
+  PageBuilder no_canvas({.viewport = kScreen});
+  const auto rect = no_canvas.CustomCanvas({.height = 20},
+                                           [&](Canvas&, const Rect&, WidgetId) { called = true; });
+  CHECK(!called && SameRect(rect, {0, 0, 160, 20}));
+  return true;
+}
+
+bool PageDrawIdsAreStableAndUnique() {
+  FrameStorage frame;
+  constexpr auto kButton = HashId("button");
+  static_assert(SubDrawId(kButton, 3) == CombineId(kButton, 0x9e3779bcu));
+  const auto build = [&] {
+    frame.list.Clear();
+    PageBuilder ui({.canvas = &frame.canvas, .viewport = kScreen});
+    ui.ClearBackground();
+    ui.ZStack({}, [&] {
+      ui.Label({.text = "AUTO"});
+      ui.Divider();
+      ui.Card({.id = 9, .height = 30}, [&] { ui.Label({.text = "CARD"}); });
+      ui.ProgressBar({.id = 10, .value = 0.4f});
+      ui.ProgressArc({.id = 11, .value = 0.7f});
+      ui.Button({.id = kButton, .label = "OK"});
+      ui.Switch({.id = 12});
+      ui.Slider({.id = 13});
+      ui.PushId("scope");
+      ui.Label({.id = 9, .text = "SCOPED"});
+      ui.PopId();
+      ui.PushId(42u);
+      ui.Label({.text = "INDEXED AUTO"});
+      ui.PopId();
+    });
+  };
+  build();
+  std::array<uint32_t, 17> ids = {
+      0x7fffffffu,
+      SubDrawId(CombineId(0, 0x80000000u), 0),
+      SubDrawId(CombineId(0, 0x80000001u), 0),
+      SubDrawId(9, 0),
+      SubDrawId(CombineId(0, 0x80000002u), 0),
+      SubDrawId(10, 0),
+      SubDrawId(10, 1),
+      SubDrawId(11, 0),
+      SubDrawId(11, 1),
+      SubDrawId(kButton, 0),
+      SubDrawId(kButton, 2),
+      SubDrawId(12, 0),
+      SubDrawId(12, 1),
+      SubDrawId(13, 0),
+      SubDrawId(13, 1),
+      SubDrawId(13, 2),
+      SubDrawId(CombineId(HashId("scope"), 9), 0),
+  };
+  CHECK(frame.list.Count() == ids.size() + 1);
+  const auto indexed = SubDrawId(CombineId(CombineId(0, 42), 0x80000003u), 0);
+  for (std::size_t i = 0; i < ids.size(); ++i) {
+    CHECK(frame.list.Data()[i].id == ids[i]);
+  }
+  CHECK(frame.list.Data()[ids.size()].id == indexed);
+  build();
+  CHECK(frame.list.Count() == ids.size() + 1);
+  for (std::size_t i = 0; i < ids.size(); ++i) {
+    CHECK(frame.list.Data()[i].id == ids[i]);
+  }
+  CHECK(frame.list.Data()[ids.size()].id == indexed);
+  return true;
+}
+
+}
+
+bool RunTests() {
+  return StackPositionsAndClipping() && FontAndProgressDefaults() && ButtonsAndHitRegistration() &&
+         SwitchAndSliderBindings() && OcclusionAndPointerRelease() &&
+         StyleOverrideKeepsInteraction() && CustomCanvasScopes() && PageDrawIdsAreStableAndUnique();
+}

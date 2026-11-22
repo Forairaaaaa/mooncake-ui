@@ -1,0 +1,188 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+#include "mooncake_ui/core/behaviors.h"
+#include "mooncake_ui/core/focus.h"
+#include "mooncake_ui/core/gesture.h"
+#include "mooncake_ui/core/hit_test.h"
+#include "mooncake_ui/core/id.h"
+#include "mooncake_ui/core/input.h"
+#include "mooncake_ui/core/state_store.h"
+#include "mooncake_ui/kit/style.h"
+#include "mooncake_ui/kit/theme.h"
+#include "mooncake_ui/render/canvas.h"
+#include "mooncake_ui/render/types.h"
+
+namespace mcui::kit {
+
+struct StackProps {
+  int16_t gap = -1;
+  int16_t padding = 0;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct CardProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  int16_t gap = -1;
+  int16_t padding = -1;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct PageContext {
+  render::Canvas* canvas = nullptr;
+  render::Rect viewport{};
+  core::UiStateStore* state_store = nullptr;
+  const core::HitRegistry* prev_hits = nullptr;
+  core::HitRegistry* next_hits = nullptr;
+  const core::FocusManager* focus = nullptr;
+  const core::InputEvent* input = nullptr;
+  const core::GestureEvent* gesture = nullptr;
+  uint32_t dt_ms = 0;
+  uint8_t z_layer = 0;
+  const Theme* theme = nullptr;
+  const StyleHooks* styles = nullptr;
+};
+
+class PageBuilder {
+ public:
+  static constexpr std::size_t kMaxLayoutDepth = 16;
+
+  explicit PageBuilder(const PageContext& context);
+
+  bool PushId(const char* name);
+  bool PushId(uint32_t index);
+  bool PopId();
+
+  void ClearBackground();
+  void Spacer(int16_t size);
+
+  template <typename Fn>
+  void VStack(const StackProps& props, Fn&& body);
+
+  template <typename Fn>
+  void HStack(const StackProps& props, Fn&& body);
+
+  template <typename Fn>
+  void ZStack(const StackProps& props, Fn&& body);
+
+  template <typename Fn>
+  void Card(const CardProps& props, Fn&& body);
+
+  render::Rect Label(const LabelProps& props);
+  render::Rect Divider(const DividerProps& props = {});
+  render::Rect ProgressBar(const ProgressBarProps& props);
+  render::Rect ProgressArc(const ProgressArcProps& props);
+
+  core::ClickableResult Button(const ButtonProps& props);
+  core::ToggleableResult Switch(const SwitchProps& props);
+  core::RangeResult Slider(const SliderProps& props);
+
+  template <typename Fn>
+  render::Rect CustomCanvas(const CustomCanvasProps& props, Fn&& draw_fn);
+
+ private:
+  enum class Layout { kVertical, kHorizontal, kOverlay };
+
+  struct LayoutFrame {
+    Layout layout;
+    render::Rect inner;
+    int64_t cursor;
+    int16_t gap;
+  };
+
+  struct Interaction {
+    core::WidgetStateSlot* slot;
+    const core::InputEvent* input;
+    const core::GestureEvent* gesture;
+    bool focused;
+  };
+
+  struct LayoutScope {
+    std::size_t& depth;
+    ~LayoutScope() { --depth; }
+  };
+
+  struct CanvasScope {
+    render::Canvas& canvas;
+    uint8_t previous_layer;
+
+    ~CanvasScope() {
+      canvas.PopClip();
+      canvas.SetLayer(previous_layer);
+    }
+  };
+
+  template <typename Fn>
+  void Stack(Layout layout, const StackProps& props, Fn&& body);
+
+  bool BeginStack(Layout layout, const StackProps& props);
+  bool BeginCard(const CardProps& props);
+  void PushLayout(Layout layout, const render::Rect& rect, int16_t gap, int16_t padding);
+  render::Rect AllocateRect(int req_w, int req_h, bool intrinsic_width = false);
+  core::WidgetId ResolveId(core::WidgetId id);
+  bool AcceptsPointer(core::WidgetId id, render::Point pos) const;
+  Interaction PrepareInteraction(core::WidgetId id, const render::Rect& rect, bool enabled);
+
+  PageContext context_;
+  Theme theme_;
+  StyleHooks styles_;
+  LayoutFrame layouts_[kMaxLayoutDepth]{};
+  std::size_t depth_ = 0;
+  core::IdStack id_stack_;
+  uint32_t auto_seq_ = 0;
+};
+
+template <typename Fn>
+void PageBuilder::VStack(const StackProps& props, Fn&& body) {
+  Stack(Layout::kVertical, props, std::forward<Fn>(body));
+}
+
+template <typename Fn>
+void PageBuilder::HStack(const StackProps& props, Fn&& body) {
+  Stack(Layout::kHorizontal, props, std::forward<Fn>(body));
+}
+
+template <typename Fn>
+void PageBuilder::ZStack(const StackProps& props, Fn&& body) {
+  Stack(Layout::kOverlay, props, std::forward<Fn>(body));
+}
+
+template <typename Fn>
+void PageBuilder::Stack(Layout layout, const StackProps& props, Fn&& body) {
+  if (BeginStack(layout, props)) {
+    const LayoutScope scope{depth_};
+    std::forward<Fn>(body)();
+  }
+}
+
+template <typename Fn>
+void PageBuilder::Card(const CardProps& props, Fn&& body) {
+  if (BeginCard(props)) {
+    const LayoutScope scope{depth_};
+    std::forward<Fn>(body)();
+  }
+}
+
+template <typename Fn>
+render::Rect PageBuilder::CustomCanvas(const CustomCanvasProps& props, Fn&& draw_fn) {
+  const render::Rect rect = AllocateRect(props.width, props.height);
+  const core::WidgetId id = ResolveId(props.id);
+  auto* canvas = context_.canvas;
+  if (canvas == nullptr) {
+    return rect;
+  }
+  const uint8_t previous_layer = canvas->Layer();
+  if (canvas->PushClip(rect)) {
+    const CanvasScope scope{*canvas, previous_layer};
+    canvas->SetLayer(context_.z_layer);
+    std::forward<Fn>(draw_fn)(*canvas, rect, id);
+  }
+  return rect;
+}
+
+}

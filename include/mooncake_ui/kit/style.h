@@ -1,0 +1,106 @@
+#pragma once
+
+#include <cstdint>
+
+#include "mooncake_ui/core/behaviors.h"
+#include "mooncake_ui/core/id.h"
+#include "mooncake_ui/core/observable.h"
+#include "mooncake_ui/kit/theme.h"
+#include "mooncake_ui/render/canvas.h"
+#include "mooncake_ui/render/types.h"
+
+namespace mcui::kit {
+
+struct LabelProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  const char* text = "";
+  TextRole role = TextRole::kBody;
+  render::Color color_override{};
+  bool use_color_override = false;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct DividerProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  int16_t thickness = 0;
+};
+
+struct ProgressBarProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  float value = 0.0f;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct ProgressArcProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  float value = 0.0f;
+  int16_t size = 64;
+  int16_t thickness = 6;
+};
+
+struct ButtonProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  const char* label = "";
+  bool enabled = true;
+  uint32_t hold_confirm_ms = 0;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct SwitchProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  core::Binding<bool> value{};
+  bool enabled = true;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct SliderProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  core::Binding<float> value{};
+  float min_value = 0.0f;
+  float max_value = 100.0f;
+  float step = 0.0f;
+  core::Axis axis = core::Axis::kHorizontal;
+  bool enabled = true;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct CustomCanvasProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct StyleHooks {
+  void (*draw_card)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                    const Theme& theme, void* user_data) = nullptr;
+  void (*draw_label)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                     const LabelProps& props, const Theme& theme, void* user_data) = nullptr;
+  void (*draw_divider)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                       const Theme& theme, void* user_data) = nullptr;
+  void (*draw_progress_bar)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                            float normalized, const Theme& theme, void* user_data) = nullptr;
+  void (*draw_progress_arc)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                            float normalized, int16_t thickness, const Theme& theme,
+                            void* user_data) = nullptr;
+  void (*draw_button)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                      const ButtonProps& props, const core::ClickableResult& state,
+                      const Theme& theme, void* user_data) = nullptr;
+  void (*draw_switch)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                      const SwitchProps& props, const core::ToggleableResult& state,
+                      const Theme& theme, void* user_data) = nullptr;
+  void (*draw_slider)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                      const SliderProps& props, const core::RangeResult& state, const Theme& theme,
+                      void* user_data) = nullptr;
+  void* user_data = nullptr;
+};
+
+constexpr uint32_t SubDrawId(core::WidgetId widget_id, uint32_t slot) {
+  return core::CombineId(widget_id, 0x9e3779b9u + slot);
+}
+
+}

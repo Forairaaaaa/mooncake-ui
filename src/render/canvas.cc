@@ -23,8 +23,32 @@ Canvas::Canvas(DisplayList& list, const Rect& viewport)
     : list_(list), viewport_(viewport), clip_(viewport) {}
 
 void Canvas::SetLayer(uint8_t z_layer) { z_layer_ = z_layer; }
-void Canvas::SetClip(const Rect& clip) { clip_ = viewport_.Intersect(clip); }
-void Canvas::ResetClip() { clip_ = viewport_; }
+uint8_t Canvas::Layer() const { return z_layer_; }
+void Canvas::SetClip(const Rect& clip) { clip_ = ClipBounds().Intersect(clip); }
+void Canvas::ResetClip() { clip_ = ClipBounds(); }
+Rect Canvas::Clip() const { return clip_; }
+
+const Rect& Canvas::ClipBounds() const {
+  return clip_depth_ == 0 ? viewport_ : clip_stack_[clip_depth_ - 1].bounds;
+}
+
+bool Canvas::PushClip(const Rect& clip) {
+  if (clip_depth_ == kMaxClipStackDepth) {
+    return false;
+  }
+  const Rect bounds = clip_.Intersect(clip);
+  clip_stack_[clip_depth_++] = {bounds, clip_};
+  clip_ = bounds;
+  return true;
+}
+
+bool Canvas::PopClip() {
+  if (clip_depth_ == 0) {
+    return false;
+  }
+  clip_ = clip_stack_[--clip_depth_].previous;
+  return true;
+}
 
 DrawCmd Canvas::MakeCommand(uint32_t id, CmdType type, const Rect& bounds, Color color,
                             const Rect& dirty_hint) const {
