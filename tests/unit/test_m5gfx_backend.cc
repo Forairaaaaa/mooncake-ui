@@ -1,9 +1,12 @@
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <iostream>
 #include <string_view>
 
 #include "m5gfx_backend.h"
+#include "mooncake_ui/render/canvas.h"
+#include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/software_rasterizer.h"
 
 namespace {
@@ -174,10 +177,75 @@ bool MatchesPixelByteOrder(bool pre_swapped, bool use_dma) {
   return true;
 }
 
+class DmaTraceRasterizer : public SoftwareRasterizer {
+ public:
+  explicit DmaTraceRasterizer(DmaDevice& device) : device_(device) {}
+
+  void FillRectRaw(const Surface& target, const Point& origin, const Rect& clip, Color color,
+                   const IMaskSpanProvider* mask) override {
+    device_.Record('r');
+    SoftwareRasterizer::FillRectRaw(target, origin, clip, color, mask);
+  }
+
+ private:
+  DmaDevice& device_;
+};
+
+bool DelayedDmaKeepsStripPixels(bool double_buffered) {
+  constexpr int16_t kWidth = Device::kWidth;
+  constexpr int16_t kHeight = Device::kHeight;
+  constexpr int16_t kStripHeight = 2;
+  constexpr Rect kView{0, 0, kWidth, kHeight};
+  std::array<uint16_t, kWidth * kHeight> frame{};
+  std::array<uint16_t, kWidth * kStripHeight> first{};
+  std::array<uint16_t, kWidth * kStripHeight> second{};
+  std::array<DrawCmd, 3> commands{};
+  std::array<DrawCmd, 3> direct_history{};
+  std::array<DrawCmd, 3> strip_history{};
+  DisplayList list(commands.data(), commands.size());
+  Canvas canvas(list, kView);
+  CHECK(canvas.FillRect(1, {0, 0, kWidth, 2}, Color::FromHex(0xff0000)));
+  CHECK(canvas.RoundRect(2, {1, 2, 8, 5}, 2, Color::FromHex(0x01ff40)));
+  CHECK(canvas.Line(3, {0, 7}, {9, 2}, 2, Color::FromHex(0x0055ff, 180)));
+
+  Device direct_device;
+  M5GfxBackend direct_backend(direct_device);
+  SoftwareRasterizer rasterizer;
+  constexpr PixelFormat kFormat = PixelFormat::kRgb565Swapped;
+  Compositor direct(
+      direct_backend, rasterizer,
+      {.primary_surface = {frame.data(), kWidth, kHeight, kWidth, kFormat},
+       .prev_cmd_storage = direct_history.data(),
+       .prev_cmd_capacity = direct_history.size()});
+
+  DmaDevice dma_device;
+  M5GfxBackend strip_backend(dma_device, {.use_dma = true});
+  DmaTraceRasterizer trace_rasterizer(dma_device);
+  const Surface secondary =
+      double_buffered ? Surface{second.data(), kWidth, kStripHeight, kWidth, kFormat} : Surface{};
+  Compositor strip(
+      strip_backend, trace_rasterizer,
+      {.mode = RenderMode::kPartialStrip,
+       .primary_surface = {first.data(), kWidth, kStripHeight, kWidth, kFormat},
+       .secondary_surface = secondary,
+       .prev_cmd_storage = strip_history.data(),
+       .prev_cmd_capacity = strip_history.size()});
+
+  CHECK(direct.RenderFrame(list).full_frame && strip.RenderFrame(list).full_frame);
+  CHECK(direct_device.Log() == "bpe");
+  CHECK(dma_device.Log() ==
+        (double_buffered ? "b" "rd" "rwd" "rwd" "rwd" "we" : "b" "rd" "wrd" "wrd" "wrd" "we"));
+  CHECK(dma_device.pending == nullptr);
+  CHECK(std::memcmp(direct_device.pixels.data(), dma_device.pixels.data(),
+                    frame.size() * sizeof(uint16_t)) == 0);
+  return true;
+}
+
 }
 
 bool RunTests() {
   return UsesDmaAndWaitsBeforeTheNextTransfer() && SupportsSynchronousDevicesAndDmaOptOut() &&
          MatchesPixelByteOrder(true, false) && MatchesPixelByteOrder(false, false) &&
-         MatchesPixelByteOrder(true, true) && MatchesPixelByteOrder(false, true);
+         MatchesPixelByteOrder(true, true) && MatchesPixelByteOrder(false, true) &&
+         DelayedDmaKeepsStripPixels(false) && DelayedDmaKeepsStripPixels(true);
 }

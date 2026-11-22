@@ -62,6 +62,13 @@ bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
              left.src_h == right.src_h && left.src_stride == right.src_stride &&
              Equal(left.dst, right.dst);
     }
+    case CmdType::kAlphaMask: {
+      const auto& left = a.payload.alpha_mask;
+      const auto& right = b.payload.alpha_mask;
+      return left.mask_data == right.mask_data && left.src_w == right.src_w &&
+             left.src_h == right.src_h && left.src_stride_bytes == right.src_stride_bytes &&
+             Equal(left.dst, right.dst) && left.bpp == right.bpp;
+    }
   }
   return false;
 }

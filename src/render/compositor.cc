@@ -25,7 +25,8 @@ Rect CommandClip(const DrawCmd& cmd, const Rect& area) {
 }
 
 bool Covers(const DrawCmd& cmd, const Rect& area) {
-  if (!cmd.opaque || !cmd.clip.Contains(area) || !cmd.bounds.Contains(area)) {
+  if (!cmd.opaque || cmd.type == CmdType::kAlphaMask || !cmd.clip.Contains(area) ||
+      !cmd.bounds.Contains(area)) {
     return false;
   }
   if (cmd.type == CmdType::kBlit) {
@@ -117,6 +118,7 @@ void RenderTiles(IDisplayBackend& backend, IRasterizer& rasterizer, const Displa
       const bool selected_secondary = use_secondary && fits_secondary;
       const Surface surface =
           (selected_secondary ? secondary : primary).SubSurface({0, 0, width, height});
+      backend.WaitSurfaceReady(surface);
       DrawTile(rasterizer, list, plan, surface, {tile.x, tile.y}, tile, config.clear_color, mask);
       backend.Present(tile, surface);
       use_secondary = !selected_secondary;

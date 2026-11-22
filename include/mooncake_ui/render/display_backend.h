@@ -10,6 +10,7 @@ class IDisplayBackend {
   virtual ~IDisplayBackend() = default;
   virtual DisplayCaps Caps() const = 0;
   virtual void BeginFrame(const Rect&) {}
+  virtual void WaitSurfaceReady(const Surface&) {}
   virtual void Present(const Rect& area, const Surface& src) = 0;
   virtual void EndFrame() {}
 };

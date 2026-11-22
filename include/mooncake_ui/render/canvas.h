@@ -37,6 +37,8 @@ class Canvas {
             const Rect& dirty_hint = {});
   bool Blit(uint32_t id, Point dst, const uint16_t* pixels, int16_t src_w, int16_t src_h,
             int16_t src_stride, bool opaque = true, const Rect& dirty_hint = {});
+  bool AlphaMask(uint32_t id, Point dst, const uint8_t* mask_data, int16_t src_w, int16_t src_h,
+                 int16_t src_stride_bytes, uint8_t bpp, Color color, const Rect& dirty_hint = {});
 
  private:
   struct ClipScope {

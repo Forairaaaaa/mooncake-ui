@@ -15,6 +15,7 @@ enum class CmdType : uint8_t {
   kArc = 3,
   kText = 4,
   kBlit = 5,
+  kAlphaMask = 6,
 };
 
 struct DrawCmd {
@@ -58,6 +59,14 @@ struct DrawCmd {
       int16_t src_stride;
       Point dst;
     } blit;
+    struct {
+      const uint8_t* mask_data;
+      int16_t src_w;
+      int16_t src_h;
+      int16_t src_stride_bytes;
+      Point dst;
+      uint8_t bpp;
+    } alpha_mask;
   } payload{};
 };
 

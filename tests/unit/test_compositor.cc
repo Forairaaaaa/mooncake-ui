@@ -368,6 +368,78 @@ bool ClipsAndTruncatesPrimitiveInput() {
   return true;
 }
 
+struct StripTrace {
+  struct Event {
+    char step;
+    const uint16_t* pixels;
+  };
+
+  void Add(char step, const Surface& surface) {
+    if (count < events.size()) {
+      events[count] = {step, surface.pixels};
+    }
+    ++count;
+  }
+
+  std::array<Event, 9> events{};
+  std::size_t count = 0;
+};
+
+class StripTraceBackend : public HeadlessBackend {
+ public:
+  StripTraceBackend(DisplayCaps caps, StripTrace& trace) : HeadlessBackend(caps), trace_(trace) {}
+
+  void WaitSurfaceReady(const Surface& surface) override { trace_.Add('w', surface); }
+
+  void Present(const Rect& area, const Surface& surface) override {
+    trace_.Add('p', surface);
+    HeadlessBackend::Present(area, surface);
+  }
+
+ private:
+  StripTrace& trace_;
+};
+
+class StripTraceRasterizer : public SoftwareRasterizer {
+ public:
+  explicit StripTraceRasterizer(StripTrace& trace) : trace_(trace) {}
+
+  void FillRectRaw(const Surface& target, const Point& origin, const Rect& clip, Color color,
+                   const IMaskSpanProvider* mask) override {
+    trace_.Add('r', target);
+    SoftwareRasterizer::FillRectRaw(target, origin, clip, color, mask);
+  }
+
+ private:
+  StripTrace& trace_;
+};
+
+bool WaitsBeforeWritingEachStrip() {
+  StripTrace trace;
+  StripTraceBackend backend({.width = 8, .height = 5}, trace);
+  StripTraceRasterizer rasterizer(trace);
+  uint16_t primary[16]{};
+  uint16_t secondary[16]{};
+  DrawCmd previous[1]{};
+  const DisplayList list;
+  Compositor compositor(backend, rasterizer,
+                        {.mode = RenderMode::kPartialStrip,
+                         .primary_surface = {primary, 8, 2, 8},
+                         .secondary_surface = {secondary, 8, 2, 8},
+                         .prev_cmd_storage = previous,
+                         .prev_cmd_capacity = 1});
+  CHECK(compositor.RenderFrame(list).full_frame);
+  CHECK(trace.count == trace.events.size());
+  constexpr char kSteps[] = "wrp";
+  const uint16_t* expected_buffers[]{primary, secondary, primary};
+  for (std::size_t i = 0; i < trace.count; ++i) {
+    CHECK(trace.events[i].step == kSteps[i % 3]);
+    CHECK(trace.events[i].pixels == expected_buffers[i / 3]);
+  }
+  CHECK(compositor.RenderFrame(list).dirty_rect_count == 0 && trace.count == trace.events.size());
+  return true;
+}
+
 }
 
 bool RunTests() {
@@ -375,5 +447,5 @@ bool RunTests() {
          BuffersMatchWithEmptyDeleteAndAlpha(PixelFormat::kRgb565Swapped) &&
          RespectsMaskAndTargetClipping() && CullsByDrawOrderWithoutClearing() &&
          HandlesHistoryOverflowAndInvalidSurfaces() && UpdatesOnlyReorderedOverlap() &&
-         ClipsAndTruncatesPrimitiveInput();
+         ClipsAndTruncatesPrimitiveInput() && WaitsBeforeWritingEachStrip();
 }

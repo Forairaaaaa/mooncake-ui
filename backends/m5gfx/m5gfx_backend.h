@@ -59,6 +59,13 @@ class M5GfxBackend : public render::IDisplayBackend {
     }
     device_.startWrite();
     dma_in_flight_ = false;
+    dma_pixels_ = nullptr;
+  }
+
+  void WaitSurfaceReady(const render::Surface& surface) override {
+    if (dma_in_flight_ && surface.pixels != nullptr && surface.pixels == dma_pixels_) {
+      WaitForDma();
+    }
   }
 
   void Present(const render::Rect& area, const render::Surface& src) override {
@@ -73,6 +80,7 @@ class M5GfxBackend : public render::IDisplayBackend {
         if (config_.use_dma) {
           device_.pushImageDMA(area.x, area.y, width, height, src.pixels);
           dma_in_flight_ = true;
+          dma_pixels_ = src.pixels;
           return;
         }
       }
@@ -95,6 +103,7 @@ class M5GfxBackend : public render::IDisplayBackend {
       if (dma_in_flight_) {
         device_.waitDMA();
         dma_in_flight_ = false;
+        dma_pixels_ = nullptr;
       }
     }
   }
@@ -102,6 +111,7 @@ class M5GfxBackend : public render::IDisplayBackend {
   Device& device_;
   M5GfxBackendConfig config_;
   bool dma_in_flight_ = false;
+  const uint16_t* dma_pixels_ = nullptr;
 };
 
 }

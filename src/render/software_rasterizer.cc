@@ -162,16 +162,70 @@ void Fill(const RasterArea& area, Color color) {
   });
 }
 
-int64_t Squared(int value) { return static_cast<int64_t>(value) * value; }
+uint8_t Coverage(float distance) {
+  return static_cast<uint8_t>(std::clamp(0.5f - distance, 0.0f, 1.0f) * 255.0f + 0.5f);
+}
 
-bool InRoundedRect(int x, int y, int width, int height, int radius) {
-  if (x < 0 || y < 0 || x >= width || y >= height) {
-    return false;
+Color WithCoverage(Color color, int coverage) {
+  color.a = static_cast<uint8_t>((coverage * color.a + 127) / 255);
+  return color;
+}
+
+template <typename SignedDistance>
+void DrawAntialiasedShape(const RasterArea& area, Color color, const SignedDistance& distance) {
+  if (color.a == 0) {
+    return;
   }
-  radius = std::clamp(radius, 0, std::min(width, height) / 2);
-  const int dx = std::max({0, 2 * (radius - x) - 1, 2 * (x - width + radius) + 1});
-  const int dy = std::max({0, 2 * (radius - y) - 1, 2 * (y - height + radius) + 1});
-  return Squared(dx) + Squared(dy) <= Squared(2 * radius);
+  const bool swapped = area.Swapped();
+  area.VisitRows([&](uint16_t* pixels, int first, int last, int y) {
+    const float py = y + 0.5f;
+    for (int x = first; x < last; ++x) {
+      PutPixel(pixels[x - first], WithCoverage(color, Coverage(distance(x + 0.5f, py))), swapped);
+    }
+  });
+}
+
+struct RoundedRect {
+  float half_width;
+  float half_height;
+  float radius;
+
+  float Distance(float x, float y) const {
+    const float dx = x - (half_width - radius);
+    const float dy = y - (half_height - radius);
+    if (dx > 0.0f && dy > 0.0f) {
+      return std::sqrt(dx * dx + dy * dy) - radius;
+    }
+    return std::max(dx, dy) - radius;
+  }
+};
+
+Color RoundRectColor(Color fill, Color border, int outer_coverage, int inner_coverage) {
+  fill = WithCoverage(fill, inner_coverage);
+  border = WithCoverage(border, outer_coverage - inner_coverage);
+  if (fill.a == 0) {
+    return border;
+  }
+  if (border.a == 0) {
+    return fill;
+  }
+  const int alpha = fill.a + border.a;
+  const auto mix = [&](int fill_channel, int border_channel) {
+    return static_cast<uint8_t>(
+        (fill_channel * fill.a + border_channel * border.a + alpha / 2) / alpha);
+  };
+  return Color::FromRgb(mix(fill.r, border.r), mix(fill.g, border.g), mix(fill.b, border.b),
+                        static_cast<uint8_t>(alpha));
+}
+
+void PaintRow(uint16_t* pixels, int count, Color color, bool swapped) {
+  if (color.a == 255) {
+    std::fill_n(pixels, count, swapped ? color.ToRgb565Swapped() : color.ToRgb565());
+  } else {
+    for (int i = 0; i < count; ++i) {
+      PutPixel(pixels[i], color, swapped);
+    }
+  }
 }
 
 void DrawRoundRect(const RasterArea& area, const DrawCmd& cmd) {
@@ -180,18 +234,46 @@ void DrawRoundRect(const RasterArea& area, const DrawCmd& cmd) {
   const auto& shape = cmd.payload.round_rect;
   const int radius = std::clamp<int>(shape.radius, 0, std::min(width, height) / 2);
   const int border = std::max<int>(shape.border_width, 0);
+  if (radius == 0 && border == 0 && cmd.color.a == 255) {
+    Fill(area, cmd.color);
+    return;
+  }
+
   const bool swapped = area.Swapped();
+  const RoundedRect outer{width * 0.5f, height * 0.5f, static_cast<float>(radius)};
+  const RoundedRect inner{outer.half_width - border, outer.half_height - border,
+                          static_cast<float>(std::max(0, radius - border))};
+  const bool has_interior = inner.half_width > 0.0f && inner.half_height > 0.0f;
+  const float center_x = cmd.bounds.x + outer.half_width;
+  const float center_y = cmd.bounds.y + outer.half_height;
+  const int middle_inset = std::max(radius, border);
 
   area.VisitRows([&](uint16_t* pixels, int first, int last, int y) {
-    const int dy = y - cmd.bounds.y;
+    const int row = y - cmd.bounds.y;
+    if (cmd.color.a == 255 && has_interior && row >= middle_inset &&
+        row < height - middle_inset) {
+      const int fill_first = std::clamp(cmd.bounds.x + border, first, last);
+      const int fill_last = std::clamp(cmd.bounds.x + width - border, first, last);
+      PaintRow(pixels, fill_first - first, shape.border_color, swapped);
+      PaintRow(pixels + (fill_first - first), fill_last - fill_first, cmd.color, swapped);
+      PaintRow(pixels + (fill_last - first), last - fill_last, shape.border_color, swapped);
+      return;
+    }
+
+    const float dy = std::abs(y + 0.5f - center_y);
     for (int x = first; x < last; ++x) {
-      const int dx = x - cmd.bounds.x;
-      if (InRoundedRect(dx, dy, width, height, radius)) {
-        const bool inside_border =
-            border != 0 && !InRoundedRect(dx - border, dy - border, width - 2 * border,
-                                          height - 2 * border, radius - border);
-        PutPixel(pixels[x - first], inside_border ? shape.border_color : cmd.color, swapped);
+      const float dx = std::abs(x + 0.5f - center_x);
+      const int coverage = Coverage(outer.Distance(dx, dy));
+      if (coverage == 0) {
+        continue;
       }
+      if (border == 0) {
+        PutPixel(pixels[x - first], WithCoverage(cmd.color, coverage), swapped);
+        continue;
+      }
+      const int inner_coverage = has_interior ? Coverage(inner.Distance(dx, dy)) : 0;
+      PutPixel(pixels[x - first], RoundRectColor(cmd.color, shape.border_color, coverage,
+                                                std::min(coverage, inner_coverage)), swapped);
     }
   });
 }
@@ -201,18 +283,20 @@ void DrawLine(const RasterArea& area, const DrawCmd& cmd) {
   if (line.thickness <= 0) {
     return;
   }
-  const double dx = line.p1.x - line.p0.x;
-  const double dy = line.p1.y - line.p0.y;
-  const double length_squared = dx * dx + dy * dy;
-  const double radius_squared = Squared(line.thickness) / 4.0;
-  DrawShape(area, cmd.color, [&](int x, int y) {
-    const double px = x - line.p0.x;
-    const double py = y - line.p0.y;
-    const double t =
-        length_squared == 0 ? 0 : std::clamp((px * dx + py * dy) / length_squared, 0.0, 1.0);
-    const double ex = px - t * dx;
-    const double ey = py - t * dy;
-    return ex * ex + ey * ey <= radius_squared;
+  const float dx = line.p1.x - line.p0.x;
+  const float dy = line.p1.y - line.p0.y;
+  const float length_squared = dx * dx + dy * dy;
+  const float inverse_length_squared = length_squared == 0.0f ? 0.0f : 1.0f / length_squared;
+  const float radius = line.thickness * 0.5f;
+  const float outer = radius + 0.5f;
+  DrawAntialiasedShape(area, cmd.color, [&](float x, float y) {
+    const float px = x - line.p0.x;
+    const float py = y - line.p0.y;
+    const float t = std::clamp((px * dx + py * dy) * inverse_length_squared, 0.0f, 1.0f);
+    const float ex = px - t * dx;
+    const float ey = py - t * dy;
+    const float distance_squared = ex * ex + ey * ey;
+    return distance_squared < outer * outer ? std::sqrt(distance_squared) - radius : 0.5f;
   });
 }
 
@@ -226,22 +310,32 @@ void DrawArc(const RasterArea& area, const DrawCmd& cmd) {
   const bool full = std::abs(delta) >= kFullTurn;
   const int sweep = (delta % kFullTurn + kFullTurn) % kFullTurn;
   const int start = (arc.start_deg_10 % kFullTurn + kFullTurn) % kFullTurn;
-  const int64_t outer = Squared(2 * arc.radius + arc.thickness);
-  const int64_t inner = Squared(std::max(0, 2 * arc.radius - arc.thickness));
-  DrawShape(area, cmd.color, [&](int x, int y) {
-    const int dx = x - arc.center.x;
-    const int dy = y - arc.center.y;
-    const int64_t distance = 4 * (Squared(dx) + Squared(dy));
-    if (distance < inner || distance > outer) {
-      return false;
+  constexpr float kPi = std::numbers::pi_v<float>;
+  constexpr float kRadiansPerTenthDegree = kPi / 1800.0f;
+  const float half_sweep = sweep * (0.5f * kRadiansPerTenthDegree);
+  float middle_angle = start * kRadiansPerTenthDegree + half_sweep;
+  if (middle_angle > kPi) {
+    middle_angle -= 2.0f * kPi;
+  }
+  const float radius = arc.radius;
+  const float half_thickness = arc.thickness * 0.5f;
+  const float outer = radius + half_thickness + 0.5f;
+  const float inner = std::max(0.0f, radius - half_thickness - 0.5f);
+  DrawAntialiasedShape(area, cmd.color, [&](float x, float y) {
+    const float dx = x - arc.center.x;
+    const float dy = y - arc.center.y;
+    const float distance_squared = dx * dx + dy * dy;
+    if (distance_squared < inner * inner || distance_squared > outer * outer) {
+      return 0.5f;
     }
-    if (full || distance == 0) {
-      return true;
+    const float r = std::sqrt(distance_squared);
+    const float radial_distance = std::abs(r - radius) - half_thickness;
+    if (full || radial_distance >= 0.5f) {
+      return radial_distance;
     }
-    constexpr double kAngleTolerance = 1e-8;
-    const double angle = std::atan2(dy, dx) * (1800.0 / std::numbers::pi);
-    const double offset = std::fmod(angle - start + 2 * kFullTurn, kFullTurn);
-    return offset <= sweep + kAngleTolerance || offset >= kFullTurn - kAngleTolerance;
+    const float angle = std::abs(std::atan2(dy, dx) - middle_angle);
+    const float offset = std::min(angle, 2.0f * kPi - angle);
+    return std::max(radial_distance, (offset - half_sweep) * r);
   });
 }
 
@@ -270,12 +364,35 @@ void DrawText(const RasterArea& area, const DrawCmd& cmd) {
   });
 }
 
-int GlyphCoverage(const uint8_t* row, int x, bool one_bit) {
-  if (one_bit) {
+int MaskCoverage(const uint8_t* row, int x, uint8_t bpp) {
+  if (bpp == 8) {
+    return row[x];
+  }
+  if (bpp == 1) {
     return ((row[x / 8] >> (7 - x % 8)) & 1) * 255;
   }
   const int nibble = (row[x / 2] >> (x % 2 == 0 ? 4 : 0)) & 0x0f;
   return (nibble * 255 + 7) / 15;
+}
+
+void DrawAlphaMask(const RasterArea& area, const DrawCmd& cmd) {
+  const auto& mask = cmd.payload.alpha_mask;
+  if (mask.mask_data == nullptr || mask.src_w <= 0 || mask.src_h <= 0 ||
+      (mask.bpp != 1 && mask.bpp != 4 && mask.bpp != 8) ||
+      mask.src_stride_bytes < (mask.src_w * mask.bpp + 7) / 8 || cmd.color.a == 0) {
+    return;
+  }
+  const bool swapped = area.Swapped();
+  area.VisitRows(mask.dst.x, mask.dst.y, mask.dst.x + mask.src_w, mask.dst.y + mask.src_h,
+                 [&](uint16_t* pixels, int first, int last, int y) {
+                   const auto offset =
+                       static_cast<std::size_t>(y - mask.dst.y) * mask.src_stride_bytes;
+                   const auto* row = mask.mask_data + offset;
+                   for (int x = first; x < last; ++x) {
+                     const int coverage = MaskCoverage(row, x - mask.dst.x, mask.bpp);
+                     PutPixel(pixels[x - first], WithCoverage(cmd.color, coverage), swapped);
+                   }
+                 });
 }
 
 void DrawBlit(const RasterArea& area, const DrawCmd& cmd) {
@@ -341,7 +458,7 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
         break;
       }
       const BitmapFont& font = *text.font;
-      const bool one_bit = font.bpp == FontBpp::k1Bit;
+      const auto bpp = static_cast<uint8_t>(font.bpp);
       const bool swapped = area.Swapped();
       const std::size_t length = std::min<std::size_t>(text.text_len, sizeof(text.text));
       const int baseline_y = text.origin.y + font.baseline;
@@ -359,10 +476,8 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
                        [&](uint16_t* pixels, int first, int last, int y) {
                          const auto* row = bitmap + (y - placement.y) * placement.row_bytes;
                          for (int x = first; x < last; ++x) {
-                           const int coverage = GlyphCoverage(row, x - placement.x, one_bit);
-                           Color color = cmd.color;
-                           color.a = static_cast<uint8_t>((coverage * color.a + 127) / 255);
-                           PutPixel(pixels[x - first], color, swapped);
+                           const int coverage = MaskCoverage(row, x - placement.x, bpp);
+                           PutPixel(pixels[x - first], WithCoverage(cmd.color, coverage), swapped);
                          }
                        });
       }
@@ -370,6 +485,9 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
     }
     case CmdType::kBlit:
       DrawBlit(area, cmd);
+      break;
+    case CmdType::kAlphaMask:
+      DrawAlphaMask(area, cmd);
       break;
   }
 }

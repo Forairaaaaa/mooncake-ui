@@ -99,10 +99,12 @@ bool Canvas::Line(uint32_t id, Point p0, Point p1, int16_t thickness, Color colo
   if (thickness <= 0) {
     return false;
   }
-  const int pad = thickness / 2;
-  const Rect bounds =
-      GeometryBounds(std::min(p0.x, p1.x) - pad, std::min(p0.y, p1.y) - pad,
-                     std::max(p0.x, p1.x) + pad + 1, std::max(p0.y, p1.y) + pad + 1);
+  const int leading_pad = (thickness + 1) / 2;
+  const int trailing_pad = thickness / 2 + 1;
+  const Rect bounds = GeometryBounds(std::min(p0.x, p1.x) - leading_pad,
+                                     std::min(p0.y, p1.y) - leading_pad,
+                                     std::max(p0.x, p1.x) + trailing_pad,
+                                     std::max(p0.y, p1.y) + trailing_pad);
   DrawCmd cmd = MakeCommand(id, CmdType::kLine, bounds, color, dirty_hint);
   std::construct_at(&cmd.payload.line, decltype(cmd.payload.line){p0, p1, thickness});
   return !bounds.Empty() && list_.Push(cmd);
@@ -113,9 +115,10 @@ bool Canvas::Arc(uint32_t id, Point center, int16_t radius, int16_t thickness, i
   if (radius < 0 || thickness <= 0) {
     return false;
   }
-  const int extent = radius + thickness / 2;
-  const Rect bounds = GeometryBounds(center.x - extent, center.y - extent, center.x + extent + 1,
-                                     center.y + extent + 1);
+  const int leading_extent = radius + (thickness + 1) / 2;
+  const int trailing_extent = radius + thickness / 2 + 1;
+  const Rect bounds = GeometryBounds(center.x - leading_extent, center.y - leading_extent,
+                                     center.x + trailing_extent, center.y + trailing_extent);
   DrawCmd cmd = MakeCommand(id, CmdType::kArc, bounds, color, dirty_hint);
   std::construct_at(&cmd.payload.arc,
                     decltype(cmd.payload.arc){center, radius, thickness, start_deg_10, end_deg_10});
@@ -180,6 +183,21 @@ bool Canvas::Blit(uint32_t id, Point dst, const uint16_t* pixels, int16_t src_w,
   cmd.opaque = opaque;
   std::construct_at(&cmd.payload.blit,
                     decltype(cmd.payload.blit){pixels, src_w, src_h, src_stride, dst});
+  return list_.Push(cmd);
+}
+
+bool Canvas::AlphaMask(uint32_t id, Point dst, const uint8_t* mask_data, int16_t src_w,
+                       int16_t src_h, int16_t src_stride_bytes, uint8_t bpp, Color color,
+                       const Rect& dirty_hint) {
+  if (mask_data == nullptr || src_w <= 0 || src_h <= 0 || (bpp != 1 && bpp != 4 && bpp != 8) ||
+      src_stride_bytes < (src_w * bpp + 7) / 8) {
+    return false;
+  }
+  const Rect bounds{dst.x, dst.y, src_w, src_h};
+  DrawCmd cmd = MakeCommand(id, CmdType::kAlphaMask, bounds, color, dirty_hint);
+  std::construct_at(
+      &cmd.payload.alpha_mask,
+      decltype(cmd.payload.alpha_mask){mask_data, src_w, src_h, src_stride_bytes, dst, bpp});
   return list_.Push(cmd);
 }
 
