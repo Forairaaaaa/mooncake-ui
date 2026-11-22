@@ -33,6 +33,11 @@ concept LgfxDmaCapable =
       d.waitDMA();
     };
 
+template <typename Device>
+concept LgfxSwapBytesCapable = requires(Device& d, bool swap) {
+  d.setSwapBytes(swap);
+};
+
 template <LgfxDisplayLike Device>
 class M5GfxBackend : public render::IDisplayBackend {
  public:
@@ -49,6 +54,9 @@ class M5GfxBackend : public render::IDisplayBackend {
   }
 
   void BeginFrame(const render::Rect&) override {
+    if constexpr (LgfxSwapBytesCapable<Device>) {
+      device_.setSwapBytes(!config_.byte_swap_565);
+    }
     device_.startWrite();
     dma_in_flight_ = false;
   }

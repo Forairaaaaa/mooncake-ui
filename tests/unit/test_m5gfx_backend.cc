@@ -4,6 +4,7 @@
 #include <string_view>
 
 #include "m5gfx_backend.h"
+#include "mooncake_ui/render/software_rasterizer.h"
 
 namespace {
 
@@ -67,6 +68,20 @@ struct DmaDevice : Device {
   const uint16_t* pending = nullptr;
 };
 
+struct SwapDevice : DmaDevice {
+  void setSwapBytes(bool swap) {
+    Record('s');
+    swap_bytes = swap;
+  }
+
+  uint16_t WirePixel(int x, int y) const {
+    const uint16_t pixel = Pixel(x, y);
+    return swap_bytes ? static_cast<uint16_t>((pixel << 8) | (pixel >> 8)) : pixel;
+  }
+
+  bool swap_bytes = false;
+};
+
 class Mask : public IMaskSpanProvider {
  public:
   Span RowSpan(int16_t) const override { return {0, Device::kWidth}; }
@@ -74,6 +89,7 @@ class Mask : public IMaskSpanProvider {
 
 static_assert(LgfxDisplayLike<Device> && LgfxDisplayLike<DmaDevice>);
 static_assert(!LgfxDmaCapable<Device> && LgfxDmaCapable<DmaDevice>);
+static_assert(!LgfxSwapBytesCapable<DmaDevice> && LgfxSwapBytesCapable<SwapDevice>);
 
 bool UsesDmaAndWaitsBeforeTheNextTransfer() {
   DmaDevice device;
@@ -136,8 +152,32 @@ bool SupportsSynchronousDevicesAndDmaOptOut() {
   return true;
 }
 
+bool MatchesPixelByteOrder(bool pre_swapped, bool use_dma) {
+  SwapDevice device;
+  device.swap_bytes = pre_swapped;
+  M5GfxBackend backend(device, {.use_dma = use_dma, .byte_swap_565 = pre_swapped});
+  SoftwareRasterizer rasterizer;
+  uint16_t pixels[2]{};
+  const Surface surface{pixels, 2, 1, 2, backend.Caps().format};
+  rasterizer.FillRectRaw(surface, {}, {0, 0, 1, 1}, Color::FromHex(0xff0000), nullptr);
+  rasterizer.FillRectRaw(surface, {}, {1, 0, 1, 1}, Color::FromHex(0x0000ff), nullptr);
+  CHECK(pixels[0] == (pre_swapped ? 0x00f8 : 0xf800));
+  CHECK(pixels[1] == (pre_swapped ? 0x1f00 : 0x001f));
+
+  const Rect area{2, 3, 2, 1};
+  backend.BeginFrame(area);
+  CHECK(device.Log() == "sb" && device.swap_bytes == !pre_swapped);
+  backend.Present(area, surface);
+  backend.EndFrame();
+  CHECK(device.Log() == (use_dma ? "sbdwe" : "sbpe"));
+  CHECK(device.WirePixel(2, 3) == 0x00f8 && device.WirePixel(3, 3) == 0x1f00);
+  return true;
+}
+
 }
 
 bool RunTests() {
-  return UsesDmaAndWaitsBeforeTheNextTransfer() && SupportsSynchronousDevicesAndDmaOptOut();
+  return UsesDmaAndWaitsBeforeTheNextTransfer() && SupportsSynchronousDevicesAndDmaOptOut() &&
+         MatchesPixelByteOrder(true, false) && MatchesPixelByteOrder(false, false) &&
+         MatchesPixelByteOrder(true, true) && MatchesPixelByteOrder(false, true);
 }

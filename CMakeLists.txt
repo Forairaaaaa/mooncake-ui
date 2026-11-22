@@ -1,4 +1,40 @@
 cmake_minimum_required(VERSION 3.21)
+
+if(ESP_PLATFORM)
+  set(mcui_srcs
+    src/render/types.cc
+    src/render/display_list.cc
+    src/render/dirty_tracker.cc
+    src/render/font.cc
+    src/render/software_rasterizer.cc
+    src/render/canvas.cc
+    src/render/compositor.cc
+  )
+  if(CONFIG_MCUI_ENABLE_CORE)
+    list(APPEND mcui_srcs
+      src/core/id.cc
+      src/core/observable.cc
+      src/core/gesture.cc
+      src/core/hit_test.cc
+      src/core/focus.cc
+      src/core/animator.cc
+      src/core/state_store.cc
+      src/core/behaviors.cc
+    )
+  endif()
+  if(CONFIG_MCUI_ENABLE_KIT)
+    list(APPEND mcui_srcs
+      src/kit/theme.cc
+      src/kit/default_styles.cc
+      src/kit/builder.cc
+    )
+  endif()
+  idf_component_register(SRCS ${mcui_srcs} INCLUDE_DIRS "include" "backends/m5gfx")
+  target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_20)
+  target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
+  return()
+endif()
+
 project(mooncake_ui LANGUAGES CXX)
 
 set(CMAKE_CXX_EXTENSIONS OFF)

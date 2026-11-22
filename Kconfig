@@ -1,0 +1,12 @@
+menu "Mooncake UI"
+
+config MCUI_ENABLE_CORE
+    bool "Enable L2 mcui::core (headless primitives, input, observable, animations)"
+    default y
+
+config MCUI_ENABLE_KIT
+    bool "Enable L3 mcui::kit (declarative page builder and widgets)"
+    depends on MCUI_ENABLE_CORE
+    default y
+
+endmenu
