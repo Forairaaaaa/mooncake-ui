@@ -54,7 +54,12 @@ ClipGuard Canvas::EnterClipScope(const Rect& clip) {
   ClipGuard guard{clip_depth_, min_clip_depth_, clip_, z_layer_};
   guard.active = PushClip(clip);
   if (guard.active) {
+    guard.saved_transform_depth = transform_depth_;
+    guard.saved_min_transform_depth = min_transform_depth_;
+    guard.saved_transform = transform_;
+    guard.saved_quality = quality_;
     min_clip_depth_ = clip_depth_;
+    min_transform_depth_ = transform_depth_;
   }
   return guard;
 }
@@ -67,7 +72,36 @@ void Canvas::ExitClipScope(const ClipGuard& guard) {
   min_clip_depth_ = guard.saved_min_depth;
   clip_ = guard.saved_clip;
   z_layer_ = guard.saved_layer;
+  transform_depth_ = guard.saved_transform_depth;
+  min_transform_depth_ = guard.saved_min_transform_depth;
+  transform_ = guard.saved_transform;
+  quality_ = guard.saved_quality;
 }
+
+bool Canvas::PushTransform(const Matrix2D& matrix) {
+  if (transform_depth_ == kMaxTransformStackDepth) {
+    return false;
+  }
+  const Matrix2D combined = Matrix2D::Multiply(transform_, matrix);
+  if (!combined.IsFinite()) {
+    return false;
+  }
+  transform_stack_[transform_depth_++] = transform_;
+  transform_ = combined;
+  return true;
+}
+
+bool Canvas::PopTransform() {
+  if (transform_depth_ <= min_transform_depth_) {
+    return false;
+  }
+  transform_ = transform_stack_[--transform_depth_];
+  return true;
+}
+
+Matrix2D Canvas::Transform() const { return transform_; }
+void Canvas::SetQuality(QualityHint quality) { quality_ = quality; }
+QualityHint Canvas::Quality() const { return quality_; }
 
 DrawCmd Canvas::MakeCommand(uint32_t id, CmdType type, const Rect& bounds, Color color,
                             const Rect& dirty_hint) const {
@@ -227,4 +261,68 @@ bool Canvas::AlphaMask(uint32_t id, Point dst, const AlphaMaskAsset& asset, Colo
                    color, dirty_hint);
 }
 
+bool Canvas::BlitSurface(uint32_t id, const SurfaceView& src, Point dst, uint32_t content_version,
+                         BlendMode blend, bool dither, const Rect& dirty_hint) {
+  const SampleMode sample =
+      quality_ == QualityHint::kFast ? SampleMode::kNearest : SampleMode::kBilinear;
+  return BlitTransform(id, src, Matrix2D::Translate(dst.x, dst.y), sample, content_version, blend,
+                       255, dither, dirty_hint);
+}
+
+bool Canvas::BlitTransform(uint32_t id, const SurfaceView& src, const Matrix2D& local_transform,
+                           SampleMode sample, uint32_t content_version, BlendMode blend,
+                           uint8_t opacity, bool dither, const Rect& dirty_hint) {
+  DrawCmd cmd = MakeCommand(id, CmdType::kBlitSurface, {}, Color::FromHex(0xffffff), dirty_hint);
+  cmd.content_version = content_version;
+  cmd.blend_mode = blend;
+  cmd.dither = dither;
+  return PushSurfaceCommand(cmd, src, local_transform, sample, opacity);
+}
+
+bool Canvas::AlphaMaskTransform(uint32_t id, const SurfaceView& alpha8_src,
+                                const Matrix2D& local_transform, Color color, SampleMode sample,
+                                uint32_t content_version, BlendMode blend, bool dither,
+                                const Rect& dirty_hint) {
+  if (alpha8_src.format != PixelFormat::kAlpha8) {
+    return false;
+  }
+  DrawCmd cmd = MakeCommand(id, CmdType::kBlitSurface, {}, color, dirty_hint);
+  cmd.content_version = content_version;
+  cmd.blend_mode = blend;
+  cmd.dither = dither;
+  return PushSurfaceCommand(cmd, alpha8_src, local_transform, sample, 255);
+}
+
+bool Canvas::PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src,
+                                const Matrix2D& local_transform, SampleMode sample,
+                                uint8_t opacity) {
+  if (!src.Valid()) {
+    return false;
+  }
+  const Matrix2D combined =
+      transform_.IsIdentity() ? local_transform : Matrix2D::Multiply(transform_, local_transform);
+  constexpr float kMin = std::numeric_limits<int16_t>::min();
+  constexpr float kMax = std::numeric_limits<int16_t>::max();
+  const bool translated = detail::IsIntegerTranslation(combined);
+  if (translated && combined.tx >= kMin && combined.tx <= kMax && combined.ty >= kMin &&
+      combined.ty <= kMax) {
+    cmd.bounds = {static_cast<int16_t>(combined.tx), static_cast<int16_t>(combined.ty), src.width,
+                  src.height};
+  } else {
+    Matrix2D inverse;
+    if (!translated && !combined.Invert(inverse)) {
+      return false;
+    }
+    const float padding = !translated && sample == SampleMode::kBilinear ? 0.5f : 0.0f;
+    cmd.bounds = detail::AffineBounds(
+        combined, {-padding, -padding}, {src.width + padding, src.height + padding},
+        {static_cast<float>(viewport_.x), static_cast<float>(viewport_.y)},
+        {static_cast<float>(viewport_.x + viewport_.width),
+         static_cast<float>(viewport_.y + viewport_.height)});
+  }
+  cmd.opaque = translated && opacity == 255 && BytesPerPixel(src.format) == 2;
+  std::construct_at(&cmd.payload.blit_surface,
+                    decltype(cmd.payload.blit_surface){src, combined, sample, opacity});
+  return list_.Push(cmd);
+}
 }

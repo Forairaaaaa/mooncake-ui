@@ -23,6 +23,8 @@ struct FrameStats {
   uint32_t dirty_pixels = 0;
   uint32_t culled_cmds = 0;
   bool full_frame = false;
+  RenderStatus status = RenderStatus::kOk;
+  uint32_t replayed_pixels = 0;
 };
 
 struct CompositorConfig {
@@ -51,4 +53,7 @@ class Compositor {
   DisplayList prev_;
 };
 
+RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
+                             const DisplayList& list, Color clear_color = Color::FromHex(0, 0),
+                             bool clear = true, const IMaskSpanProvider* mask = nullptr);
 }

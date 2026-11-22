@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <limits>
 #include <numbers>
+#include <type_traits>
 
 #include "mooncake_ui/render/font.h"
 
@@ -82,7 +84,7 @@ constexpr uint8_t BlendChannel(int src, int dst, int alpha) {
   return static_cast<uint8_t>((src * alpha + dst * (255 - alpha) + 127) / 255);
 }
 
-void PutPixel(uint16_t& pixel, Color color, bool swapped) {
+void PutLegacyPixel(uint16_t& pixel, Color color, bool swapped) {
   if (color.a == 0) {
     return;
   }
@@ -95,11 +97,109 @@ void PutPixel(uint16_t& pixel, Color color, bool swapped) {
   pixel = swapped ? color.ToRgb565Swapped() : color.ToRgb565();
 }
 
+constexpr uint8_t ScaleChannel(int value, int alpha) {
+  return static_cast<uint8_t>((value * alpha + 127) / 255);
+}
+
+struct PremulPixel {
+  uint8_t r;
+  uint8_t g;
+  uint8_t b;
+  uint8_t a;
+
+  static constexpr PremulPixel FromPacked(uint32_t value) {
+    return {static_cast<uint8_t>(value >> 16), static_cast<uint8_t>(value >> 8),
+            static_cast<uint8_t>(value), static_cast<uint8_t>(value >> 24)};
+  }
+
+  constexpr uint32_t Pack() const {
+    return (uint32_t{a} << 24) | (uint32_t{r} << 16) | (uint32_t{g} << 8) | b;
+  }
+
+  constexpr PremulPixel Scale(uint8_t opacity) const {
+    return {ScaleChannel(r, opacity), ScaleChannel(g, opacity), ScaleChannel(b, opacity),
+            ScaleChannel(a, opacity)};
+  }
+
+  constexpr PremulPixel Over(PremulPixel dst) const {
+    const auto mix = [inverse = 255 - a](int src, int dest) {
+      return static_cast<uint8_t>(src + ScaleChannel(dest, inverse));
+    };
+    return {mix(r, dst.r), mix(g, dst.g), mix(b, dst.b), mix(a, dst.a)};
+  }
+};
+
+template <typename Pixel>
+Pixel ReadPixel(const uint8_t* address) {
+  Pixel value;
+  std::memcpy(&value, address, sizeof(value));
+  return value;
+}
+
+template <typename Pixel>
+void StorePixel(uint8_t* address, Pixel value) {
+  std::memcpy(address, &value, sizeof(value));
+}
+
+uint16_t Quantize(Color color, PixelFormat format, int x, int y, bool dither) {
+  if (dither) {
+    constexpr uint8_t kBayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+    const int threshold = kBayer[y & 3][x & 3];
+    const auto bias = [threshold](int channel, int step) {
+      return static_cast<uint8_t>(std::min(255, channel + (threshold * step) / 16));
+    };
+    color = {bias(color.r, 8), bias(color.g, 4), bias(color.b, 8), color.a};
+  }
+  const uint16_t quantized = color.ToRgb565();
+  return format == PixelFormat::kRgb565Swapped ? SwapBytes(quantized) : quantized;
+}
+
+void PutPremulPixel(uint8_t* address, PixelFormat format, BlendMode blend, bool dither, int x,
+                    int y, PremulPixel src) {
+  const bool over = blend == BlendMode::kSrcOver;
+  if (over && src.a == 0) {
+    return;
+  }
+  switch (format) {
+    case PixelFormat::kArgb8888:
+      if (over && src.a != 255) {
+        src = src.Over(PremulPixel::FromPacked(ReadPixel<uint32_t>(address)));
+      }
+      StorePixel(address, src.Pack());
+      break;
+    case PixelFormat::kAlpha8:
+      *address = over && src.a != 255
+                     ? static_cast<uint8_t>(src.a + ScaleChannel(*address, 255 - src.a))
+                     : src.a;
+      break;
+    case PixelFormat::kRgb565:
+    case PixelFormat::kRgb565Swapped: {
+      if (!over) {
+        const Color straight = Color::FromPremulArgb8888(src.Pack());
+        StorePixel(address, Quantize(straight, format, x, y, dither));
+        break;
+      }
+      if (src.a != 255) {
+        const uint16_t value = ReadPixel<uint16_t>(address);
+        const Color dst = Decode(format == PixelFormat::kRgb565Swapped ? SwapBytes(value) : value);
+        src = src.Over({dst.r, dst.g, dst.b, 255});
+      }
+      StorePixel(address, Quantize({src.r, src.g, src.b, src.a}, format, x, y, dither));
+      break;
+    }
+  }
+}
+
+template <bool Legacy>
 struct RasterArea {
   const Surface& target;
   Point origin;
   Rect clip;
   const IMaskSpanProvider* mask;
+  BlendMode blend = BlendMode::kSrcOver;
+  bool dither = false;
+
+  using Pixel = std::conditional_t<Legacy, uint16_t, uint8_t>;
 
   template <typename DrawRow>
   void VisitRows(const DrawRow& draw_row) const {
@@ -119,6 +219,9 @@ struct RasterArea {
     bottom = std::min({bottom, static_cast<int>(clip.y) + clip.height,
                        static_cast<int>(origin.y) + target.height});
 
+    const std::size_t stride = target.EffectiveStrideBytes();
+    const int bpp = Legacy ? 2 : BytesPerPixel(target.format);
+    uint8_t* base = target.BytesData();
     for (int y = top; y < bottom && left < right; ++y) {
       int first = left;
       int last = right;
@@ -131,34 +234,76 @@ struct RasterArea {
         last = std::min<int>(last, span.x_max);
       }
       if (first < last) {
-        uint16_t* pixels = target.RowPtr(static_cast<int16_t>(y - origin.y)) + (first - origin.x);
-        draw_row(pixels, first, last, y);
+        uint8_t* pixels =
+            base + static_cast<std::size_t>(y - origin.y) * stride + (first - origin.x) * bpp;
+        draw_row(reinterpret_cast<Pixel*>(pixels), first, last, y);
       }
     }
   }
 
   bool Swapped() const { return target.format == PixelFormat::kRgb565Swapped; }
+
+  bool SkipsColor(Color color) const { return blend == BlendMode::kSrcOver && color.a == 0; }
+
+  void PutColor(Pixel* row, int offset, int x, int y, Color color) const {
+    if constexpr (Legacy) {
+      PutLegacyPixel(row[offset], color, Swapped());
+    } else {
+      uint8_t* address = row + offset * BytesPerPixel(target.format);
+      if (BytesPerPixel(target.format) == 2) {
+        if (SkipsColor(color)) {
+          return;
+        }
+        if (blend == BlendMode::kSrcOver && color.a != 255) {
+          const uint16_t value = ReadPixel<uint16_t>(address);
+          const Color dst = Decode(Swapped() ? SwapBytes(value) : value);
+          color.r = BlendChannel(color.r, dst.r, color.a);
+          color.g = BlendChannel(color.g, dst.g, color.a);
+          color.b = BlendChannel(color.b, dst.b, color.a);
+        }
+        StorePixel(address, Quantize(color, target.format, x, y, dither));
+      } else {
+        PutPremulPixel(address, target.format, blend, dither, x, y,
+                       PremulPixel::FromPacked(color.ToPremulArgb8888()));
+      }
+    }
+  }
+
+  void PaintRow(Pixel* row, int first, int last, int y, Color color) const {
+    if constexpr (Legacy) {
+      if (color.a == 255) {
+        std::fill_n(row, last - first, Swapped() ? color.ToRgb565Swapped() : color.ToRgb565());
+        return;
+      }
+    }
+    for (int x = first; x < last; ++x) {
+      PutColor(row, x - first, x, y, color);
+    }
+  }
+
+  Pixel* Advance(Pixel* row, int count) const {
+    return row + count * (Legacy ? 1 : BytesPerPixel(target.format));
+  }
 };
 
-template <typename CoversPixel>
-void DrawShape(const RasterArea& area, Color color, const CoversPixel& covers) {
-  if (color.a == 0) {
+template <bool Legacy, typename CoversPixel>
+void DrawShape(const RasterArea<Legacy>& area, Color color, const CoversPixel& covers) {
+  if (area.SkipsColor(color)) {
     return;
   }
-  const bool swapped = area.Swapped();
-  area.VisitRows([&](uint16_t* pixels, int first, int last, int y) {
+  area.VisitRows([&](auto* pixels, int first, int last, int y) {
     for (int x = first; x < last; ++x) {
       if (covers(x, y)) {
-        PutPixel(pixels[x - first], color, swapped);
+        area.PutColor(pixels, x - first, x, y, color);
       }
     }
   });
 }
 
-void Fill(const RasterArea& area, Color color) {
-  const uint16_t rgb = area.Swapped() ? color.ToRgb565Swapped() : color.ToRgb565();
-  area.VisitRows([rgb](uint16_t* pixels, int first, int last, int) {
-    std::fill_n(pixels, last - first, rgb);
+template <bool Legacy>
+void Fill(const RasterArea<Legacy>& area, Color color) {
+  area.VisitRows([&](auto* pixels, int first, int last, int y) {
+    area.PaintRow(pixels, first, last, y, color);
   });
 }
 
@@ -171,16 +316,19 @@ Color WithCoverage(Color color, int coverage) {
   return color;
 }
 
-template <typename SignedDistance>
-void DrawAntialiasedShape(const RasterArea& area, Color color, const SignedDistance& distance) {
-  if (color.a == 0) {
+template <bool Legacy, typename SignedDistance>
+void DrawAntialiasedShape(const RasterArea<Legacy>& area, Color color,
+                          const SignedDistance& distance) {
+  if (area.SkipsColor(color)) {
     return;
   }
-  const bool swapped = area.Swapped();
-  area.VisitRows([&](uint16_t* pixels, int first, int last, int y) {
+  area.VisitRows([&](auto* pixels, int first, int last, int y) {
     const float py = y + 0.5f;
     for (int x = first; x < last; ++x) {
-      PutPixel(pixels[x - first], WithCoverage(color, Coverage(distance(x + 0.5f, py))), swapped);
+      const uint8_t coverage = Coverage(distance(x + 0.5f, py));
+      if (Legacy || coverage != 0) {
+        area.PutColor(pixels, x - first, x, y, WithCoverage(color, coverage));
+      }
     }
   });
 }
@@ -218,17 +366,8 @@ Color RoundRectColor(Color fill, Color border, int outer_coverage, int inner_cov
                         static_cast<uint8_t>(alpha));
 }
 
-void PaintRow(uint16_t* pixels, int count, Color color, bool swapped) {
-  if (color.a == 255) {
-    std::fill_n(pixels, count, swapped ? color.ToRgb565Swapped() : color.ToRgb565());
-  } else {
-    for (int i = 0; i < count; ++i) {
-      PutPixel(pixels[i], color, swapped);
-    }
-  }
-}
-
-void DrawRoundRect(const RasterArea& area, const DrawCmd& cmd) {
+template <bool Legacy>
+void DrawRoundRect(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
   const int width = cmd.bounds.width;
   const int height = cmd.bounds.height;
   const auto& shape = cmd.payload.round_rect;
@@ -239,7 +378,6 @@ void DrawRoundRect(const RasterArea& area, const DrawCmd& cmd) {
     return;
   }
 
-  const bool swapped = area.Swapped();
   const RoundedRect outer{width * 0.5f, height * 0.5f, static_cast<float>(radius)};
   const RoundedRect inner{outer.half_width - border, outer.half_height - border,
                           static_cast<float>(std::max(0, radius - border))};
@@ -248,15 +386,16 @@ void DrawRoundRect(const RasterArea& area, const DrawCmd& cmd) {
   const float center_y = cmd.bounds.y + outer.half_height;
   const int middle_inset = std::max(radius, border);
 
-  area.VisitRows([&](uint16_t* pixels, int first, int last, int y) {
+  area.VisitRows([&](auto* pixels, int first, int last, int y) {
     const int row = y - cmd.bounds.y;
     if (cmd.color.a == 255 && has_interior && row >= middle_inset &&
         row < height - middle_inset) {
       const int fill_first = std::clamp(cmd.bounds.x + border, first, last);
       const int fill_last = std::clamp(cmd.bounds.x + width - border, first, last);
-      PaintRow(pixels, fill_first - first, shape.border_color, swapped);
-      PaintRow(pixels + (fill_first - first), fill_last - fill_first, cmd.color, swapped);
-      PaintRow(pixels + (fill_last - first), last - fill_last, shape.border_color, swapped);
+      area.PaintRow(pixels, first, fill_first, y, shape.border_color);
+      area.PaintRow(area.Advance(pixels, fill_first - first), fill_first, fill_last, y, cmd.color);
+      area.PaintRow(area.Advance(pixels, fill_last - first), fill_last, last, y,
+                    shape.border_color);
       return;
     }
 
@@ -268,17 +407,19 @@ void DrawRoundRect(const RasterArea& area, const DrawCmd& cmd) {
         continue;
       }
       if (border == 0) {
-        PutPixel(pixels[x - first], WithCoverage(cmd.color, coverage), swapped);
+        area.PutColor(pixels, x - first, x, y, WithCoverage(cmd.color, coverage));
         continue;
       }
       const int inner_coverage = has_interior ? Coverage(inner.Distance(dx, dy)) : 0;
-      PutPixel(pixels[x - first], RoundRectColor(cmd.color, shape.border_color, coverage,
-                                                std::min(coverage, inner_coverage)), swapped);
+      area.PutColor(pixels, x - first, x, y,
+                    RoundRectColor(cmd.color, shape.border_color, coverage,
+                                   std::min(coverage, inner_coverage)));
     }
   });
 }
 
-void DrawLine(const RasterArea& area, const DrawCmd& cmd) {
+template <bool Legacy>
+void DrawLine(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
   const auto& line = cmd.payload.line;
   if (line.thickness <= 0) {
     return;
@@ -300,7 +441,8 @@ void DrawLine(const RasterArea& area, const DrawCmd& cmd) {
   });
 }
 
-void DrawArc(const RasterArea& area, const DrawCmd& cmd) {
+template <bool Legacy>
+void DrawArc(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
   const auto& arc = cmd.payload.arc;
   if (arc.radius < 0 || arc.thickness <= 0) {
     return;
@@ -339,7 +481,8 @@ void DrawArc(const RasterArea& area, const DrawCmd& cmd) {
   });
 }
 
-void DrawText(const RasterArea& area, const DrawCmd& cmd) {
+template <bool Legacy>
+void DrawText(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
   const auto& text = cmd.payload.text;
   if (text.scale == 0) {
     return;
@@ -375,120 +518,266 @@ int MaskCoverage(const uint8_t* row, int x, uint8_t bpp) {
   return (nibble * 255 + 7) / 15;
 }
 
-void DrawAlphaMask(const RasterArea& area, const DrawCmd& cmd) {
+template <bool Legacy>
+void DrawAlphaMask(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
   const auto& mask = cmd.payload.alpha_mask;
   if (mask.mask_data == nullptr || mask.src_w <= 0 || mask.src_h <= 0 ||
       (mask.bpp != 1 && mask.bpp != 4 && mask.bpp != 8) ||
-      mask.src_stride_bytes < (mask.src_w * mask.bpp + 7) / 8 || cmd.color.a == 0) {
+      mask.src_stride_bytes < (mask.src_w * mask.bpp + 7) / 8 || area.SkipsColor(cmd.color)) {
     return;
   }
-  const bool swapped = area.Swapped();
   area.VisitRows(mask.dst.x, mask.dst.y, mask.dst.x + mask.src_w, mask.dst.y + mask.src_h,
-                 [&](uint16_t* pixels, int first, int last, int y) {
+                 [&](auto* pixels, int first, int last, int y) {
                    const auto offset =
                        static_cast<std::size_t>(y - mask.dst.y) * mask.src_stride_bytes;
                    const auto* row = mask.mask_data + offset;
                    for (int x = first; x < last; ++x) {
                      const int coverage = MaskCoverage(row, x - mask.dst.x, mask.bpp);
-                     PutPixel(pixels[x - first], WithCoverage(cmd.color, coverage), swapped);
+                     area.PutColor(pixels, x - first, x, y, WithCoverage(cmd.color, coverage));
                    }
                  });
 }
 
-void DrawBlit(const RasterArea& area, const DrawCmd& cmd) {
+template <bool Legacy>
+void DrawBlit(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
   const auto& blit = cmd.payload.blit;
   if (blit.pixels == nullptr || blit.src_w <= 0 || blit.src_h <= 0 ||
-      blit.src_stride < blit.src_w || cmd.color.a == 0) {
+      blit.src_stride < blit.src_w || area.SkipsColor(cmd.color)) {
     return;
   }
   const bool swapped = area.Swapped();
-  RasterArea blit_area = area;
+  RasterArea<Legacy> blit_area = area;
   blit_area.clip = area.clip.Intersect({blit.dst.x, blit.dst.y, blit.src_w, blit.src_h});
-  blit_area.VisitRows([&](uint16_t* pixels, int first, int last, int y) {
+  blit_area.VisitRows([&](auto* pixels, int first, int last, int y) {
     const auto* src = blit.pixels + static_cast<std::size_t>(y - blit.dst.y) * blit.src_stride +
                       (first - blit.dst.x);
     for (int i = 0; i < last - first; ++i) {
-      if (cmd.color.a == 255) {
-        pixels[i] = swapped ? SwapBytes(src[i]) : src[i];
-      } else {
-        Color color = Decode(src[i]);
-        color.a = cmd.color.a;
-        PutPixel(pixels[i], color, swapped);
+      if constexpr (Legacy) {
+        if (cmd.color.a == 255) {
+          pixels[i] = swapped ? SwapBytes(src[i]) : src[i];
+          continue;
+        }
       }
+      Color color = Decode(src[i]);
+      color.a = cmd.color.a;
+      area.PutColor(pixels, i, first + i, y, color);
     }
   });
 }
 
+PremulPixel ReadTexel(const SurfaceView& src, const uint8_t* row, int x) {
+  switch (src.format) {
+    case PixelFormat::kRgb565:
+    case PixelFormat::kRgb565Swapped: {
+      const uint16_t value = ReadPixel<uint16_t>(row + x * 2);
+      const Color color =
+          Decode(src.format == PixelFormat::kRgb565Swapped ? SwapBytes(value) : value);
+      return {color.r, color.g, color.b, 255};
+    }
+    case PixelFormat::kArgb8888:
+      return PremulPixel::FromPacked(ReadPixel<uint32_t>(row + x * 4));
+    case PixelFormat::kAlpha8:
+      return {0, 0, 0, row[x]};
+  }
+  return {};
+}
+
+PremulPixel ReadTexel(const SurfaceView& src, int x, int y) {
+  if (x < 0 || x >= src.width || y < 0 || y >= src.height) {
+    return {};
+  }
+  const auto* row =
+      static_cast<const uint8_t*>(src.data) + static_cast<std::size_t>(y) * src.stride_bytes;
+  return ReadTexel(src, row, x);
+}
+
+PremulPixel SampleBilinear(const SurfaceView& src, PointF p) {
+  const float texel_x = p.x - 0.5f;
+  const float texel_y = p.y - 0.5f;
+  const int x = static_cast<int>(std::floor(texel_x));
+  const int y = static_cast<int>(std::floor(texel_y));
+  const float dx = texel_x - x;
+  const float dy = texel_y - y;
+  const auto p00 = ReadTexel(src, x, y);
+  const auto p10 = ReadTexel(src, x + 1, y);
+  const auto p01 = ReadTexel(src, x, y + 1);
+  const auto p11 = ReadTexel(src, x + 1, y + 1);
+  const auto mix = [&](uint8_t PremulPixel::* channel) {
+    const float top = std::lerp<float>(p00.*channel, p10.*channel, dx);
+    const float bottom = std::lerp<float>(p01.*channel, p11.*channel, dx);
+    return static_cast<uint8_t>(std::lerp(top, bottom, dy) + 0.5f);
+  };
+  return {mix(&PremulPixel::r), mix(&PremulPixel::g), mix(&PremulPixel::b), mix(&PremulPixel::a)};
+}
+
+struct SurfacePaint {
+  const SurfaceView& src;
+  const RasterArea<false>& area;
+  const DrawCmd& cmd;
+
+  void Put(uint8_t* row, int offset, int x, int y, PremulPixel sample) const {
+    if (src.format == PixelFormat::kAlpha8) {
+      sample = PremulPixel::FromPacked(WithCoverage(cmd.color, sample.a).ToPremulArgb8888());
+    }
+    if (cmd.payload.blit_surface.opacity != 255) {
+      sample = sample.Scale(cmd.payload.blit_surface.opacity);
+    }
+    PutPremulPixel(area.Advance(row, offset), area.target.format, cmd.blend_mode, cmd.dither, x, y,
+                   sample);
+  }
+};
+
+void DrawTranslatedSurface(const SurfacePaint& paint, const Matrix2D& translation) {
+  constexpr int kMin = std::numeric_limits<int16_t>::min();
+  constexpr int kMax = std::numeric_limits<int16_t>::max();
+  const SurfaceView& src = paint.src;
+  if (translation.tx < 2 * kMin || translation.tx > 2 * kMax || translation.ty < 2 * kMin ||
+      translation.ty > 2 * kMax) {
+    return;
+  }
+  const int tx = static_cast<int>(translation.tx);
+  const int ty = static_cast<int>(translation.ty);
+  const bool copy_rgb565 = BytesPerPixel(src.format) == 2 &&
+                           BytesPerPixel(paint.area.target.format) == 2 && !paint.cmd.dither &&
+                           paint.cmd.payload.blit_surface.opacity == 255;
+  paint.area.VisitRows(
+      tx, ty, tx + src.width, ty + src.height, [&](uint8_t* pixels, int first, int last, int y) {
+        const auto* row = static_cast<const uint8_t*>(src.data) +
+                          static_cast<std::size_t>(y - ty) * src.stride_bytes;
+        if (copy_rgb565) {
+          const uint8_t* input = row + (first - tx) * 2;
+          const int count = last - first;
+          if (src.format == paint.area.target.format) {
+            std::memmove(pixels, input, static_cast<std::size_t>(count) * 2);
+          } else {
+            for (int i = 0; i < count; ++i) {
+              StorePixel(pixels + i * 2, SwapBytes(ReadPixel<uint16_t>(input + i * 2)));
+            }
+          }
+          return;
+        }
+        for (int x = first; x < last; ++x) {
+          paint.Put(pixels, x - first, x, y, ReadTexel(src, row, x - tx));
+        }
+      });
+}
+
+void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
+  const auto& blit = cmd.payload.blit_surface;
+  const SurfaceView& src = blit.src;
+  if (!src.Valid() || (blit.opacity == 0 && cmd.blend_mode == BlendMode::kSrcOver)) {
+    return;
+  }
+  const SurfacePaint paint{src, area, cmd};
+  if (detail::IsIntegerTranslation(blit.transform)) {
+    DrawTranslatedSurface(paint, blit.transform);
+    return;
+  }
+  Matrix2D inverse;
+  if (!blit.transform.Invert(inverse)) {
+    return;
+  }
+  const bool bilinear = blit.sample_mode == SampleMode::kBilinear;
+  const float padding = bilinear ? 0.5f : 0.0f;
+  area.VisitRows([&](uint8_t* pixels, int first, int last, int y) {
+    for (int x = first; x < last; ++x) {
+      const PointF p = inverse.TransformPoint({x + 0.5f, y + 0.5f});
+      const bool inside_lower_edge =
+          bilinear ? p.x > -padding && p.y > -padding : p.x >= 0.0f && p.y >= 0.0f;
+      if (inside_lower_edge && p.x < src.width + padding && p.y < src.height + padding) {
+        const PremulPixel sample =
+            bilinear ? SampleBilinear(src, p)
+                     : ReadTexel(src, static_cast<int>(p.x), static_cast<int>(p.y));
+        paint.Put(pixels, x - first, x, y, sample);
+      }
+    }
+  });
+}
 }
 
 void SoftwareRasterizer::FillRectRaw(const Surface& target, const Point& target_origin,
                                      const Rect& clip_screen, Color color,
                                      const IMaskSpanProvider* mask) {
-  Fill({target, target_origin, clip_screen, mask}, color);
+  if (BytesPerPixel(target.format) == 2) {
+    color.a = 255;
+    Fill(RasterArea<true>{target, target_origin, clip_screen, mask}, color);
+  } else {
+    Fill(RasterArea<false>{target, target_origin, clip_screen, mask, BlendMode::kSrc}, color);
+  }
 }
 
 void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
                               const Rect& clip_screen, const DrawCmd& cmd,
                               const IMaskSpanProvider* mask) {
-  const RasterArea area{target, target_origin, clip_screen.Intersect(cmd.bounds), mask};
-  if (area.clip.Empty()) {
+  const Rect clip = clip_screen.Intersect(cmd.bounds);
+  if (clip.Empty()) {
     return;
   }
-  switch (cmd.type) {
-    case CmdType::kFillRect:
-      if (cmd.color.a == 255) {
+  const auto draw = [&]<bool Legacy>(const RasterArea<Legacy>& area) {
+    switch (cmd.type) {
+      case CmdType::kFillRect:
         Fill(area, cmd.color);
-      } else {
-        DrawShape(area, cmd.color, [](int, int) { return true; });
-      }
-      break;
-    case CmdType::kRoundRect:
-      DrawRoundRect(area, cmd);
-      break;
-    case CmdType::kLine:
-      DrawLine(area, cmd);
-      break;
-    case CmdType::kArc:
-      DrawArc(area, cmd);
-      break;
-    case CmdType::kText: {
-      const auto& text = cmd.payload.text;
-      if (text.font == nullptr) {
-        DrawText(area, cmd);
+        break;
+      case CmdType::kRoundRect:
+        DrawRoundRect(area, cmd);
+        break;
+      case CmdType::kLine:
+        DrawLine(area, cmd);
+        break;
+      case CmdType::kArc:
+        DrawArc(area, cmd);
+        break;
+      case CmdType::kText: {
+        const auto& text = cmd.payload.text;
+        if (text.font == nullptr) {
+          DrawText(area, cmd);
+          break;
+        }
+        const BitmapFont& font = *text.font;
+        const auto bpp = static_cast<uint8_t>(font.bpp);
+        const std::size_t length = std::min<std::size_t>(text.text_len, sizeof(text.text));
+        const int baseline_y = text.origin.y + font.baseline;
+        int pen_x = text.origin.x;
+        for (std::size_t cursor = 0; cursor < length;) {
+          const auto placement =
+              font.PlaceGlyph(DecodeUtf8Next(text.text, length, cursor), pen_x, baseline_y);
+          if (placement.glyph == nullptr) {
+            continue;
+          }
+          const Glyph& glyph = *placement.glyph;
+          const uint8_t* bitmap = font.bitmap_data + glyph.bitmap_offset;
+          area.VisitRows(placement.x, placement.y, placement.x + glyph.width,
+                         placement.y + glyph.height, [&](auto* pixels, int first, int last, int y) {
+                           const auto* row = bitmap + (y - placement.y) * placement.row_bytes;
+                           for (int x = first; x < last; ++x) {
+                             const int coverage = MaskCoverage(row, x - placement.x, bpp);
+                             if (Legacy || coverage != 0) {
+                               area.PutColor(pixels, x - first, x, y,
+                                             WithCoverage(cmd.color, coverage));
+                             }
+                           }
+                         });
+        }
         break;
       }
-      const BitmapFont& font = *text.font;
-      const auto bpp = static_cast<uint8_t>(font.bpp);
-      const bool swapped = area.Swapped();
-      const std::size_t length = std::min<std::size_t>(text.text_len, sizeof(text.text));
-      const int baseline_y = text.origin.y + font.baseline;
-      int pen_x = text.origin.x;
-      for (std::size_t cursor = 0; cursor < length;) {
-        const auto placement =
-            font.PlaceGlyph(DecodeUtf8Next(text.text, length, cursor), pen_x, baseline_y);
-        if (placement.glyph == nullptr) {
-          continue;
+      case CmdType::kBlit:
+        DrawBlit(area, cmd);
+        break;
+      case CmdType::kAlphaMask:
+        DrawAlphaMask(area, cmd);
+        break;
+      case CmdType::kBlitSurface:
+        if constexpr (!Legacy) {
+          DrawBlitSurface(area, cmd);
         }
-        const Glyph& glyph = *placement.glyph;
-        const uint8_t* bitmap = font.bitmap_data + glyph.bitmap_offset;
-        area.VisitRows(placement.x, placement.y, placement.x + glyph.width,
-                       placement.y + glyph.height,
-                       [&](uint16_t* pixels, int first, int last, int y) {
-                         const auto* row = bitmap + (y - placement.y) * placement.row_bytes;
-                         for (int x = first; x < last; ++x) {
-                           const int coverage = MaskCoverage(row, x - placement.x, bpp);
-                           PutPixel(pixels[x - first], WithCoverage(cmd.color, coverage), swapped);
-                         }
-                       });
-      }
-      break;
+        break;
     }
-    case CmdType::kBlit:
-      DrawBlit(area, cmd);
-      break;
-    case CmdType::kAlphaMask:
-      DrawAlphaMask(area, cmd);
-      break;
+  };
+  if (BytesPerPixel(target.format) == 2 && cmd.blend_mode == BlendMode::kSrcOver && !cmd.dither &&
+      cmd.type != CmdType::kBlitSurface) {
+    draw(RasterArea<true>{target, target_origin, clip, mask});
+  } else {
+    draw(RasterArea<false>{target, target_origin, clip, mask, cmd.blend_mode, cmd.dither});
   }
 }
 

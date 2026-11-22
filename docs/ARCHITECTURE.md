@@ -1,6 +1,6 @@
-# mooncake-ui 架构设计文档（v0.6 基线）
+# mooncake-ui 架构设计文档（v0.7 基线）
 
-> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v0.6 基线**实际架构与接口边界；设计规范见 `docs/DESIGN_SYSTEM.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
+> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v0.7 基线**实际架构与接口边界；设计规范见 `docs/DESIGN_SYSTEM.md`，L1 v2 演进蓝图见 `docs/L1_ARCHITECTURE.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
 
 ## 1. 核心理念：MCU 优先、做“分层库”不做“全家桶框架”
 
@@ -56,13 +56,13 @@
 +-----------------------------------------------------------------------+
 ```
 
-## 3. 各层已验收核心能力（v0.6 基线）
+## 3. 各层已验收核心能力（v0.7 基线）
 
 ### 3.1 L1：`mcui::render`
-* **基础类型与掩码（`types.h`、`surface.h`）**：`Rect`、`Point`、`Size`、`Color`（RGB565 / RGB565Swapped）、`DisplayCaps`、通用行跨度掩码 `IMaskSpanProvider`、非拥有 `Surface`。
-* **指令流与确定性脏区（`draw_cmd.h`、`display_list.h`、`dirty_tracker.h`）**：支持 `kFillRect`、`kRoundRect`、`kLine`、`kArc`、`kText`、`kBlit`、`kAlphaMask`；`DisplayList` 拒绝重复 `id`；`DirtyTracker` 支持同下标同 ID 的 O(N) 稳定帧快路径、重叠指令顺序交换检测、`dirty_hint`、确定性合并与 `AlignTo` 对齐后二次去重叠。
-* **光栅、字体与静态蒙版资产（`font.h`、`rasterizer.h`、`software_rasterizer.h`、`canvas.h`）**：单精度 `float` SDF 抗锯齿（`RoundRect` 含中段快路径、`Line`、`Arc`）、1/4-bit 抗锯齿 `BitmapFont`（二分查找 + UTF-8 解码）、1/4/8-bit 着色蒙版 `AlphaMaskAsset` + `kAlphaMask`；`Canvas` 内置带下限锁的作用域裁剪栈（`ClipGuard` / `EnterClipScope` / `ExitClipScope`）。
-* **合成调度与异步 DMA（`display_backend.h`、`compositor.h`）**：支持 `kDirectBuffer` 与 `kPartialStrip` 双模式并保证逐字节一致；`CanRender` 严格校验屏幕步长整除、像素格式一致与双缓冲非重叠；`RenderTiles` 按硬件步长对齐切块并对窄脏区以 `stride_px == tile.width` 紧密打包直达单次 `pushImageDMA`；静止帧跳过无意义 `CopyFrom`；不透明全覆盖指令自动跳过下层绘制与清底。
+* **多格式缓冲、矩阵与掩码（`types.h`、`matrix.h`、`surface.h`）**：支持 `kRgb565`/`kRgb565Swapped`/`kArgb8888`（预乘 Alpha）/`kAlpha8` 四格式字节步长 `Surface` 与只读 `SurfaceView`（含 `ByteRange`/`ByteSpan` 重叠校验）、2D 仿射变换矩阵 `Matrix2D`、通用行跨度掩码 `IMaskSpanProvider`。
+* **指令流、资源版本与确定性脏区（`draw_cmd.h`、`display_list.h`、`dirty_tracker.h`）**：支持 `kFillRect`、`kRoundRect`、`kLine`、`kArc`、`kText`、`kBlit`、`kAlphaMask` 与统一仿射贴图 `kBlitSurface`；支持 `content_version` 同址更新刷新、`BlendMode`（`kSrcOver`/`kSrc`）、`SampleMode`（`kNearest`/`kBilinear`）与绝对坐标 4×4 Bayer 有序抖动；`DirtyTracker` 支持同下标同 ID 的 O(N) 稳定帧快路径与确定性合并对齐。
+* **光栅、变换栈与字体（`font.h`、`rasterizer.h`、`software_rasterizer.h`、`canvas.h`）**：单精度 `float` SDF 抗锯齿、1/4-bit `BitmapFont`、1/4/8-bit `AlphaMaskAsset`、多格式预乘合成与仿射双线性采样；`Canvas` 内置固定深度裁剪栈 + 8 层变换栈 + `QualityHint`，由 `ClipGuard` 统一锁定与恢复。
+* **合成调度、离屏渲染与异步 DMA（`display_backend.h`、`compositor.h`）**：支持 `kDirectBuffer`、`kPartialStrip`（对齐切块 + 窄脏区紧密打包直达单次 `pushImageDMA`）与显式离屏 `RenderToSurface`（自动拦截读写内存别名冲突）；`RenderFrame` 返回显式 `RenderStatus`（`kOk`/`kIdle`/`kInvalidConfig`/`kScratchExhausted`）与 `replayed_pixels`；严格遮挡剔除并预置 CMake/Kconfig 模块化开关。
 
 ### 3.2 L2：`mcui::core`
 * **标识与响应式（`id.h`、`observable.h`）**：编译期 FNV-1a `WidgetId` + `IdStack`；侵入式双向链表 `Observable<T>`（支持嵌套通知与回调内自析构安全）及通用 `Binding<T>`（桥接 `Observable`、指针或回调）。
@@ -87,13 +87,14 @@ mooncake-ui/
 ├── Kconfig                       # ESP-IDF L2/L3 裁剪开关
 ├── library.json                  # PlatformIO 库清单
 ├── docs/
-│   ├── ARCHITECTURE.md           # 本文档 (v0.6 现行基线)
+│   ├── ARCHITECTURE.md           # 本文档 (v0.7 现行基线)
+│   ├── L1_ARCHITECTURE.md        # L1 v2 正交渲染引擎演进蓝图
 │   ├── DESIGN_SYSTEM.md          # Balanced Studio 审美规范与 Impeccable 视觉验收规矩
 │   ├── DEVELOPMENT.md            # 本机测试、WASM、OrbStack Docker 与烧录指南
 │   ├── SPEC_PROTOCOL.md          # 跨模型 Spec 协作协议
 │   └── specs/
-│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–12)
-├── include/mooncake_ui/          # render/ (10), core/ (9), kit/ (3)
+│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–13)
+├── include/mooncake_ui/          # render/ (11), core/ (9), kit/ (3)
 ├── src/                          # render/ (7), core/ (8), kit/ (3)
 ├── backends/                     # m5gfx/, headless/, wasm/
 ├── docker/                       # 统一 ESP-IDF v5.4 + PlatformIO Docker 环境

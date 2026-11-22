@@ -9,6 +9,43 @@ namespace mcui::render {
 enum class PixelFormat : uint8_t {
   kRgb565 = 0,
   kRgb565Swapped = 1,
+  kArgb8888 = 2,
+  kAlpha8 = 3,
+};
+
+constexpr uint8_t BytesPerPixel(PixelFormat format) {
+  switch (format) {
+    case PixelFormat::kRgb565:
+    case PixelFormat::kRgb565Swapped:
+      return 2;
+    case PixelFormat::kArgb8888:
+      return 4;
+    case PixelFormat::kAlpha8:
+      return 1;
+  }
+  return 0;
+}
+
+enum class BlendMode : uint8_t {
+  kSrcOver = 0,
+  kSrc = 1,
+};
+
+enum class SampleMode : uint8_t {
+  kNearest = 0,
+  kBilinear = 1,
+};
+
+enum class QualityHint : uint8_t {
+  kSmooth = 0,
+  kFast = 1,
+};
+
+enum class RenderStatus : uint8_t {
+  kOk = 0,
+  kIdle = 1,
+  kInvalidConfig = 2,
+  kScratchExhausted = 3,
 };
 
 struct Point {
@@ -114,6 +151,25 @@ struct Color {
   constexpr uint16_t ToRgb565Swapped() const {
     const uint16_t value = ToRgb565();
     return static_cast<uint16_t>((value << 8) | (value >> 8));
+  }
+
+  constexpr uint32_t ToPremulArgb8888() const {
+    const uint32_t pr = (r * a + 127) / 255;
+    const uint32_t pg = (g * a + 127) / 255;
+    const uint32_t pb = (b * a + 127) / 255;
+    return (static_cast<uint32_t>(a) << 24) | (pr << 16) | (pg << 8) | pb;
+  }
+
+  static constexpr Color FromPremulArgb8888(uint32_t premul) {
+    const uint32_t alpha = premul >> 24;
+    if (alpha == 0) {
+      return {0, 0, 0, 0};
+    }
+    const auto decode = [alpha](uint32_t component) {
+      return static_cast<uint8_t>(
+          std::min<uint32_t>(255, ((component & 255u) * 255u + alpha / 2) / alpha));
+    };
+    return {decode(premul >> 16), decode(premul >> 8), decode(premul), static_cast<uint8_t>(alpha)};
   }
 
   static constexpr Color FromRgb(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {

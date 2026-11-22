@@ -22,7 +22,9 @@ constexpr bool Equal(Color a, Color b) {
 
 bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
   if (a.type != b.type || a.z_layer != b.z_layer || a.opaque != b.opaque ||
-      !Equal(a.bounds, b.bounds) || !Equal(a.clip, b.clip) || !Equal(a.color, b.color)) {
+      a.content_version != b.content_version || a.blend_mode != b.blend_mode ||
+      a.dither != b.dither || !Equal(a.bounds, b.bounds) || !Equal(a.clip, b.clip) ||
+      !Equal(a.color, b.color)) {
     return false;
   }
   switch (a.type) {
@@ -68,6 +70,18 @@ bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
       return left.mask_data == right.mask_data && left.src_w == right.src_w &&
              left.src_h == right.src_h && left.src_stride_bytes == right.src_stride_bytes &&
              Equal(left.dst, right.dst) && left.bpp == right.bpp;
+    }
+    case CmdType::kBlitSurface: {
+      const auto& left = a.payload.blit_surface;
+      const auto& right = b.payload.blit_surface;
+      const Matrix2D& lhs = left.transform;
+      const Matrix2D& rhs = right.transform;
+      return left.src.data == right.src.data && left.src.width == right.src.width &&
+             left.src.height == right.src.height &&
+             left.src.stride_bytes == right.src.stride_bytes &&
+             left.src.format == right.src.format && left.sample_mode == right.sample_mode &&
+             left.opacity == right.opacity && lhs.a == rhs.a && lhs.b == rhs.b && lhs.c == rhs.c &&
+             lhs.d == rhs.d && lhs.tx == rhs.tx && lhs.ty == rhs.ty;
     }
   }
   return false;

@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+#include "mooncake_ui/render/matrix.h"
+#include "mooncake_ui/render/surface.h"
 #include "mooncake_ui/render/types.h"
 
 namespace mcui::render {
@@ -16,6 +18,7 @@ enum class CmdType : uint8_t {
   kText = 4,
   kBlit = 5,
   kAlphaMask = 6,
+  kBlitSurface = 7,
 };
 
 struct DrawCmd {
@@ -67,7 +70,16 @@ struct DrawCmd {
       Point dst;
       uint8_t bpp;
     } alpha_mask;
+    struct {
+      SurfaceView src;
+      Matrix2D transform;
+      SampleMode sample_mode;
+      uint8_t opacity;
+    } blit_surface;
   } payload{};
+  uint32_t content_version = 0;
+  BlendMode blend_mode = BlendMode::kSrcOver;
+  bool dither = false;
 };
 
 bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b);

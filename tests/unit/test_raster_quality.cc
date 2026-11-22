@@ -1,7 +1,10 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <iostream>
+#include <limits>
+#include <numbers>
 
 #include "headless_backend.h"
 #include "mooncake_ui/render/canvas.h"
@@ -266,13 +269,173 @@ bool RenderModesMatch(PixelFormat format) {
   return true;
 }
 
+bool MatrixMathRejectsSingularAndNonfiniteValues() {
+  constexpr Matrix2D kTranslate = Matrix2D::Translate(3.0f, -2.0f);
+  constexpr Matrix2D kMatrix = Matrix2D::Multiply(kTranslate, Matrix2D::Scale(2.0f, 4.0f));
+  constexpr PointF kPoint{4.0f, 2.0f};
+  constexpr auto kTransformed = kMatrix.TransformPoint(kPoint);
+  static_assert(kTransformed.x == 11.0f && kTransformed.y == 6.0f);
+  static_assert(Matrix2D::Identity().IsIdentity() && !kMatrix.IsIdentity());
+  Matrix2D inverse;
+  CHECK(kMatrix.Invert(inverse));
+  const PointF original = inverse.TransformPoint(kTransformed);
+  CHECK(original.x == kPoint.x && original.y == kPoint.y);
+
+  const auto rotated = Matrix2D::Rotate(std::numbers::pi_v<float> / 2.0f);
+  const PointF point = rotated.TransformPoint({3.0f, 0.0f});
+  CHECK(std::abs(point.x) < 1e-5f && std::abs(point.y - 3.0f) < 1e-5f);
+  const Rect bounds = Matrix2D::Translate(-0.25f, 0.75f).TransformBounds({1, 2, 3, 4});
+  CHECK(bounds.x == 0 && bounds.y == 2 && bounds.width == 4 && bounds.height == 5);
+  const Rect clamped = Matrix2D::Scale(1e8f, 1.0f).TransformBounds({0, 3, 1, 1});
+  CHECK(clamped.x == 0 && clamped.width == std::numeric_limits<int16_t>::max());
+  CHECK(!Matrix2D::Scale(0.0f, 1.0f).Invert(inverse));
+  CHECK(!Matrix2D::Scale(1e-7f, 1.0f).Invert(inverse));
+  CHECK(!Matrix2D::Translate(std::numeric_limits<float>::infinity(), 0.0f).Invert(inverse));
+  return true;
+}
+
+bool ClearsAndCompositesPremultipliedPixels() {
+  constexpr Color kHalfBlue = Color::FromHex(0x0000ff, 128);
+  constexpr Color kHalfRed = Color::FromHex(0xff0000, 128);
+  static_assert(kHalfRed.ToPremulArgb8888() == 0x80800000);
+  static_assert(Color::FromPremulArgb8888(0x80800000).r == 255);
+  static_assert(Color::FromPremulArgb8888(0).a == 0);
+  uint32_t pixels[2][5];
+  for (auto& row : pixels) {
+    std::fill_n(row, 5, 0x11223344);
+  }
+  DrawCmd commands[3]{};
+  DisplayList list(commands, 3);
+  Canvas canvas(list, {0, 0, 3, 2});
+  CHECK(canvas.FillRect(1, {0, 0, 3, 1}, kHalfBlue));
+  CHECK(canvas.FillRect(2, {0, 0, 2, 1}, kHalfRed));
+  CHECK(canvas.FillRect(3, {1, 0, 1, 1}, Color::FromHex(0xffffff, 0)));
+  commands[2].blend_mode = BlendMode::kSrc;
+  SoftwareRasterizer rasterizer;
+  const Surface target = Surface::FromArgb8888(pixels[0], 3, 2, 5);
+  CHECK(RenderToSurface(rasterizer, target, list) == RenderStatus::kOk);
+  CHECK(pixels[0][0] == 0xc0800040 && pixels[0][1] == 0 && pixels[0][2] == 0x80000080);
+  CHECK(pixels[1][0] == 0 && pixels[1][1] == 0 && pixels[1][2] == 0);
+  CHECK(pixels[0][3] == 0x11223344 && pixels[0][4] == 0x11223344);
+  CHECK(pixels[1][3] == 0x11223344 && pixels[1][4] == 0x11223344);
+  return true;
+}
+
+bool RotatesAndTintsAlphaMasks() {
+  const uint8_t mask[2][3]{{255, 0, 0xff}, {128, 64, 0xff}};
+  const SurfaceView src = SurfaceView::FromAlpha8(mask[0], 2, 2, 3);
+  uint32_t rgba[4][6]{};
+  uint8_t alpha[4][6]{};
+  alpha[3][5] = 123;
+  DrawCmd command{};
+  DisplayList list(&command, 1);
+  Canvas canvas(list, {0, 0, 4, 4});
+  constexpr Matrix2D kRotate{0.0f, 1.0f, -1.0f, 0.0f, 3.0f, 1.0f};
+  CHECK(canvas.AlphaMaskTransform(1, src, kRotate, Color::FromHex(0x00ff00, 128),
+                                  SampleMode::kNearest));
+  SoftwareRasterizer rasterizer;
+  CHECK(RenderToSurface(rasterizer, Surface::FromArgb8888(rgba[0], 4, 4, 6), list) ==
+        RenderStatus::kOk);
+  CHECK(rgba[1][2] == 0x80008000 && rgba[1][1] == 0x40004000);
+  CHECK(rgba[2][2] == 0 && rgba[2][1] == 0x20002000 && rgba[2][3] == 0);
+
+  CHECK(RenderToSurface(rasterizer, Surface::FromAlpha8(alpha[0], 4, 4, 6), list,
+                        Color::FromHex(0, 128)) == RenderStatus::kOk);
+  CHECK(alpha[1][2] == 192 && alpha[1][1] == 160 && alpha[2][1] == 144);
+  CHECK(alpha[2][2] == 128 && alpha[3][5] == 123);
+  return true;
+}
+
+bool SamplesTransparentEdgesInPremultipliedSpace() {
+  constexpr uint32_t kSource[]{0xffff0000, 0x00000000, 0xffffffff};
+  const SurfaceView src = SurfaceView::FromArgb8888(kSource, 2, 1, 3);
+  DrawCmd command{};
+  DisplayList list(&command, 1);
+  Canvas canvas(list, {0, 0, 5, 1});
+  constexpr Matrix2D kScale = Matrix2D::Scale(2.0f, 1.0f);
+  CHECK(!canvas.BlitTransform(1, src, Matrix2D::Scale(0.0f, 1.0f)));
+  CHECK(!canvas.BlitTransform(1, {}, kScale) && list.Count() == 0);
+  CHECK(canvas.BlitTransform(1, src, kScale));
+  uint32_t result[6]{0, 0, 0, 0, 0, 0x11223344};
+  const Surface target = Surface::FromArgb8888(result, 5, 1, 6);
+  SoftwareRasterizer rasterizer;
+  CHECK(RenderToSurface(rasterizer, target, list) == RenderStatus::kOk);
+  CHECK(result[0] == 0xbfbf0000 && result[1] == 0xbfbf0000 && result[2] == 0x40400000);
+  CHECK(result[3] == 0 && result[4] == 0 && result[5] == 0x11223344);
+
+  list.Clear();
+  CHECK(canvas.BlitTransform(1, src, kScale, SampleMode::kNearest, 0, BlendMode::kSrc, 128));
+  CHECK(RenderToSurface(rasterizer, target, list, kWhite) == RenderStatus::kOk);
+  CHECK(result[0] == 0x80800000 && result[1] == 0x80800000);
+  CHECK(result[2] == 0 && result[3] == 0 && result[4] == 0xffffffff && result[5] == 0x11223344);
+  return true;
+}
+
+bool DitherIsAnchoredToDeviceCoordinates(PixelFormat format) {
+  constexpr Rect kScreen{0, 0, 13, 11};
+  constexpr Rect kImage{3, 2, 9, 7};
+  constexpr uint32_t kSourcePixel = 0xff7b797b;
+  std::array<uint32_t, 10 * kImage.height> image;
+  image.fill(kSourcePixel);
+  const auto src = SurfaceView::FromArgb8888(image.data(), kImage.width, kImage.height, 10);
+  DrawCmd commands[1]{};
+  DisplayList list(commands, 1);
+  Canvas canvas(list, kScreen);
+  CHECK(canvas.BlitSurface(1, src, {kImage.x, kImage.y}, 0, BlendMode::kSrcOver, true));
+
+  constexpr DisplayCaps kCaps{.width = kScreen.width, .height = kScreen.height};
+  DisplayCaps caps = kCaps;
+  caps.format = format;
+  HeadlessBackend direct_backend(caps);
+  HeadlessBackend strip_backend(caps);
+  SoftwareRasterizer rasterizer;
+  uint16_t direct_pixels[15 * kScreen.height]{};
+  uint16_t strips[2][4 * 3]{};
+  DrawCmd histories[2]{};
+  Compositor direct(direct_backend, rasterizer,
+                    {.primary_surface = {direct_pixels, kScreen.width, kScreen.height, 15, format},
+                     .prev_cmd_storage = histories,
+                     .prev_cmd_capacity = 1});
+  Compositor strip(strip_backend, rasterizer,
+                   {.mode = RenderMode::kPartialStrip,
+                    .primary_surface = {strips[0], 4, 3, 4, format},
+                    .secondary_surface = {strips[1], 4, 3, 4, format},
+                    .prev_cmd_storage = histories + 1,
+                    .prev_cmd_capacity = 1});
+  CHECK(direct.RenderFrame(list).replayed_pixels == kImage.Area());
+  CHECK(strip.RenderFrame(list).replayed_pixels == kImage.Area());
+  CHECK(std::equal(direct_backend.Framebuffer(), direct_backend.Framebuffer() + kScreen.Area(),
+                   strip_backend.Framebuffer()));
+  constexpr int kBayer[4][4]{{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+  for (int y = kImage.y; y < kImage.Bottom(); ++y) {
+    for (int x = kImage.x; x < kImage.Right(); ++x) {
+      const int threshold = kBayer[y % 4][x % 4];
+      const uint16_t red_blue = threshold >= 10 ? 16 : 15;
+      const uint16_t green = threshold >= 12 ? 31 : 30;
+      const uint16_t expected = (red_blue << 11) | (green << 5) | red_blue;
+      CHECK(direct_backend.Framebuffer()[y * kScreen.width + x] == Encode(expected, format));
+    }
+  }
+  const Rect moved_dirty{5, 4, 5, 5};
+  direct.Invalidate(moved_dirty);
+  strip.Invalidate(moved_dirty);
+  CHECK(direct.RenderFrame(list).status == RenderStatus::kOk);
+  CHECK(strip.RenderFrame(list).status == RenderStatus::kOk);
+  CHECK(std::equal(direct_backend.Framebuffer(), direct_backend.Framebuffer() + kScreen.Area(),
+                   strip_backend.Framebuffer()));
+  return true;
+}
 }
 
 bool RunTests() {
   return AntialiasesLinesAndRoundCaps() && AntialiasesRoundedCornersAndBorderTransitions() &&
-         AntialiasesArcRadiusAndAngularEnds() &&
-         BlendsPackedMasksExactly(PixelFormat::kRgb565) &&
+         AntialiasesArcRadiusAndAngularEnds() && BlendsPackedMasksExactly(PixelFormat::kRgb565) &&
          BlendsPackedMasksExactly(PixelFormat::kRgb565Swapped) &&
          RejectsInvalidMasksAndComparesPayloadFields() && RenderModesMatch(PixelFormat::kRgb565) &&
-         RenderModesMatch(PixelFormat::kRgb565Swapped);
+         RenderModesMatch(PixelFormat::kRgb565Swapped) &&
+         MatrixMathRejectsSingularAndNonfiniteValues() &&
+         ClearsAndCompositesPremultipliedPixels() && RotatesAndTintsAlphaMasks() &&
+         SamplesTransparentEdgesInPremultipliedSpace() &&
+         DitherIsAnchoredToDeviceCoordinates(PixelFormat::kRgb565) &&
+         DitherIsAnchoredToDeviceCoordinates(PixelFormat::kRgb565Swapped);
 }

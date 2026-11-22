@@ -1,5 +1,14 @@
 cmake_minimum_required(VERSION 3.21)
 
+set(mcui_render_modules
+  MCUI_RENDER_VECTOR
+  MCUI_RENDER_EFFECTS
+  MCUI_RENDER_TTF
+  MCUI_RENDER_CODEC_QOI
+  MCUI_RENDER_CODEC_PNG
+  MCUI_RENDER_CODEC_JPEG
+)
+
 if(ESP_PLATFORM)
   set(mcui_srcs
     src/render/types.cc
@@ -32,6 +41,11 @@ if(ESP_PLATFORM)
   idf_component_register(SRCS ${mcui_srcs} INCLUDE_DIRS "include" "backends/m5gfx")
   target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_20)
   target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
+  foreach(module IN LISTS mcui_render_modules)
+    if(CONFIG_${module})
+      target_compile_definitions(${COMPONENT_LIB} PUBLIC ${module}=1)
+    endif()
+  endforeach()
   return()
 endif()
 
@@ -56,6 +70,12 @@ add_library(mcui_render
 add_library(mcui::render ALIAS mcui_render)
 target_include_directories(mcui_render PUBLIC include)
 mcui_compile_settings(mcui_render)
+foreach(module IN LISTS mcui_render_modules)
+  option(${module} "Enable ${module}" OFF)
+  if(${module})
+    target_compile_definitions(mcui_render PUBLIC ${module}=1)
+  endif()
+endforeach()
 
 add_library(mcui_core STATIC
   src/core/id.cc

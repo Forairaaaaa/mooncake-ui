@@ -4,6 +4,8 @@
 #include <bitset>
 #include <limits>
 
+#include "mooncake_ui/render/font.h"
+
 namespace mcui::render {
 namespace {
 
@@ -25,17 +27,42 @@ Rect CommandClip(const DrawCmd& cmd, const Rect& area) {
 }
 
 bool Covers(const DrawCmd& cmd, const Rect& area) {
-  if (!cmd.opaque || cmd.type == CmdType::kAlphaMask || !cmd.clip.Contains(area) ||
-      !cmd.bounds.Contains(area)) {
+  if (!cmd.opaque || (cmd.blend_mode != BlendMode::kSrcOver && cmd.blend_mode != BlendMode::kSrc) ||
+      !cmd.clip.Contains(area) || !cmd.bounds.Contains(area)) {
     return false;
   }
-  if (cmd.type == CmdType::kBlit) {
-    const auto& blit = cmd.payload.blit;
-    return blit.pixels != nullptr && blit.src_w > 0 && blit.src_h > 0 &&
-           blit.src_stride >= blit.src_w && cmd.color.a == 255 &&
-           Rect{blit.dst.x, blit.dst.y, blit.src_w, blit.src_h}.Contains(area);
+  switch (cmd.type) {
+    case CmdType::kFillRect:
+      return cmd.color.a == 255;
+    case CmdType::kRoundRect: {
+      const auto& shape = cmd.payload.round_rect;
+      return shape.radius <= 0 && cmd.color.a == 255 &&
+             (shape.border_width <= 0 || shape.border_color.a == 255);
+    }
+    case CmdType::kBlit: {
+      const auto& blit = cmd.payload.blit;
+      return blit.pixels != nullptr && blit.src_w > 0 && blit.src_h > 0 &&
+             blit.src_stride >= blit.src_w && cmd.color.a == 255 &&
+             Rect{blit.dst.x, blit.dst.y, blit.src_w, blit.src_h}.Contains(area);
+    }
+    case CmdType::kBlitSurface: {
+      const auto& blit = cmd.payload.blit_surface;
+      if (blit.opacity != 255 || BytesPerPixel(blit.src.format) != 2 || !blit.src.Valid() ||
+          !detail::IsIntegerTranslation(blit.transform)) {
+        return false;
+      }
+      const float x = blit.transform.tx;
+      const float y = blit.transform.ty;
+      return x <= area.x && y <= area.y && x + blit.src.width >= area.x + area.width &&
+             y + blit.src.height >= area.y + area.height;
+    }
+    case CmdType::kLine:
+    case CmdType::kArc:
+    case CmdType::kText:
+    case CmdType::kAlphaMask:
+      return false;
   }
-  return true;
+  return false;
 }
 
 DrawPlan PlanDraw(const DisplayList& list, const Rect& dirty) {
@@ -66,12 +93,9 @@ uint32_t CountCulled(const DisplayList& list, const Rect& dirty, const DrawPlan&
   return count;
 }
 
-void DrawTile(IRasterizer& rasterizer, const DisplayList& list, const DrawPlan& plan,
-              const Surface& target, Point origin, const Rect& tile, Color clear_color,
-              const IMaskSpanProvider* mask) {
-  if (!plan.covered) {
-    rasterizer.FillRectRaw(target, origin, tile, clear_color, mask);
-  }
+void Replay(IRasterizer& rasterizer, const DisplayList& list, const DrawPlan& plan,
+            const Surface& target, Point origin, const Rect& tile, const IMaskSpanProvider* mask,
+            uint32_t* replayed_pixels) {
   for (std::size_t layer = plan.first_layer; layer < kLayerCount; ++layer) {
     if (!plan.layers.test(layer)) {
       continue;
@@ -83,19 +107,61 @@ void DrawTile(IRasterizer& rasterizer, const DisplayList& list, const DrawPlan& 
         const Rect clip = CommandClip(cmd, tile);
         if (!clip.Empty()) {
           rasterizer.Draw(target, origin, clip, cmd, mask);
+          if (replayed_pixels != nullptr) {
+            const uint32_t remaining = std::numeric_limits<uint32_t>::max() - *replayed_pixels;
+            *replayed_pixels += std::min(remaining, static_cast<uint32_t>(clip.Area()));
+          }
         }
       }
     }
   }
 }
 
-bool SurfacesOverlap(const Surface& a, const Surface& b) {
-  const auto a_start = reinterpret_cast<std::uintptr_t>(a.pixels);
-  const auto b_start = reinterpret_cast<std::uintptr_t>(b.pixels);
-  const auto byte_count = [](const Surface& surface) {
-    return static_cast<std::uintptr_t>(surface.stride_px) * surface.height * sizeof(uint16_t);
-  };
-  return a_start <= b_start ? b_start - a_start < byte_count(a) : a_start - b_start < byte_count(b);
+void DrawTile(IRasterizer& rasterizer, const DisplayList& list, const DrawPlan& plan,
+              const Surface& target, Point origin, const Rect& tile, Color clear_color,
+              const IMaskSpanProvider* mask, uint32_t& replayed_pixels) {
+  if (!plan.covered) {
+    rasterizer.FillRectRaw(target, origin, tile, clear_color, mask);
+  }
+  Replay(rasterizer, list, plan, target, origin, tile, mask, &replayed_pixels);
+}
+
+ByteRange SourceBytes(const DrawCmd& cmd) {
+  switch (cmd.type) {
+    case CmdType::kBlit: {
+      const auto& blit = cmd.payload.blit;
+      return SurfaceView::FromRgb565(blit.pixels, blit.src_w, blit.src_h, blit.src_stride)
+          .ByteSpan();
+    }
+    case CmdType::kAlphaMask: {
+      const auto& mask = cmd.payload.alpha_mask;
+      if (mask.src_w <= 0 || (mask.bpp != 1 && mask.bpp != 4 && mask.bpp != 8)) {
+        return {};
+      }
+      const auto row_bytes = static_cast<int16_t>((mask.src_w * mask.bpp + 7) / 8);
+      return SurfaceView::FromAlpha8(mask.mask_data, row_bytes, mask.src_h, mask.src_stride_bytes)
+          .ByteSpan();
+    }
+    case CmdType::kBlitSurface:
+      return cmd.payload.blit_surface.src.ByteSpan();
+    case CmdType::kText: {
+      const BitmapFont* font = cmd.payload.text.font;
+      if (font == nullptr || font->bitmap_data == nullptr) {
+        return {};
+      }
+      const auto base = reinterpret_cast<std::uintptr_t>(font->bitmap_data);
+      if (font->bitmap_size > std::numeric_limits<std::uintptr_t>::max() - base) {
+        return {};
+      }
+      return {base, base + font->bitmap_size};
+    }
+    case CmdType::kFillRect:
+    case CmdType::kRoundRect:
+    case CmdType::kLine:
+    case CmdType::kArc:
+      return {};
+  }
+  return {};
 }
 
 bool CanRender(const CompositorConfig& config, const DisplayCaps& caps, Size alignment) {
@@ -105,8 +171,8 @@ bool CanRender(const CompositorConfig& config, const DisplayCaps& caps, Size ali
       caps.height % alignment.height != 0 || !primary.Valid() || primary.format != caps.format) {
     return false;
   }
-  if (secondary.Valid() &&
-      (secondary.format != caps.format || SurfacesOverlap(primary, secondary))) {
+  if (secondary.BytesData() != nullptr && (!secondary.Valid() || secondary.format != caps.format ||
+                                           primary.ByteSpan().Overlaps(secondary.ByteSpan()))) {
     return false;
   }
   switch (config.mode) {
@@ -120,7 +186,8 @@ bool CanRender(const CompositorConfig& config, const DisplayCaps& caps, Size ali
 
 void RenderTiles(IDisplayBackend& backend, IRasterizer& rasterizer, const DisplayList& list,
                  const DrawPlan& plan, const Rect& dirty, const CompositorConfig& config,
-                 Size alignment, const IMaskSpanProvider* mask, bool& use_secondary) {
+                 Size alignment, const IMaskSpanProvider* mask, bool& use_secondary,
+                 uint32_t& replayed_pixels) {
   const Surface& primary = config.primary_surface;
   const Surface& secondary = config.secondary_surface;
   const int max_width = primary.width - primary.width % alignment.width;
@@ -134,11 +201,14 @@ void RenderTiles(IDisplayBackend& backend, IRasterizer& rasterizer, const Displa
           secondary.Valid() && secondary.width >= width && secondary.height >= height;
       const bool selected_secondary = use_secondary && fits_secondary;
       const Surface& active = selected_secondary ? secondary : primary;
-      const Surface surface = active.stride_px == active.width
-                                  ? Surface{active.pixels, width, height, width, active.format}
-                                  : active.SubSurface({0, 0, width, height});
+      const uint8_t bpp = BytesPerPixel(active.format);
+      const Surface surface =
+          active.EffectiveStrideBytes() == active.width * bpp
+              ? Surface::FromBytes(active.BytesData(), width, height, width * bpp, active.format)
+              : active.SubSurface({0, 0, width, height});
       backend.WaitSurfaceReady(surface);
-      DrawTile(rasterizer, list, plan, surface, {tile.x, tile.y}, tile, config.clear_color, mask);
+      DrawTile(rasterizer, list, plan, surface, {tile.x, tile.y}, tile, config.clear_color, mask,
+               replayed_pixels);
       backend.Present(tile, surface);
       use_secondary = !selected_secondary;
       x += width;
@@ -180,14 +250,15 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
   const Size alignment{std::max<int16_t>(1, caps.align_x), std::max<int16_t>(1, caps.align_y)};
   if (!CanRender(config_, caps, alignment)) {
     InvalidateAll();
-    return {};
+    return {.status = RenderStatus::kInvalidConfig};
   }
   const DirtyResult dirty = dirty_tracker_.Compute(prev_, curr, caps);
   if (dirty.count == 0 && SameCommands(prev_, curr)) {
-    return {};
+    return {.status = RenderStatus::kIdle};
   }
 
   FrameStats stats{};
+  stats.status = dirty.count == 0 ? RenderStatus::kIdle : RenderStatus::kOk;
   if (dirty.count != 0) {
     stats.cmd_count = static_cast<uint32_t>(curr.Count());
     stats.dirty_rect_count = static_cast<uint32_t>(dirty.count);
@@ -204,11 +275,11 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
       }
       if (config_.mode == RenderMode::kDirectBuffer) {
         DrawTile(rasterizer_, curr, plan, config_.primary_surface, {}, rect, config_.clear_color,
-                 caps.mask);
+                 caps.mask, stats.replayed_pixels);
         backend_.Present(rect, config_.primary_surface.SubSurface(rect));
       } else {
         RenderTiles(backend_, rasterizer_, curr, plan, rect, config_, alignment, caps.mask,
-                    use_secondary);
+                    use_secondary, stats.replayed_pixels);
       }
     }
     backend_.EndFrame();
@@ -216,8 +287,32 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
 
   if (!prev_.CopyFrom(curr)) {
     InvalidateAll();
+    if (dirty.count != 0 && config_.prev_cmd_storage != nullptr) {
+      stats.status = RenderStatus::kScratchExhausted;
+    }
   }
   return stats;
 }
 
+RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
+                             const DisplayList& list, Color clear_color, bool clear,
+                             const IMaskSpanProvider* mask) {
+  const ByteRange target_bytes = target.ByteSpan();
+  if (target_bytes.Empty()) {
+    return RenderStatus::kInvalidConfig;
+  }
+  for (std::size_t i = 0; i < list.Count(); ++i) {
+    if (target_bytes.Overlaps(SourceBytes(list.Data()[i]))) {
+      return RenderStatus::kInvalidConfig;
+    }
+  }
+  const Rect bounds{0, 0, target.width, target.height};
+  if (clear) {
+    const DrawCmd cmd{
+        .bounds = bounds, .clip = bounds, .color = clear_color, .blend_mode = BlendMode::kSrc};
+    rasterizer.Draw(target, {}, bounds, cmd, nullptr);
+  }
+  Replay(rasterizer, list, PlanDraw(list, bounds), target, {}, bounds, mask, nullptr);
+  return RenderStatus::kOk;
+}
 }

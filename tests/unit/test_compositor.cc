@@ -320,7 +320,8 @@ bool HandlesHistoryOverflowAndInvalidSurfaces() {
                         {.primary_surface = {pixels.data(), 8, 8, 8},
                          .prev_cmd_storage = guarded_history.data(),
                          .prev_cmd_capacity = 1});
-  CHECK(compositor.RenderFrame(list).full_frame);
+  const FrameStats overflow = compositor.RenderFrame(list);
+  CHECK(overflow.full_frame && overflow.status == RenderStatus::kScratchExhausted);
   CHECK(Pixel(backend, 7, 7) == kBlue.ToRgb565());
   CHECK(guarded_history[0].id == 900 && guarded_history[1].id == 901);
   CHECK(compositor.RenderFrame(list).full_frame && backend.BeginFrameCount() == 2);
@@ -539,6 +540,221 @@ bool WaitsBeforeWritingEachStrip() {
   return true;
 }
 
+bool ByteSpansRespectWideStridesAndFinalRowPadding() {
+  alignas(4) uint8_t bytes[48]{};
+  constexpr PixelFormat kFormats[] = {PixelFormat::kRgb565, PixelFormat::kRgb565Swapped,
+                                      PixelFormat::kArgb8888, PixelFormat::kAlpha8};
+  for (PixelFormat format : kFormats) {
+    const int bpp = BytesPerPixel(format);
+    const auto base = reinterpret_cast<std::uintptr_t>(bytes);
+    const Surface surface = Surface::FromBytes(bytes, 3, 3, 16, format);
+    const SurfaceView view = SurfaceView::FromSurface(surface);
+    CHECK(surface.Valid() && view.Valid() && surface.EffectiveStrideBytes() == 16);
+    CHECK(surface.ByteSpan().begin == base && surface.ByteSpan().end == base + 32 + 3 * bpp);
+    CHECK(view.ByteSpan().begin == base && view.ByteSpan().end == surface.ByteSpan().end);
+    CHECK(surface.RowBytes(1) == bytes + 16 && view.RowBytes(2) == bytes + 32);
+    CHECK(surface.RowBytes(-1) == nullptr && view.RowBytes(3) == nullptr);
+    const Surface sub = surface.SubSurface({1, 1, 2, 2});
+    CHECK(sub.Valid() && sub.BytesData() == bytes + 16 + bpp &&
+          sub.RowBytes(1) == bytes + 32 + bpp);
+    CHECK(sub.ByteSpan().end == surface.ByteSpan().end);
+    CHECK(!surface.SubSurface({2, 2, 2, 2}).Valid());
+    CHECK(!surface.ByteSpan().Overlaps({surface.ByteSpan().end, base + sizeof(bytes)}));
+    if (bpp > 1) {
+      CHECK(Surface::FromBytes(bytes + 1, 3, 3, 16, format).ByteSpan().Empty());
+      CHECK(Surface::FromBytes(bytes, 3, 3, 15, format).ByteSpan().Empty());
+    }
+  }
+  std::array<uint16_t, 32771> wide{};
+  const Surface surface = Surface::FromBytes(wide.data(), 3, 2, 65536, PixelFormat::kRgb565Swapped);
+  CHECK(surface.Valid() && surface.stride_px == 0 && surface.RowPtr(1) == wide.data() + 32768);
+  const Surface sub = surface.SubSurface({1, 0, 2, 2});
+  CHECK(sub.Valid() && sub.stride_px == 0 && sub.EffectiveStrideBytes() == 65536);
+  CHECK(sub.pixels == wide.data() + 1 && sub.RowPtr(1) == wide.data() + 32769);
+  CHECK(sub.ByteSpan().end == reinterpret_cast<std::uintptr_t>(wide.data() + wide.size()));
+  return true;
+}
+
+bool DistinguishesFrameStatusAndRefreshesVersionedResources() {
+  uint16_t src[4]{kRed.ToRgb565(), kRed.ToRgb565(), kRed.ToRgb565(), kRed.ToRgb565()};
+  uint16_t pixels[8 * 8]{};
+  DrawCmd history[1]{};
+  DrawCmd command{};
+  constexpr Rect kScreen{0, 0, 8, 8};
+  constexpr Rect kHint{2, 2, 1, 1};
+  const auto view = SurfaceView::FromRgb565(src, 2, 2, 2);
+  DisplayList list(&command, 1);
+  Canvas canvas(list, kScreen);
+  CHECK(canvas.BlitSurface(1, view, {2, 2}, 0, BlendMode::kSrcOver, false, kHint));
+  SoftwareRasterizer rasterizer;
+  HeadlessBackend backend({.width = 8, .height = 8});
+  Compositor compositor(
+      backend, rasterizer,
+      {.primary_surface = {pixels, 8, 8, 8}, .prev_cmd_storage = history, .prev_cmd_capacity = 1});
+  CHECK(compositor.RenderFrame(list).status == RenderStatus::kOk);
+  src[3] = kBlue.ToRgb565();
+  CHECK(compositor.RenderFrame(list).status == RenderStatus::kIdle);
+  CHECK(Pixel(backend, 3, 3) == kRed.ToRgb565());
+  list.Clear();
+  CHECK(canvas.BlitSurface(1, view, {2, 2}, 1, BlendMode::kSrcOver, false, kHint));
+  const FrameStats changed = compositor.RenderFrame(list);
+  CHECK(changed.status == RenderStatus::kOk && changed.dirty_pixels == 4);
+  CHECK(changed.replayed_pixels == 4 && Pixel(backend, 3, 3) == kBlue.ToRgb565());
+  CHECK(compositor.RenderFrame(list).status == RenderStatus::kIdle);
+
+  command.payload.blit_surface.sample_mode = SampleMode::kNearest;
+  CHECK(compositor.RenderFrame(list).status == RenderStatus::kOk);
+  command.blend_mode = BlendMode::kSrc;
+  CHECK(compositor.RenderFrame(list).status == RenderStatus::kOk);
+  command.dither = true;
+  CHECK(compositor.RenderFrame(list).status == RenderStatus::kOk);
+  command.payload.blit_surface.transform.tx += 0.25f;
+  CHECK(compositor.RenderFrame(list).status == RenderStatus::kOk);
+
+  const CompositorConfig invalid_config{.primary_surface = {pixels, 7, 8, 8}};
+  Compositor invalid(backend, rasterizer, invalid_config);
+  CHECK(invalid.RenderFrame(list).status == RenderStatus::kInvalidConfig);
+  return true;
+}
+
+bool RejectsOverlappingBuffersByByteRange() {
+  uint32_t pixels[40]{};
+  const auto primary = Surface::FromArgb8888(pixels, 4, 4, 5);
+  const auto adjacent = Surface::FromArgb8888(pixels + 19, 4, 4, 5);
+  const auto overlapping = Surface::FromArgb8888(pixels + 18, 4, 4, 5);
+  CHECK(!primary.ByteSpan().Overlaps(adjacent.ByteSpan()));
+  CHECK(primary.ByteSpan().Overlaps(overlapping.ByteSpan()));
+  class ArgbBackend : public IDisplayBackend {
+   public:
+    DisplayCaps Caps() const override {
+      return {.width = 4, .height = 4, .format = PixelFormat::kArgb8888};
+    }
+    void Present(const Rect&, const Surface&) override { ++presents; }
+
+    int presents = 0;
+  } backend;
+  SoftwareRasterizer rasterizer;
+  const DisplayList empty;
+  Compositor invalid(backend, rasterizer,
+                     {.primary_surface = primary, .secondary_surface = overlapping});
+  CHECK(invalid.RenderFrame(empty).status == RenderStatus::kInvalidConfig);
+  CHECK(backend.presents == 0);
+  Compositor valid(backend, rasterizer,
+                   {.primary_surface = primary, .secondary_surface = adjacent});
+  CHECK(valid.RenderFrame(empty).status == RenderStatus::kOk);
+  CHECK(backend.presents == 1);
+  return true;
+}
+
+bool OffscreenRejectsAliasesBeforeClearing() {
+  uint32_t pixels[8]{0xff00ff00, 0xff0000ff, 0, 0, 0xffffffff, 0xffff0000, 0, 0};
+  const Surface target = Surface::FromArgb8888(pixels, 2, 2, 4);
+  DrawCmd commands[2]{};
+  DisplayList list(commands, 2);
+  Canvas canvas(list, {0, 0, 2, 2});
+  SoftwareRasterizer rasterizer;
+  CHECK(canvas.FillRect(1, {0, 0, 2, 2}, kBlack));
+  CHECK(canvas.BlitSurface(2, SurfaceView::FromArgb8888(pixels + 5, 1, 1, 1), {0, 0}));
+  CHECK(RenderToSurface(rasterizer, target, list) == RenderStatus::kInvalidConfig);
+  CHECK(pixels[0] == 0xff00ff00 && pixels[5] == 0xffff0000);
+  list.Clear();
+  CHECK(canvas.BlitSurface(1, SurfaceView::FromArgb8888(pixels + 6, 1, 1, 1), {0, 0}));
+  pixels[6] = 0xff00ffff;
+  CHECK(RenderToSurface(rasterizer, target, list, kBlack, false) == RenderStatus::kOk);
+  CHECK(pixels[0] == 0xff00ffff && pixels[1] == 0xff0000ff && pixels[6] == 0xff00ffff);
+
+  list.Clear();
+  auto* raw = reinterpret_cast<uint8_t*>(pixels);
+  CHECK(canvas.AlphaMask(1, {10, 10}, raw, 1, 1, 1, 4, kRed));
+  CHECK(RenderToSurface(rasterizer, target, list) == RenderStatus::kInvalidConfig);
+  CHECK(pixels[0] == 0xff00ffff);
+  CHECK(RenderToSurface(rasterizer, {}, list) == RenderStatus::kInvalidConfig);
+  return true;
+}
+
+bool OffscreenClearCoversPixelsOutsideTheReplayMask() {
+  class FirstColumn : public IMaskSpanProvider {
+   public:
+    Span RowSpan(int16_t) const override { return {0, 1}; }
+  } mask;
+  uint32_t pixels[2]{0xffffffff, 0xffffffff};
+  DrawCmd command{};
+  DisplayList list(&command, 1);
+  Canvas canvas(list, {0, 0, 2, 1});
+  CHECK(canvas.Clear(1, kRed));
+  const Surface target = Surface::FromArgb8888(pixels, 2, 1, 2);
+  SoftwareRasterizer rasterizer;
+  CHECK(RenderToSurface(rasterizer, target, list, Color::FromHex(0, 0), true, &mask) ==
+        RenderStatus::kOk);
+  CHECK(pixels[0] == 0xffff0000 && pixels[1] == 0);
+  return true;
+}
+
+bool RotatedBlitDoesNotCullItsBackground() {
+  uint16_t src[16];
+  std::fill_n(src, 16, kRed.ToRgb565());
+  uint16_t pixels[64]{};
+  DrawCmd commands[2]{};
+  DrawCmd history[2]{};
+  DisplayList list(commands, 2);
+  Canvas canvas(list, {0, 0, 8, 8});
+  CHECK(canvas.Clear(1, kBlue));
+  const auto rotation =
+      Matrix2D::Multiply(Matrix2D::Translate(4.0f, 1.0f), Matrix2D::Rotate(0.785398163f));
+  CHECK(canvas.BlitTransform(2, SurfaceView::FromRgb565(src, 4, 4, 4), rotation,
+                             SampleMode::kNearest));
+  commands[1].opaque = true;
+  HeadlessBackend backend({.width = 8, .height = 8});
+  SoftwareRasterizer rasterizer;
+  Compositor compositor(
+      backend, rasterizer,
+      {.primary_surface = {pixels, 8, 8, 8}, .prev_cmd_storage = history, .prev_cmd_capacity = 2});
+  CHECK(compositor.RenderFrame(list).status == RenderStatus::kOk);
+  constexpr Rect kCorner{1, 1, 1, 1};
+  CHECK(commands[1].bounds.Contains(kCorner));
+  pixels[1 + 8] = 0;
+  compositor.Invalidate(kCorner);
+  const auto stats = compositor.RenderFrame(list);
+  CHECK(stats.culled_cmds == 0 && stats.replayed_pixels == 2);
+  CHECK(Pixel(backend, 1, 1) == kBlue.ToRgb565());
+  CHECK(Pixel(backend, 4, 3) == kRed.ToRgb565());
+  return true;
+}
+
+bool ClipScopeRestoresTransformAndQuality() {
+  DrawCmd commands[2]{};
+  DisplayList list(commands, 2);
+  Canvas canvas(list, {0, 0, 16, 16});
+  CHECK(canvas.Quality() == QualityHint::kSmooth && canvas.Transform().IsIdentity());
+  CHECK(canvas.PushTransform(Matrix2D::Translate(5.0f, 2.0f)));
+  canvas.SetQuality(QualityHint::kFast);
+  canvas.SetLayer(3);
+  const ClipGuard guard = canvas.EnterClipScope({1, 1, 8, 8});
+  CHECK(guard.active && !canvas.PopTransform());
+  CHECK(canvas.PushTransform(Matrix2D::Scale(2.0f, 3.0f)));
+  const PointF p = canvas.Transform().TransformPoint({1.0f, 1.0f});
+  CHECK(p.x == 7.0f && p.y == 5.0f);
+  canvas.SetQuality(QualityHint::kSmooth);
+  const ClipGuard inner = canvas.EnterClipScope({2, 2, 2, 2});
+  CHECK(inner.active && !canvas.PopTransform());
+  CHECK(canvas.PushTransform(Matrix2D::Translate(1.0f, 0.0f)));
+  canvas.SetLayer(9);
+  CHECK(canvas.Transform().tx == 7.0f);
+  canvas.ExitClipScope(inner);
+  CHECK(canvas.Transform().tx == 5.0f && canvas.Transform().a == 2.0f);
+  CHECK(canvas.Quality() == QualityHint::kSmooth && canvas.Layer() == 3);
+  CHECK(canvas.PopTransform() && !canvas.PopTransform());
+  canvas.ExitClipScope(guard);
+  CHECK(canvas.Transform().tx == 5.0f && canvas.Transform().a == 1.0f);
+  CHECK(canvas.Quality() == QualityHint::kFast && canvas.PopTransform());
+  CHECK(canvas.Transform().IsIdentity() && !canvas.PopTransform());
+  for (std::size_t i = 0; i < Canvas::kMaxTransformStackDepth; ++i) {
+    CHECK(canvas.PushTransform(Matrix2D::Translate(1.0f, 0.0f)));
+  }
+  CHECK(!canvas.PushTransform(Matrix2D::Scale(2.0f, 2.0f)));
+  CHECK(canvas.Transform().tx == Canvas::kMaxTransformStackDepth && canvas.Transform().a == 1.0f);
+  return true;
+}
 }
 
 bool RunTests() {
@@ -547,5 +763,10 @@ bool RunTests() {
          RespectsMaskAndTargetClipping() && CullsByDrawOrderWithoutClearing() &&
          HandlesHistoryOverflowAndInvalidSurfaces() && RejectsInvalidHardwareConfiguration() &&
          SkipsHistoryCopyOnlyForEquivalentCommands() && UpdatesOnlyReorderedOverlap() &&
-         ClipsAndTruncatesPrimitiveInput() && WaitsBeforeWritingEachStrip();
+         ClipsAndTruncatesPrimitiveInput() && WaitsBeforeWritingEachStrip() &&
+         ByteSpansRespectWideStridesAndFinalRowPadding() &&
+         DistinguishesFrameStatusAndRefreshesVersionedResources() &&
+         RejectsOverlappingBuffersByByteRange() && OffscreenRejectsAliasesBeforeClearing() &&
+         OffscreenClearCoversPixelsOutsideTheReplayMask() &&
+         RotatedBlitDoesNotCullItsBackground() && ClipScopeRestoresTransformAndQuality();
 }

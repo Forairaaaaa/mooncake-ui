@@ -115,7 +115,9 @@ void AddChanges(const DisplayList& prev, const DisplayList& curr, const AddRect&
     const DrawCmd& old = prev.Data()[old_index];
     order_may_change |= static_cast<std::size_t>(old_index) != i || old.z_layer != cmd.z_layer;
     if (!DrawCmdContentEquals(old, cmd)) {
-      if (cmd.dirty_hint.Empty()) {
+      if (cmd.dirty_hint.Empty() || old.type == CmdType::kBlitSurface ||
+          cmd.type == CmdType::kBlitSurface || old.content_version != cmd.content_version ||
+          old.blend_mode != cmd.blend_mode || old.dither != cmd.dither) {
         add(old.bounds);
         add(cmd.bounds);
       } else {
