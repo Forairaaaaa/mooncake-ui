@@ -1,0 +1,20 @@
+services:
+  dev:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: mooncake-ui-dev:latest
+    volumes:
+      - ..:/workspace
+      - mcui_pio_cache:/root/.platformio
+      - mcui_idf_cache:/root/.cache/esp-idf-components
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    stdin_open: true
+    tty: true
+
+volumes:
+  mcui_pio_cache:
+    name: mcui_pio_cache
+  mcui_idf_cache:
+    name: mcui_idf_cache

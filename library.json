@@ -1,0 +1,23 @@
+{
+  "name": "mooncake-ui",
+  "version": "0.1.0",
+  "description": "Three-layer progressive C++20 graphics and UI library for MCUs",
+  "license": "MIT",
+  "frameworks": ["arduino", "espidf"],
+  "platforms": "*",
+  "headers": [
+    "mooncake_ui/render/compositor.h",
+    "mooncake_ui/core/behaviors.h",
+    "mooncake_ui/kit/builder.h",
+    "m5gfx_backend.h"
+  ],
+  "build": {
+    "includeDir": "include",
+    "srcDir": "src",
+    "srcFilter": ["+<render/>", "+<core/>", "+<kit/>"],
+    "flags": [
+      "-Iinclude",
+      "-Ibackends/m5gfx"
+    ]
+  }
+}

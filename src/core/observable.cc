@@ -68,17 +68,26 @@ void ObservableBase::Unsubscribe(ObserverNode& node) {
 std::size_t ObservableBase::ObserverCount() const { return count_; }
 
 void ObservableBase::NotifyAll() {
-  NotificationCursor cursor{this, head_, cursor_};
-  cursor_ = &cursor;
+  struct ScopedNotification : NotificationCursor {
+    [[gnu::noinline]] explicit ScopedNotification(ObservableBase& observable)
+        : NotificationCursor{&observable, observable.head_, observable.cursor_} {
+      observable.cursor_ = this;
+    }
+
+    ~ScopedNotification() {
+      if (owner != nullptr) {
+        owner->cursor_ = previous;
+      }
+    }
+  };
+
+  ScopedNotification cursor(*this);
   while (cursor.next != nullptr) {
     ObserverNode* node = cursor.next;
     cursor.next = node->next_;
     if (node->callback_ != nullptr) {
       node->callback_(node->user_data_);
     }
-  }
-  if (cursor.owner != nullptr) {
-    cursor.owner->cursor_ = cursor.previous;
   }
 }
 

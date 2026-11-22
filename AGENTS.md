@@ -54,7 +54,7 @@
 
 * **热路径零堆分配**：每帧渲染循环（`DisplayList`、`DirtyTracker`、`Compositor`）、手势识别与 `Observable<T>` 通知链路严禁隐式 `new` / `malloc` / 会触发堆分配的 `std::function` 或动态扩容容器；优先使用固定容量数组、调用方传入缓冲区或侵入式链表。
 * **禁止全局隐式单例状态**：所有运行时上下文通过显式对象实例传入，确保多实例与单元测试隔离。
-* **开源协议红线**：本项目为 **MIT License**。仅允许引入 MIT / Zlib / BSD / Apache-2.0 等宽松协议代码，**严禁引入任何 GPL / LGPL / AGPL 代码或依赖**。
+* **开源协议红线**：本项目为 **MIT License**。库本体（`include/`、`src/`、`backends/`）及随库分发的依赖仅允许 MIT / Zlib / BSD / Apache-2.0 等宽松协议，**严禁在库本体引入或静态捆绑任何 GPL / LGPL / AGPL 代码**。作为外部独立进程调用的宿主机开发/烧录工具（如 `esptool`、`idf.py`、`pio`、`docker`）以及可选外部示例框架（如 `examples/pio_m5unified/` 引用的 Arduino-ESP32）不属于库本体分发范围。
 
 ## 5. 构建、仿真与验收清单
 
