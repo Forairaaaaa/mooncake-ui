@@ -26,7 +26,7 @@
 3. **`In Progress`**：编码实现中。
 4. **`In Review`**：Implementer 已提交交付报告，等待 Architect 验收。
 5. **`Changes Requested`**：验收未通过，附带分级问题清单退回 Implementer 修复。
-6. **`Accepted`**：验收通过并成为基线；后续如需改公开接口，必须补充修订记录或新开 Spec。
+6. **`Accepted`**：验收通过并成为基线；归档至 `docs/specs/archive/`（`docs/specs/` 根目录仅保留当前活跃 Spec），并同步刷新 `docs/ARCHITECTURE.md` 现行基线描述。后续如需改公开接口，必须新开 Spec。
 
 ## 4. Architect 输出 Spec 的强制格式
 
