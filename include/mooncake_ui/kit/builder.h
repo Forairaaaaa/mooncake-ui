@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -65,6 +67,27 @@ struct PageDiagnostics {
   uint32_t dropped_slots = 0;
 };
 
+struct CustomInteractiveProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  bool enabled = true;
+  bool focusable = true;
+  bool needs_slot = true;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct CustomInteraction {
+  core::WidgetId id = core::kInvalidWidgetId;
+  render::Rect rect{};
+  render::Rect hit_rect{};
+  core::WidgetStateSlot* slot = nullptr;
+  const core::InputEvent* input = nullptr;
+  const core::GestureEvent* gesture = nullptr;
+  uint32_t dt_ms = 0;
+  bool focused = false;
+  bool visible = false;
+};
+
 class PageBuilder {
  public:
   static constexpr std::size_t kMaxLayoutDepth = 16;
@@ -72,6 +95,27 @@ class PageBuilder {
   explicit PageBuilder(const PageContext& context);
 
   const PageDiagnostics& Diagnostics() const;
+  const Theme& CurrentTheme() const;
+  const StyleHooks& CurrentStyles() const;
+
+  template <typename Fn>
+  void WithTheme(const Theme& theme, Fn&& body);
+
+  template <typename PatchFn, typename BodyFn>
+    requires std::invocable<PatchFn, Theme&>
+  void WithTheme(PatchFn&& patch, BodyFn&& body);
+
+  template <typename Fn>
+  void WithStyles(const StyleHooks& styles, Fn&& body);
+
+  template <typename Fn>
+  void WithAccent(render::Color accent, Fn&& body);
+
+  template <typename Fn>
+  void WithAccent(render::Color accent, render::Color on_accent, Fn&& body);
+
+  template <typename Fn>
+  void WithRadius(int16_t radius, Fn&& body);
 
   bool PushId(const char* name);
   bool PushId(uint32_t index);
@@ -109,6 +153,9 @@ class PageBuilder {
 
   template <typename Fn>
   render::Rect CustomCanvas(const CustomCanvasProps& props, Fn&& draw_fn);
+
+  template <typename Fn>
+  render::Rect CustomInteractive(const CustomInteractiveProps& props, Fn&& fn);
 
  private:
   enum class Layout { kVertical, kHorizontal, kOverlay };
@@ -167,6 +214,21 @@ class PageBuilder {
     ~CanvasScope() { canvas.ExitClipScope(guard); }
   };
 
+  template <typename T>
+  class ScopedOverride {
+   public:
+    ScopedOverride(T& value, const T& replacement) : value_(value), previous_(value) {
+      value_ = replacement;
+    }
+    ScopedOverride(const ScopedOverride&) = delete;
+    ScopedOverride& operator=(const ScopedOverride&) = delete;
+    ~ScopedOverride() { value_ = previous_; }
+
+   private:
+    T& value_;
+    T previous_;
+  };
+
   template <typename Fn>
   void Stack(Layout layout, const StackProps& props, Fn&& body);
 
@@ -183,8 +245,9 @@ class PageBuilder {
   bool IsVisible(const render::Rect& rect) const;
   core::WidgetId ResolveId(core::WidgetId id);
   bool AcceptsPointer(core::WidgetId id, render::Point pos) const;
+  bool HasFocus(core::WidgetId id) const;
   Interaction PrepareInteraction(core::WidgetId id, const LayoutRect& rect, bool enabled,
-                                 bool needs_slot = true);
+                                 bool needs_slot = true, bool focusable = true);
 
   PageContext context_;
   Theme theme_;
@@ -196,6 +259,47 @@ class PageBuilder {
   core::IdStack id_stack_;
   uint32_t auto_seq_ = 0;
 };
+
+template <typename Fn>
+void PageBuilder::WithTheme(const Theme& theme, Fn&& body) {
+  const ScopedOverride scope{theme_, theme};
+  std::forward<Fn>(body)();
+}
+
+template <typename PatchFn, typename BodyFn>
+  requires std::invocable<PatchFn, Theme&>
+void PageBuilder::WithTheme(PatchFn&& patch, BodyFn&& body) {
+  Theme next_theme = theme_;
+  std::forward<PatchFn>(patch)(next_theme);
+  WithTheme(next_theme, std::forward<BodyFn>(body));
+}
+
+template <typename Fn>
+void PageBuilder::WithStyles(const StyleHooks& styles, Fn&& body) {
+  const ScopedOverride scope{styles_, styles};
+  std::forward<Fn>(body)();
+}
+
+template <typename Fn>
+void PageBuilder::WithAccent(render::Color accent, Fn&& body) {
+  WithTheme([accent](Theme& theme) { theme.accent = accent; }, std::forward<Fn>(body));
+}
+
+template <typename Fn>
+void PageBuilder::WithAccent(render::Color accent, render::Color on_accent, Fn&& body) {
+  WithTheme(
+      [accent, on_accent](Theme& theme) {
+        theme.accent = accent;
+        theme.on_accent = on_accent;
+      },
+      std::forward<Fn>(body));
+}
+
+template <typename Fn>
+void PageBuilder::WithRadius(int16_t radius, Fn&& body) {
+  WithTheme([radius](Theme& theme) { theme.radius = std::max<int16_t>(0, radius); },
+            std::forward<Fn>(body));
+}
 
 template <typename Fn>
 void PageBuilder::VStack(const StackProps& props, Fn&& body) {
@@ -250,6 +354,28 @@ render::Rect PageBuilder::CustomCanvas(const CustomCanvasProps& props, Fn&& draw
     canvas->SetLayer(context_.z_layer);
     std::forward<Fn>(draw_fn)(*canvas, rect, id);
   }
+  return rect;
+}
+
+template <typename Fn>
+render::Rect PageBuilder::CustomInteractive(const CustomInteractiveProps& props, Fn&& fn) {
+  const LayoutRect placement = AllocateRect(props.width, props.height);
+  const render::Rect rect = placement.ToRect();
+  const core::WidgetId id = ResolveId(props.id);
+  const auto route =
+      PrepareInteraction(id, placement, props.enabled, props.needs_slot, props.focusable);
+  const CustomInteraction info{id, rect, route.hit_rect, route.slot, route.input, route.gesture,
+                               context_.dt_ms, route.focused, IsVisible(rect)};
+  auto* canvas = context_.canvas;
+  if (canvas != nullptr && info.visible) {
+    const CanvasScope scope{*canvas, canvas->EnterClipScope(rect)};
+    if (scope.guard.active) {
+      canvas->SetLayer(context_.z_layer);
+      std::forward<Fn>(fn)(canvas, info);
+      return rect;
+    }
+  }
+  std::forward<Fn>(fn)(static_cast<render::Canvas*>(nullptr), info);
   return rect;
 }
 

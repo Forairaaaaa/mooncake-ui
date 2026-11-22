@@ -137,6 +137,8 @@ PageBuilder::PageBuilder(const PageContext& context)
 }
 
 const PageDiagnostics& PageBuilder::Diagnostics() const { return diagnostics_; }
+const Theme& PageBuilder::CurrentTheme() const { return theme_; }
+const StyleHooks& PageBuilder::CurrentStyles() const { return styles_; }
 
 template <typename Fn, typename... Args>
 void PageBuilder::DrawStyled(const Rect& rect, Fn StyleHooks::* hook, Args&&... args) {
@@ -369,18 +371,23 @@ bool PageBuilder::AcceptsPointer(WidgetId id, render::Point pos) const {
   return hit == core::kInvalidWidgetId || hit == id;
 }
 
+bool PageBuilder::HasFocus(WidgetId id) const {
+  return context_.focus != nullptr && context_.focus->Focused() == id;
+}
+
 PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const LayoutRect& rect,
-                                                         bool enabled, bool needs_slot) {
+                                                         bool enabled, bool needs_slot,
+                                                         bool focusable) {
   Rect hit_rect = rect.ToRect();
   if (scroll_ != nullptr) {
     const auto& clip = scroll_->visible_clip;
     hit_rect = rect.Intersect({clip.x, clip.y, clip.width, clip.height}).ToRect();
   }
   if (context_.next_hits != nullptr &&
-      (scroll_ == nullptr || !hit_rect.Empty() || (!rect.Empty() && enabled))) {
+      (scroll_ == nullptr || !hit_rect.Empty() || (!rect.Empty() && enabled && focusable))) {
     diagnostics_.dropped_hits +=
         (scroll_ == nullptr && hit_rect.Empty()) ||
-        !context_.next_hits->Register({id, hit_rect, context_.z_layer, true, enabled});
+        !context_.next_hits->Register({id, hit_rect, context_.z_layer, focusable, enabled});
   }
   auto* store = needs_slot ? context_.state_store : nullptr;
   Interaction route{
@@ -388,12 +395,12 @@ PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const Layo
       .slot = store == nullptr ? nullptr : store->GetOrCreate(id),
       .input = context_.input,
       .gesture = context_.gesture,
-      .focused = context_.focus != nullptr && context_.focus->Focused() == id,
+      .focused = enabled && focusable && HasFocus(id),
   };
   if (store != nullptr && route.slot == nullptr) {
     ++diagnostics_.dropped_slots;
   }
-  if (scroll_ != nullptr && enabled && route.focused) {
+  if (scroll_ != nullptr && route.focused) {
     TrackFocusedChild(rect);
   }
   if (scroll_ != nullptr && scroll_->consumes_pointer) {
@@ -575,7 +582,8 @@ core::RangeResult PageBuilder::Slider(const SliderProps& props) {
   const auto route = PrepareInteraction(id, placement, props.enabled);
   const auto state = core::UpdateRange(
       {id, route.hit_rect, props.min_value, props.max_value, props.step, props.axis, props.enabled},
-      route.slot, props.value, route.input, route.gesture, route.focused);
+      route.slot, props.value, route.input, route.gesture, props.enabled ? route.focused
+                                                                        : HasFocus(id));
   DrawStyled(rect, &StyleHooks::draw_slider, id, rect, props, state);
   return state;
 }

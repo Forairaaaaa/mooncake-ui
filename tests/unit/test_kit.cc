@@ -39,6 +39,125 @@ struct FrameStorage {
   UiStateStore state{slots.data(), slots.size()};
 };
 
+bool ScopedThemesRestoreAndSetContainerDefaults() {
+  const Theme base = DefaultDarkTheme();
+  Theme local = DefaultLightTheme();
+  local.gap = 7;
+  local.padding = 5;
+  PageBuilder page({.viewport = kScreen, .theme = &base});
+  CHECK(SameColor(page.CurrentTheme().bg, base.bg));
+
+  std::array<Rect, 6> children{};
+  std::size_t child = 0;
+  const auto add_children = [&] {
+    children[child++] = page.Label({.height = 4});
+    children[child++] = page.Label({.height = 4});
+  };
+  bool entered = false;
+  bool patched = false;
+  bool restored = false;
+  page.WithTheme(local, [&] {
+    entered = SameColor(page.CurrentTheme().bg, local.bg) &&
+              page.CurrentTheme().gap == local.gap && page.CurrentTheme().padding == local.padding;
+    page.VStack({.height = 28}, add_children);
+    page.Card({.height = 35}, add_children);
+    page.ScrollView({.height = 30}, add_children);
+    page.WithTheme([](Theme& theme) { theme.padding = 12; }, [&] {
+      patched = SameColor(page.CurrentTheme().bg, local.bg) &&
+                page.CurrentTheme().gap == local.gap && page.CurrentTheme().padding == 12;
+    });
+    restored = SameColor(page.CurrentTheme().bg, local.bg) &&
+               page.CurrentTheme().gap == local.gap && page.CurrentTheme().padding == local.padding;
+  });
+  CHECK(entered && patched && restored && child == children.size());
+  CHECK(SameRect(children[0], {0, 0, 160, 4}) && SameRect(children[1], {0, 11, 160, 4}));
+  CHECK(SameRect(children[2], {5, 41, 150, 4}) && SameRect(children[3], {5, 52, 150, 4}));
+  CHECK(SameRect(children[4], {0, 79, 160, 4}) && SameRect(children[5], {0, 90, 160, 4}));
+  CHECK(SameColor(page.CurrentTheme().bg, base.bg) && page.CurrentTheme().gap == base.gap &&
+        page.CurrentTheme().padding == base.padding);
+  return true;
+}
+
+bool ScopedAccentAndRadiusAffectOnlyLocalDraws() {
+  FrameStorage frame;
+  const Theme base = DefaultDarkTheme();
+  PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen, .theme = &base});
+  constexpr std::array<Color, 3> kAccents{
+      Color::FromHex(0xa02020), Color::FromHex(0x20a020), Color::FromHex(0x2020a0)};
+  constexpr Color kOnAccent = Color::FromHex(0xf0f0f0);
+  for (std::size_t i = 0; i < kAccents.size(); ++i) {
+    const WidgetId id = 10 + static_cast<WidgetId>(i);
+    page.WithAccent(kAccents[i], [&] {
+      page.Button({.id = id, .label = "A", .height = 18, .variant = ButtonVariant::kPrimary});
+    });
+    const auto* fill = frame.list.FindById(SubDrawId(id, 0));
+    const auto* label = frame.list.FindById(SubDrawId(id, 2));
+    CHECK(fill != nullptr && SameColor(fill->color, kAccents[i]));
+    CHECK(label != nullptr && SameColor(label->color, base.on_accent));
+  }
+  CHECK(SameColor(page.CurrentTheme().accent, base.accent));
+  bool clamped = false;
+  bool radius_restored = false;
+  page.WithRadius(3, [&] {
+    page.Card({.id = 20, .height = 18}, [] {});
+    page.WithRadius(std::numeric_limits<int16_t>::min(), [&] {
+      clamped = page.CurrentTheme().radius == 0;
+      page.WithAccent(kAccents[0], kOnAccent, [&] {
+        page.Button({.id = 21, .label = "A", .height = 18, .variant = ButtonVariant::kPrimary});
+      });
+    });
+    radius_restored = page.CurrentTheme().radius == 3;
+  });
+  const auto* card = frame.list.FindById(SubDrawId(20, 0));
+  const auto* pill = frame.list.FindById(SubDrawId(21, 0));
+  const auto* label = frame.list.FindById(SubDrawId(21, 2));
+  CHECK(card != nullptr && card->payload.round_rect.radius == 5);
+  CHECK(pill != nullptr && pill->payload.round_rect.radius == 9 &&
+        SameColor(pill->color, kAccents[0]));
+  CHECK(label != nullptr && SameColor(label->color, kOnAccent));
+  CHECK(clamped && radius_restored && page.CurrentTheme().radius == base.radius);
+  CHECK(SameColor(page.CurrentTheme().accent, base.accent) &&
+        SameColor(page.CurrentTheme().on_accent, base.on_accent));
+  return true;
+}
+
+bool ScopedStylesReplaceAndRestoreHooks() {
+  FrameStorage frame;
+  Color base = Color::FromHex(0x202020);
+  Color local = Color::FromHex(0x404040);
+  constexpr auto kDraw = [](Canvas& canvas, WidgetId id, const Rect& rect, const LabelProps&,
+                            const Theme&, void* data) {
+    canvas.FillRect(SubDrawId(id, 0), rect, *static_cast<const Color*>(data));
+  };
+  const StyleHooks base_styles{.draw_label = kDraw, .user_data = &base};
+  const StyleHooks local_styles{.draw_label = kDraw, .user_data = &local};
+  PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen, .styles = &base_styles});
+  page.Label({.id = 1, .text = "A"});
+  bool cleared = false;
+  bool local_restored = false;
+  page.WithStyles(local_styles, [&] {
+    page.Label({.id = 2, .text = "A"});
+    page.WithStyles({}, [&] {
+      cleared = page.CurrentStyles().draw_label == nullptr &&
+                page.CurrentStyles().user_data == nullptr;
+      page.Label({.id = 3, .text = "A"});
+    });
+    local_restored = page.CurrentStyles().draw_label == local_styles.draw_label &&
+                     page.CurrentStyles().user_data == &local;
+    page.Label({.id = 4, .text = "A"});
+  });
+  CHECK(cleared && local_restored && page.CurrentStyles().draw_label == base_styles.draw_label &&
+        page.CurrentStyles().user_data == &base);
+  page.Label({.id = 5, .text = "A"});
+  const std::array<Color, 5> expected{base, local, page.CurrentTheme().text_primary, local, base};
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    const auto* draw = frame.list.FindById(SubDrawId(static_cast<WidgetId>(i) + 1, 0));
+    CHECK(draw != nullptr && SameColor(draw->color, expected[i]));
+  }
+  CHECK(frame.list.FindById(SubDrawId(3, 0))->type == CmdType::kText);
+  return true;
+}
+
 bool StackPositionsAndClipping() {
   Theme theme = DefaultDarkTheme();
   theme.gap = 3;
@@ -433,6 +552,139 @@ bool CustomCanvasScopes() {
   return true;
 }
 
+ClickableResult UpdateCustomClick(const CustomInteraction& info, bool enabled = true,
+                                 uint32_t hold_confirm_ms = 0) {
+  return UpdateClickable({info.id, info.hit_rect, enabled, hold_confirm_ms}, info.slot, info.input,
+                         info.gesture, info.dt_ms, info.focused);
+}
+
+bool CustomInteractiveRoutesTouchAndSkipsUnusedSlots() {
+  FrameStorage frame;
+  constexpr WidgetId kId = 40;
+  constexpr WidgetId kOverlay = 41;
+  constexpr WidgetId kSlotless = 42;
+  constexpr Rect kBounds{0, 0, 60, 24};
+  std::array<HitEntry, 2> previous_entries{};
+  HitRegistry previous(previous_entries.data(), previous_entries.size());
+  CHECK(previous.Register({kId, kBounds, 2, true, true}));
+  FocusManager focus;
+  CHECK(focus.SetFocus(kId, previous));
+  const InputEvent down{.type = InputEventType::kPointerDown, .pos = {8, 8}};
+  const InputEvent up{.type = InputEventType::kPointerUp, .pos = down.pos};
+  const GestureEvent tap{.type = GestureType::kTap, .pos = down.pos};
+  const InputEvent select{.type = InputEventType::kKeyDown, .key = KeyCode::kSelect};
+  CustomInteraction observed;
+  ClickableResult result;
+  int calls = 0;
+  const auto route = [&](const InputEvent* input, const GestureEvent* gesture, bool enabled = true,
+                         bool focusable = false) {
+    frame.hits.Clear();
+    PageBuilder page({.viewport = kScreen,
+                      .state_store = &frame.state,
+                      .prev_hits = &previous,
+                      .next_hits = &frame.hits,
+                      .focus = &focus,
+                      .input = input,
+                      .gesture = gesture,
+                      .dt_ms = 12,
+                      .z_layer = 2});
+    auto* callback_canvas = &frame.canvas;
+    const Rect rect = page.CustomInteractive(
+        {.id = kId, .enabled = enabled, .focusable = focusable, .width = 60, .height = 24},
+        [&](Canvas* canvas, const CustomInteraction& info) {
+          callback_canvas = canvas;
+          observed = info;
+          result = UpdateCustomClick(info, enabled);
+          ++calls;
+        });
+    return callback_canvas == nullptr && SameRect(rect, kBounds) &&
+           page.Diagnostics().dropped_hits == 0 && page.Diagnostics().dropped_slots == 0;
+  };
+  CHECK(route(&down, nullptr) && calls == 1 && result.pressed && !result.clicked);
+  CHECK(observed.id == kId && SameRect(observed.rect, kBounds) &&
+        SameRect(observed.hit_rect, kBounds) && observed.slot == frame.state.Find(kId) &&
+        observed.input == &down && observed.gesture == nullptr && observed.dt_ms == 12 &&
+        !observed.focused && observed.visible);
+  const auto* hit = frame.hits.FindById(kId);
+  CHECK(hit != nullptr && !hit->focusable && hit->enabled && hit->z_layer == 2 &&
+        frame.hits.HitTest(down.pos) == kId);
+  CHECK(route(&up, nullptr) && calls == 2 && result.clicked && !result.pressed);
+  CHECK(route(&select, nullptr) && calls == 3 && !result.clicked && !result.focused);
+  CHECK(route(nullptr, &tap, false, true) && calls == 4 && !result.clicked && !observed.focused &&
+        !frame.hits.FindById(kId)->enabled);
+  CHECK(previous.Register({kOverlay, kBounds, 3, false, true}));
+  CHECK(route(&down, &tap) && calls == 5 && observed.input == nullptr &&
+        observed.gesture == nullptr && !result.pressed && !result.clicked);
+
+  UiStateStore full_store(nullptr, 0);
+  PageBuilder page({.viewport = kScreen, .state_store = &full_store, .gesture = &tap});
+  page.CustomInteractive({.id = kSlotless, .needs_slot = false, .height = 24},
+                         [&](Canvas*, const CustomInteraction& info) {
+                           observed = info;
+                           result = UpdateCustomClick(info);
+                         });
+  CHECK(observed.id == kSlotless && observed.slot == nullptr && result.clicked &&
+        page.Diagnostics().dropped_slots == 0);
+  page.CustomInteractive({.id = kSlotless + 1, .height = 24},
+                         [&](Canvas*, const CustomInteraction& info) { observed = info; });
+  CHECK(observed.id == kSlotless + 1 && observed.slot == nullptr &&
+        page.Diagnostics().dropped_slots == 1);
+  return true;
+}
+
+bool CustomInteractiveIsolatesClipAndLayer() {
+  FrameStorage frame;
+  constexpr Rect kOuter{4, 5, 30, 30};
+  constexpr Rect kExpected{4, 5, 16, 15};
+  const auto outer_scope = frame.canvas.EnterClipScope(kOuter);
+  CHECK(outer_scope.active);
+  frame.canvas.SetLayer(9);
+  PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen, .z_layer = 3});
+  bool drew = false;
+  bool guarded = false;
+  int calls = 0;
+  const Rect rect = page.CustomInteractive(
+      {.id = 11, .width = 20, .height = 20}, [&](Canvas* canvas, const CustomInteraction& info) {
+        ++calls;
+        if (canvas == nullptr) {
+          return;
+        }
+        guarded = info.visible && SameRect(info.rect, {0, 0, 20, 20}) && !canvas->PopClip() &&
+                  SameRect(canvas->Clip(), kExpected);
+        canvas->SetClip({8, 8, 1, 1});
+        canvas->ResetClip();
+        drew = canvas->FillRect(SubDrawId(info.id, 0), kScreen, Color{});
+        canvas->SetLayer(6);
+        guarded &= canvas->PushClip({10, 10, 3, 3}) && canvas->PopClip() &&
+                   !canvas->PopClip() && canvas->PushClip({10, 10, 3, 3}) &&
+                   canvas->PushClip({11, 11, 2, 2});
+      });
+  CHECK(calls == 1 && drew && guarded && SameRect(rect, {0, 0, 20, 20}));
+  CHECK(frame.list.Count() == 1 && frame.list.Data()[0].z_layer == 3 &&
+        SameRect(frame.list.Data()[0].clip, kExpected));
+  CHECK(!frame.canvas.PopClip() && SameRect(frame.canvas.Clip(), kOuter) &&
+        frame.canvas.Layer() == 9);
+  for (std::size_t depth = 1; depth < Canvas::kMaxClipStackDepth; ++depth) {
+    CHECK(frame.canvas.PushClip(kScreen));
+  }
+  CHECK(!frame.canvas.PushClip(kScreen));
+  const GestureEvent tap{.type = GestureType::kTap, .pos = {8, 8}};
+  PageBuilder full({.canvas = &frame.canvas, .viewport = kScreen, .gesture = &tap, .z_layer = 3});
+  bool handled = false;
+  full.CustomInteractive({.width = 20, .height = 20},
+                         [&](Canvas* canvas, const CustomInteraction& info) {
+                           ++calls;
+                           handled = canvas == nullptr && info.visible && info.gesture == &tap &&
+                                     UpdateCustomClick(info).clicked;
+                         });
+  CHECK(calls == 2 && handled && frame.list.Count() == 1 && !frame.canvas.PushClip(kScreen));
+  CHECK(SameRect(frame.canvas.Clip(), kOuter) && frame.canvas.Layer() == 9);
+  frame.canvas.ExitClipScope(outer_scope);
+  CHECK(!frame.canvas.PopClip() && SameRect(frame.canvas.Clip(), kScreen) &&
+        frame.canvas.Layer() == 0);
+  return true;
+}
+
 bool PageDrawIdsAreStableAndUnique() {
   FrameStorage frame;
   constexpr auto kButton = HashId("button");
@@ -497,6 +749,109 @@ constexpr WidgetId kScrollId = 80;
 constexpr WidgetId kFirstRowId = 81;
 constexpr uint8_t kIconBytes[]{0xff, 0x80};
 constexpr AlphaMaskAsset kIcon{kIconBytes, 3, 1, 2, 4};
+
+bool CustomInteractiveScrollFollowsKeyboardAndEncoder() {
+  FrameStorage frame;
+  FocusManager focus;
+  constexpr Rect kViewport{0, 0, 100, 35};
+  std::array<CustomInteraction, 5> rows{};
+  std::array<bool, 5> drawn{};
+  std::array<bool, 5> clicked{};
+  const auto build = [&](const InputEvent* input = nullptr) {
+    frame.hits.Clear();
+    frame.list.Clear();
+    PageBuilder page({.canvas = &frame.canvas,
+                      .viewport = kViewport,
+                      .state_store = &frame.state,
+                      .next_hits = &frame.hits,
+                      .focus = &focus,
+                      .input = input});
+    page.ScrollView({.id = kScrollId, .gap = 6, .show_scrollbar = false}, [&] {
+      for (std::size_t i = 0; i < rows.size(); ++i) {
+        const bool enabled = i != 3;
+        page.CustomInteractive(
+            {.id = kFirstRowId + static_cast<WidgetId>(i),
+             .enabled = enabled,
+             .focusable = i != 1,
+             .height = 30},
+            [&](Canvas* canvas, const CustomInteraction& info) {
+              rows[i] = info;
+              clicked[i] = UpdateCustomClick(info, enabled).clicked;
+              drawn[i] =
+                  canvas != nullptr && canvas->FillRect(SubDrawId(info.id, 0), info.rect, Color{});
+            });
+      }
+    });
+    return page.Diagnostics().dropped_hits == 0;
+  };
+  CHECK(build() && frame.hits.Count() == 3 && frame.list.Count() == 1 && drawn[0]);
+  CHECK(frame.hits.FindById(kFirstRowId + 1) == nullptr &&
+        frame.hits.FindById(kFirstRowId + 3) == nullptr);
+  CHECK(rows[1].id == kFirstRowId + 1 && rows[1].hit_rect.Empty() && !rows[1].visible);
+  CHECK(rows[2].id == kFirstRowId + 2 && !rows[2].visible && !drawn[2]);
+  CHECK(frame.hits.FindById(kFirstRowId + 2) != nullptr &&
+        frame.hits.FindById(kFirstRowId + 2)->bounds.Empty());
+  CHECK(focus.SetFocus(kFirstRowId, frame.hits));
+  CHECK(focus.HandleNavigation({.type = InputEventType::kKeyDown, .key = KeyCode::kDown},
+                               frame.hits) == kFirstRowId + 2);
+  const InputEvent select{.type = InputEventType::kKeyDown, .key = KeyCode::kSelect};
+  CHECK(build(&select) && rows[2].focused && !rows[2].visible && !drawn[2] && clicked[2]);
+  const auto& scroll = frame.state.Find(kScrollId)->scroll;
+  CHECK(scroll.max_offset == 139.0f && scroll.offset == 67.0f);
+  CHECK(build() && rows[2].visible && drawn[2] && SameRect(rows[2].hit_rect, {0, 5, 100, 30}));
+  CHECK(focus.HandleNavigation({.type = InputEventType::kEncoderDelta, .encoder_delta = 1},
+                               frame.hits) == kFirstRowId + 4);
+  const InputEvent click{.type = InputEventType::kEncoderClick};
+  CHECK(build(&click) && rows[4].focused && !rows[4].visible && !drawn[4] && clicked[4]);
+  CHECK(scroll.offset == 139.0f);
+  CHECK(build() && rows[4].visible && drawn[4] && SameRect(rows[4].hit_rect, {0, 5, 100, 30}));
+  return true;
+}
+
+bool CustomInteractiveScrollCancelsPointerPress() {
+  FrameStorage frame;
+  constexpr Rect kViewport{0, 0, 100, 40};
+  CustomInteraction observed;
+  ClickableResult result;
+  const auto build = [&](const InputEvent* input, const GestureEvent* gesture = nullptr) {
+    PageBuilder page({.viewport = kViewport,
+                      .state_store = &frame.state,
+                      .input = input,
+                      .gesture = gesture,
+                      .dt_ms = 40});
+    page.ScrollView({.id = kScrollId, .gap = 0}, [&] {
+      page.CustomInteractive({.id = kFirstRowId, .height = 30},
+                             [&](Canvas*, const CustomInteraction& info) {
+                               observed = info;
+                               result = UpdateCustomClick(info, true, 30);
+                             });
+      page.Spacer(80);
+    });
+  };
+  const InputEvent down{.type = InputEventType::kPointerDown, .pos = {8, 20}};
+  build(&down);
+  CHECK(result.pressed && result.confirmed && observed.slot != nullptr);
+  const auto& slot = *observed.slot;
+  CHECK(slot.press_source == PressSource::kPointer && slot.hold_confirmed &&
+        slot.hold_elapsed_ms == 40);
+  const InputEvent move{.type = InputEventType::kPointerMove, .pos = {8, 8}};
+  const GestureEvent start{
+      .type = GestureType::kDragStart, .start_pos = down.pos, .pos = move.pos, .delta = {0, -12}};
+  build(&move, &start);
+  const auto& scroll = frame.state.Find(kScrollId)->scroll;
+  CHECK(scroll.dragging && scroll.offset == 12.0f);
+  CHECK(observed.input == nullptr && observed.gesture == nullptr && observed.slot == &slot);
+  CHECK(!result.clicked && !result.pressed && !result.confirmed && !slot.pressed &&
+        slot.press_source == PressSource::kNone && !slot.hold_confirmed &&
+        slot.hold_elapsed_ms == 0);
+
+  const InputEvent up{.type = InputEventType::kPointerUp, .pos = move.pos};
+  const GestureEvent end{.type = GestureType::kDragEnd, .start_pos = down.pos, .pos = up.pos};
+  build(&up, &end);
+  CHECK(!scroll.dragging && observed.input == nullptr && observed.gesture == nullptr &&
+        !result.clicked && !result.pressed);
+  return true;
+}
 
 bool ScrollViewClipsDrawingAndTouch() {
   FrameStorage frame;
@@ -1096,10 +1451,16 @@ bool CaptionFontAndListItemLineGap() {
 bool RunTests() {
   const Theme dark = DefaultDarkTheme();
   const Theme light = DefaultLightTheme();
-  return StackPositionsAndClipping() && FontAndProgressDefaults() && ButtonsAndHitRegistration() &&
+  return ScopedThemesRestoreAndSetContainerDefaults() &&
+         ScopedAccentAndRadiusAffectOnlyLocalDraws() && ScopedStylesReplaceAndRestoreHooks() &&
+         StackPositionsAndClipping() && FontAndProgressDefaults() && ButtonsAndHitRegistration() &&
          SwitchAndSliderBindings() && OcclusionAndPointerRelease() &&
          StyleOverrideKeepsInteraction() && OnlyTopSliderHandlesOverlappingGestures() &&
          CountsEachDroppedCommandHitAndSlot() && CustomCanvasScopes() &&
+         CustomInteractiveRoutesTouchAndSkipsUnusedSlots() &&
+         CustomInteractiveIsolatesClipAndLayer() &&
+         CustomInteractiveScrollFollowsKeyboardAndEncoder() &&
+         CustomInteractiveScrollCancelsPointerPress() &&
          PageDrawIdsAreStableAndUnique() && ScrollViewClipsDrawingAndTouch() &&
          ScrollViewTracksRealDragThroughDirectionChanges() &&
          ScrollViewFollowsKeyboardAndEncoder() && HorizontalScrollAndWideLogicalPlacement() &&
