@@ -115,9 +115,20 @@ bool SwipeAndAllEdges() {
   return true;
 }
 
+bool LongPressAcrossClockWrap() {
+  GestureRecognizer recognizer({120, 120});
+  GestureEvent output[2]{};
+  recognizer.ProcessPointer({InputEventType::kPointerDown, 0xffffff00u, {50, 50}}, output, 2);
+  CHECK(recognizer.Tick(0xfffffeffu, output, 2) == 1 && output[0].elapsed_ms == 0);
+  CHECK(recognizer.Tick(0x157u, output, 2) == 1 && output[0].elapsed_ms == 599);
+  CHECK(recognizer.Tick(0x200u, output, 2) == 2);
+  CHECK(output[0].type == GestureType::kLongPressProgress && output[0].progress == 1.0f);
+  CHECK(output[1].type == GestureType::kLongPress && output[1].elapsed_ms == 768);
+  return true;
+}
 }
 
 bool RunTests() {
   return TapAndNonPointerEvents() && DragThresholdAndTruncation() &&
-         LongPressWithTimeAndCapacityLimits() && SwipeAndAllEdges();
+         LongPressWithTimeAndCapacityLimits() && LongPressAcrossClockWrap() && SwipeAndAllEdges();
 }

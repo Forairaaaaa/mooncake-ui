@@ -8,6 +8,12 @@
 
 namespace mcui::core {
 
+enum class PressSource : uint8_t {
+  kNone = 0,
+  kPointer = 1,
+  kKey = 2,
+};
+
 struct WidgetStateSlot {
   WidgetId id = kInvalidWidgetId;
   uint32_t last_frame = 0;
@@ -16,6 +22,7 @@ struct WidgetStateSlot {
   bool pressed = false;
   bool hold_confirmed = false;
   uint32_t hold_elapsed_ms = 0;
+  PressSource press_source = PressSource::kNone;
 };
 
 class UiStateStore {

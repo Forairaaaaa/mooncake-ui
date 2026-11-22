@@ -9,6 +9,14 @@
 
 namespace mcui::render {
 
+struct ClipGuard {
+  std::size_t saved_depth = 0;
+  std::size_t saved_min_depth = 0;
+  Rect saved_clip{};
+  uint8_t saved_layer = 0;
+  bool active = false;
+};
+
 class Canvas {
  public:
   static constexpr std::size_t kMaxClipStackDepth = 8;
@@ -22,6 +30,8 @@ class Canvas {
   Rect Clip() const;
   bool PushClip(const Rect& clip);
   bool PopClip();
+  ClipGuard EnterClipScope(const Rect& clip);
+  void ExitClipScope(const ClipGuard& guard);
 
   bool Clear(uint32_t id, Color color);
   bool FillRect(uint32_t id, const Rect& rect, Color color, const Rect& dirty_hint = {});
@@ -56,6 +66,7 @@ class Canvas {
   Rect clip_;
   ClipScope clip_stack_[kMaxClipStackDepth]{};
   std::size_t clip_depth_ = 0;
+  std::size_t min_clip_depth_ = 0;
   uint8_t z_layer_ = 0;
 };
 

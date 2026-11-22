@@ -48,11 +48,19 @@ struct PageContext {
   const StyleHooks* styles = nullptr;
 };
 
+struct PageDiagnostics {
+  uint32_t dropped_cmds = 0;
+  uint32_t dropped_hits = 0;
+  uint32_t dropped_slots = 0;
+};
+
 class PageBuilder {
  public:
   static constexpr std::size_t kMaxLayoutDepth = 16;
 
   explicit PageBuilder(const PageContext& context);
+
+  const PageDiagnostics& Diagnostics() const;
 
   bool PushId(const char* name);
   bool PushId(uint32_t index);
@@ -109,16 +117,16 @@ class PageBuilder {
 
   struct CanvasScope {
     render::Canvas& canvas;
-    uint8_t previous_layer;
+    render::ClipGuard guard;
 
-    ~CanvasScope() {
-      canvas.PopClip();
-      canvas.SetLayer(previous_layer);
-    }
+    ~CanvasScope() { canvas.ExitClipScope(guard); }
   };
 
   template <typename Fn>
   void Stack(Layout layout, const StackProps& props, Fn&& body);
+
+  template <typename Fn, typename... Args>
+  void DrawStyled(const render::Rect& rect, Fn StyleHooks::* hook, Args&&... args);
 
   bool BeginStack(Layout layout, const StackProps& props);
   bool BeginCard(const CardProps& props);
@@ -131,6 +139,7 @@ class PageBuilder {
   PageContext context_;
   Theme theme_;
   StyleHooks styles_;
+  PageDiagnostics diagnostics_{};
   LayoutFrame layouts_[kMaxLayoutDepth]{};
   std::size_t depth_ = 0;
   core::IdStack id_stack_;
@@ -176,9 +185,8 @@ render::Rect PageBuilder::CustomCanvas(const CustomCanvasProps& props, Fn&& draw
   if (canvas == nullptr) {
     return rect;
   }
-  const uint8_t previous_layer = canvas->Layer();
-  if (canvas->PushClip(rect)) {
-    const CanvasScope scope{*canvas, previous_layer};
+  const CanvasScope scope{*canvas, canvas->EnterClipScope(rect)};
+  if (scope.guard.active) {
     canvas->SetLayer(context_.z_layer);
     std::forward<Fn>(draw_fn)(*canvas, rect, id);
   }

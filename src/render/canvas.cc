@@ -43,11 +43,30 @@ bool Canvas::PushClip(const Rect& clip) {
 }
 
 bool Canvas::PopClip() {
-  if (clip_depth_ == 0) {
+  if (clip_depth_ <= min_clip_depth_) {
     return false;
   }
   clip_ = clip_stack_[--clip_depth_].previous;
   return true;
+}
+
+ClipGuard Canvas::EnterClipScope(const Rect& clip) {
+  ClipGuard guard{clip_depth_, min_clip_depth_, clip_, z_layer_};
+  guard.active = PushClip(clip);
+  if (guard.active) {
+    min_clip_depth_ = clip_depth_;
+  }
+  return guard;
+}
+
+void Canvas::ExitClipScope(const ClipGuard& guard) {
+  if (!guard.active) {
+    return;
+  }
+  clip_depth_ = guard.saved_depth;
+  min_clip_depth_ = guard.saved_min_depth;
+  clip_ = guard.saved_clip;
+  z_layer_ = guard.saved_layer;
 }
 
 DrawCmd Canvas::MakeCommand(uint32_t id, CmdType type, const Rect& bounds, Color color,

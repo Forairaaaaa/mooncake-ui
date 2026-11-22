@@ -241,11 +241,73 @@ bool DelayedDmaKeepsStripPixels(bool double_buffered) {
   return true;
 }
 
+struct WideDmaDevice {
+  static constexpr int16_t kWidth = 320;
+  static constexpr int16_t kHeight = 64;
+
+  int width() { return kWidth; }
+  int height() { return kHeight; }
+  void startWrite() {
+    dma_calls = 0;
+    sync_calls = 0;
+  }
+  void endWrite() {}
+  void pushImage(int32_t, int32_t, int32_t, int32_t, const uint16_t*) { ++sync_calls; }
+  void pushImageDMA(int16_t x, int16_t y, int16_t w, int16_t h, const uint16_t* data) {
+    ++dma_calls;
+    area = {x, y, w, h};
+    pending = data;
+  }
+  void waitDMA() {
+    first_pixel = pending[0];
+    last_pixel = pending[area.Area() - 1];
+    pending = nullptr;
+  }
+
+  Rect area{};
+  const uint16_t* pending = nullptr;
+  uint16_t first_pixel = 0;
+  uint16_t last_pixel = 0;
+  int dma_calls = 0;
+  int sync_calls = 0;
+};
+
+bool SendsNarrowDirtyStripInOneDmaTransfer() {
+  constexpr int16_t kWidth = WideDmaDevice::kWidth;
+  constexpr int16_t kHeight = WideDmaDevice::kHeight;
+  constexpr int16_t kRows = 32;
+  constexpr Rect kDirty{280, 32, 40, 32};
+  constexpr Color kFill = Color::FromHex(0x3ac56d);
+  uint16_t pixels[kWidth * kRows]{};
+  DrawCmd history[1]{};
+  DrawCmd commands[1]{};
+  DisplayList list(commands, 1);
+  Canvas canvas(list, {0, 0, kWidth, kHeight});
+  WideDmaDevice device;
+  M5GfxBackend backend(device, {.align_x = 8, .align_y = 4});
+  SoftwareRasterizer rasterizer;
+  Compositor compositor(backend, rasterizer,
+                        {.mode = RenderMode::kPartialStrip,
+                         .primary_surface = {pixels, kWidth, kRows, kWidth, backend.Caps().format},
+                         .prev_cmd_storage = history,
+                         .prev_cmd_capacity = 1});
+  CHECK(compositor.RenderFrame(list).full_frame);
+  CHECK(canvas.FillRect(1, kDirty, kFill));
+  const auto stats = compositor.RenderFrame(list);
+  CHECK(!stats.full_frame && stats.dirty_rect_count == 1 && stats.dirty_pixels == kDirty.Area());
+  CHECK(device.dma_calls == 1 && device.sync_calls == 0 && device.pending == nullptr);
+  CHECK(device.area.x == kDirty.x && device.area.y == kDirty.y &&
+        device.area.width == kDirty.width && device.area.height == kDirty.height);
+  CHECK(device.first_pixel == kFill.ToRgb565Swapped() &&
+        device.last_pixel == kFill.ToRgb565Swapped());
+  return true;
+}
 }
 
 bool RunTests() {
   return UsesDmaAndWaitsBeforeTheNextTransfer() && SupportsSynchronousDevicesAndDmaOptOut() &&
          MatchesPixelByteOrder(true, false) && MatchesPixelByteOrder(false, false) &&
          MatchesPixelByteOrder(true, true) && MatchesPixelByteOrder(false, true) &&
-         DelayedDmaKeepsStripPixels(false) && DelayedDmaKeepsStripPixels(true);
+         DelayedDmaKeepsStripPixels(false) && DelayedDmaKeepsStripPixels(true) &&
+         SendsNarrowDirtyStripInOneDmaTransfer();
 }

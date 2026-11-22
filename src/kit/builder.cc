@@ -21,29 +21,6 @@ using render::Rect;
 constexpr uint32_t kBackgroundId = 0x7fffffffu;
 constexpr uint32_t kFirstAutoId = 0x80000000u;
 
-template <typename Fn>
-Fn WithFallback(Fn selected, Fn fallback) {
-  return selected == nullptr ? fallback : selected;
-}
-
-StyleHooks ResolveStyles(const StyleHooks* styles) {
-  const StyleHooks& defaults = internal::DefaultStyles();
-  if (styles == nullptr) {
-    return defaults;
-  }
-  return {
-      .draw_card = WithFallback(styles->draw_card, defaults.draw_card),
-      .draw_label = WithFallback(styles->draw_label, defaults.draw_label),
-      .draw_divider = WithFallback(styles->draw_divider, defaults.draw_divider),
-      .draw_progress_bar = WithFallback(styles->draw_progress_bar, defaults.draw_progress_bar),
-      .draw_progress_arc = WithFallback(styles->draw_progress_arc, defaults.draw_progress_arc),
-      .draw_button = WithFallback(styles->draw_button, defaults.draw_button),
-      .draw_switch = WithFallback(styles->draw_switch, defaults.draw_switch),
-      .draw_slider = WithFallback(styles->draw_slider, defaults.draw_slider),
-      .user_data = styles->user_data,
-  };
-}
-
 int DefaultSize(int requested, int fallback) { return requested == 0 ? fallback : requested; }
 
 int16_t DefaultSpacing(int16_t requested, int16_t fallback) {
@@ -87,8 +64,18 @@ void Draw(const PageContext& context, const Rect& rect, Fn draw, Args&&... args)
 PageBuilder::PageBuilder(const PageContext& context)
     : context_(context),
       theme_(context.theme == nullptr ? DefaultDarkTheme() : *context.theme),
-      styles_(ResolveStyles(context.styles)) {
+      styles_(context.styles == nullptr ? StyleHooks{} : *context.styles) {
   PushLayout(Layout::kVertical, context.viewport, theme_.gap, 0);
+}
+
+const PageDiagnostics& PageBuilder::Diagnostics() const { return diagnostics_; }
+
+template <typename Fn, typename... Args>
+void PageBuilder::DrawStyled(const Rect& rect, Fn StyleHooks::* hook, Args&&... args) {
+  const Fn custom = styles_.*hook;
+  const Fn draw = custom == nullptr ? internal::DefaultStyles().*hook : custom;
+  void* data = custom == nullptr ? &diagnostics_ : styles_.user_data;
+  Draw(context_, rect, draw, std::forward<Args>(args)..., theme_, data);
 }
 
 bool PageBuilder::PushId(const char* name) { return id_stack_.Push(name); }
@@ -97,7 +84,7 @@ bool PageBuilder::PopId() { return id_stack_.Pop(); }
 
 void PageBuilder::ClearBackground() {
   Draw(context_, context_.viewport, [&](render::Canvas& canvas) {
-    canvas.FillRect(kBackgroundId, context_.viewport, theme_.bg);
+    diagnostics_.dropped_cmds += !canvas.FillRect(kBackgroundId, context_.viewport, theme_.bg);
   });
 }
 
@@ -132,7 +119,7 @@ bool PageBuilder::BeginCard(const CardProps& props) {
   }
   const Rect rect = AllocateRect(props.width, props.height);
   const WidgetId id = ResolveId(props.id);
-  Draw(context_, rect, styles_.draw_card, id, rect, theme_, styles_.user_data);
+  DrawStyled(rect, &StyleHooks::draw_card, id, rect);
   PushLayout(Layout::kVertical, rect, DefaultSpacing(props.gap, theme_.gap),
              DefaultSpacing(props.padding, theme_.padding));
   return true;
@@ -192,8 +179,9 @@ bool PageBuilder::AcceptsPointer(WidgetId id, render::Point pos) const {
 
 PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const Rect& rect,
                                                          bool enabled) {
-  if (context_.next_hits != nullptr) {
-    context_.next_hits->Register({id, rect, context_.z_layer, true, enabled});
+  if (context_.next_hits != nullptr &&
+      !context_.next_hits->Register({id, rect, context_.z_layer, true, enabled})) {
+    ++diagnostics_.dropped_hits;
   }
   Interaction route{
       .slot = context_.state_store == nullptr ? nullptr : context_.state_store->GetOrCreate(id),
@@ -201,13 +189,20 @@ PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const Rect
       .gesture = context_.gesture,
       .focused = context_.focus != nullptr && context_.focus->Focused() == id,
   };
+  if (context_.state_store != nullptr && route.slot == nullptr) {
+    ++diagnostics_.dropped_slots;
+  }
   if (route.input != nullptr && route.input->type == core::InputEventType::kPointerDown &&
       !AcceptsPointer(id, route.input->pos)) {
     route.input = nullptr;
   }
-  if (route.gesture != nullptr && route.gesture->type == core::GestureType::kTap &&
-      !AcceptsPointer(id, route.gesture->pos)) {
-    route.gesture = nullptr;
+  if (route.gesture != nullptr) {
+    const auto type = route.gesture->type;
+    if ((type == core::GestureType::kTap && !AcceptsPointer(id, route.gesture->pos)) ||
+        ((type == core::GestureType::kDragStart || type == core::GestureType::kDragMove) &&
+         !AcceptsPointer(id, route.gesture->start_pos))) {
+      route.gesture = nullptr;
+    }
   }
   return route;
 }
@@ -219,8 +214,7 @@ Rect PageBuilder::Label(const LabelProps& props) {
       intrinsic_width ? internal::TextWidth(props.text, props.role, theme_) : props.width;
   const int height = DefaultSize(props.height, internal::TextHeight(props.role, theme_) + 4);
   const Rect rect = AllocateRect(width, height, intrinsic_width);
-  Draw(context_, rect, styles_.draw_label, ResolveId(props.id), rect, props, theme_,
-       styles_.user_data);
+  DrawStyled(rect, &StyleHooks::draw_label, ResolveId(props.id), rect, props);
   return rect;
 }
 
@@ -228,22 +222,22 @@ Rect PageBuilder::Divider(const DividerProps& props) {
   const int16_t thickness = props.thickness > 0 ? props.thickness : theme_.divider_thickness;
   const bool horizontal = layouts_[depth_ - 1].layout == Layout::kHorizontal;
   const Rect rect = horizontal ? AllocateRect(thickness, 0) : AllocateRect(0, thickness);
-  Draw(context_, rect, styles_.draw_divider, ResolveId(props.id), rect, theme_, styles_.user_data);
+  DrawStyled(rect, &StyleHooks::draw_divider, ResolveId(props.id), rect);
   return rect;
 }
 
 Rect PageBuilder::ProgressBar(const ProgressBarProps& props) {
   const Rect rect = AllocateRect(props.width, DefaultSize(props.height, theme_.progress_height));
-  Draw(context_, rect, styles_.draw_progress_bar, ResolveId(props.id), rect,
-       NormalizeProgress(props.value), theme_, styles_.user_data);
+  DrawStyled(rect, &StyleHooks::draw_progress_bar, ResolveId(props.id), rect,
+             NormalizeProgress(props.value));
   return rect;
 }
 
 Rect PageBuilder::ProgressArc(const ProgressArcProps& props) {
   const int16_t size = props.size > 0 ? props.size : 64;
   const Rect rect = AllocateRect(size, size);
-  Draw(context_, rect, styles_.draw_progress_arc, ResolveId(props.id), rect,
-       NormalizeProgress(props.value), props.thickness, theme_, styles_.user_data);
+  DrawStyled(rect, &StyleHooks::draw_progress_arc, ResolveId(props.id), rect,
+             NormalizeProgress(props.value), props.thickness);
   return rect;
 }
 
@@ -260,7 +254,7 @@ core::ClickableResult PageBuilder::Button(const ButtonProps& props) {
   const auto state =
       core::UpdateClickable({id, rect, props.enabled, props.hold_confirm_ms}, route.slot,
                             route.input, route.gesture, context_.dt_ms, route.focused);
-  Draw(context_, rect, styles_.draw_button, id, rect, props, state, theme_, styles_.user_data);
+  DrawStyled(rect, &StyleHooks::draw_button, id, rect, props, state);
   return state;
 }
 
@@ -272,7 +266,7 @@ core::ToggleableResult PageBuilder::Switch(const SwitchProps& props) {
   const auto state =
       core::UpdateToggleable({id, rect, props.enabled}, route.slot, props.value, route.input,
                              route.gesture, context_.dt_ms, route.focused);
-  Draw(context_, rect, styles_.draw_switch, id, rect, props, state, theme_, styles_.user_data);
+  DrawStyled(rect, &StyleHooks::draw_switch, id, rect, props, state);
   return state;
 }
 
@@ -285,7 +279,7 @@ core::RangeResult PageBuilder::Slider(const SliderProps& props) {
   const auto state = core::UpdateRange(
       {id, rect, props.min_value, props.max_value, props.step, props.axis, props.enabled},
       route.slot, props.value, route.input, route.gesture, route.focused);
-  Draw(context_, rect, styles_.draw_slider, id, rect, props, state, theme_, styles_.user_data);
+  DrawStyled(rect, &StyleHooks::draw_slider, id, rect, props, state);
   return state;
 }
 

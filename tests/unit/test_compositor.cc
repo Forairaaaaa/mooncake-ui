@@ -28,7 +28,7 @@ constexpr Color kRed = Color::FromHex(0xff0000);
 constexpr Color kBlue = Color::FromHex(0x0000ff);
 constexpr Color kClear = Color::FromHex(0x183452);
 constexpr uint16_t kSentinel = 0x76fa;
-constexpr Rect kScreen{0, 0, 79, 57};
+constexpr Rect kScreen{0, 0, 80, 58};
 
 uint16_t Pixel(const HeadlessBackend& backend, int x, int y) {
   return backend.Framebuffer()[y * backend.Caps().width + x];
@@ -39,6 +39,24 @@ bool SamePixels(const HeadlessBackend& direct, const HeadlessBackend& strip) {
          std::memcmp(direct.Framebuffer(), strip.Framebuffer(),
                      direct.FramebufferPixelCount() * sizeof(uint16_t)) == 0;
 }
+
+class AlignedBackend : public HeadlessBackend {
+ public:
+  explicit AlignedBackend(DisplayCaps caps) : HeadlessBackend(caps) {}
+
+  void Present(const Rect& area, const Surface& surface) override {
+    const DisplayCaps caps = Caps();
+    aligned &= area.x % caps.align_x == 0 && area.y % caps.align_y == 0 &&
+               area.width % caps.align_x == 0 && area.height % caps.align_y == 0 &&
+               surface.Valid() && surface.width == area.width && surface.height == area.height &&
+               surface.format == caps.format;
+    max_width = std::max(max_width, area.width);
+    HeadlessBackend::Present(area, surface);
+  }
+
+  bool aligned = true;
+  int16_t max_width = 0;
+};
 
 class CircleMask : public IMaskSpanProvider {
  public:
@@ -84,15 +102,13 @@ bool SubmitScene(DisplayList& list, bool updated, const uint16_t* sprite) {
 bool BuffersMatchWithEmptyDeleteAndAlpha(PixelFormat format) {
   constexpr int16_t kDirectStride = 82;
   constexpr int16_t kTileWidth = 31;
-  constexpr int16_t kTileHeight = 16;
+  constexpr int16_t kTileHeight = 17;
   constexpr int16_t kTileStride = 34;
   const DisplayCaps caps{.width = kScreen.width,
                          .height = kScreen.height,
                          .align_x = 4,
                          .align_y = 2,
                          .format = format};
-  const PixelFormat secondary_format =
-      format == PixelFormat::kRgb565 ? PixelFormat::kRgb565Swapped : PixelFormat::kRgb565;
   std::array<uint16_t, kDirectStride * kScreen.height> direct_pixels;
   std::array<uint16_t, kTileStride * kTileHeight> strip_pixels;
   std::array<uint16_t, kTileStride * kTileHeight> second_pixels;
@@ -105,8 +121,8 @@ bool BuffersMatchWithEmptyDeleteAndAlpha(PixelFormat format) {
   std::array<DrawCmd, 16> commands{};
   DisplayList list(commands.data(), commands.size());
 
-  HeadlessBackend direct_backend(caps);
-  HeadlessBackend strip_backend(caps);
+  AlignedBackend direct_backend(caps);
+  AlignedBackend strip_backend(caps);
   SoftwareRasterizer rasterizer;
   Compositor direct(
       direct_backend, rasterizer,
@@ -119,8 +135,7 @@ bool BuffersMatchWithEmptyDeleteAndAlpha(PixelFormat format) {
       strip_backend, rasterizer,
       {.mode = RenderMode::kPartialStrip,
        .primary_surface = {strip_pixels.data(), kTileWidth, kTileHeight, kTileStride, format},
-       .secondary_surface = {second_pixels.data(), kTileWidth, kTileHeight, kTileStride,
-                             secondary_format},
+       .secondary_surface = {second_pixels.data(), kTileWidth, kTileHeight, kTileStride, format},
        .prev_cmd_storage = strip_previous.data(),
        .prev_cmd_capacity = strip_previous.size(),
        .clear_color = kClear,
@@ -131,6 +146,7 @@ bool BuffersMatchWithEmptyDeleteAndAlpha(PixelFormat format) {
   CHECK(SamePixels(direct_backend, strip_backend));
   CHECK(Pixel(strip_backend, 0, 0) == clear);
   CHECK(strip_backend.PresentCallCount() == 12 && direct_backend.PresentCallCount() == 1);
+  CHECK(strip_backend.max_width == 28);
   CHECK(second_pixels[0] != kSentinel);
   CHECK(direct_pixels[kScreen.width] == kSentinel && strip_pixels[kTileWidth] == kSentinel &&
         second_pixels[kTileWidth] == kSentinel);
@@ -173,6 +189,7 @@ bool BuffersMatchWithEmptyDeleteAndAlpha(PixelFormat format) {
   list.Clear();
   CHECK(direct.RenderFrame(list).dirty_pixels == strip.RenderFrame(list).dirty_pixels);
   CHECK(SamePixels(direct_backend, strip_backend) && Pixel(strip_backend, 67, 28) == clear);
+  CHECK(direct_backend.aligned && strip_backend.aligned);
   return true;
 }
 
@@ -320,6 +337,88 @@ bool HandlesHistoryOverflowAndInvalidSurfaces() {
   return true;
 }
 
+bool RejectsInvalidHardwareConfiguration() {
+  constexpr DisplayCaps kCaps{.width = 16, .height = 8, .align_x = 4, .align_y = 2};
+  constexpr auto kSwapped = PixelFormat::kRgb565Swapped;
+  uint16_t pixels[256]{};
+  DrawCmd history[1]{};
+  const DisplayList empty;
+  SoftwareRasterizer rasterizer;
+  for (const auto mode : {RenderMode::kDirectBuffer, RenderMode::kPartialStrip}) {
+    const CompositorConfig base{
+        .mode = mode,
+        .primary_surface = {pixels, 16, 8, 16},
+        .secondary_surface = {pixels + 128, 16, 8, 16},
+        .prev_cmd_storage = history,
+        .prev_cmd_capacity = 1,
+    };
+    const auto rejected = [&](DisplayCaps caps, const CompositorConfig& config) {
+      AlignedBackend backend(caps);
+      Compositor compositor(backend, rasterizer, config);
+      const auto stats = compositor.RenderFrame(empty);
+      return stats.dirty_rect_count == 0 && backend.BeginFrameCount() == 0 &&
+             backend.PresentCallCount() == 0;
+    };
+    auto caps = kCaps;
+    caps.width = 15;
+    CHECK(rejected(caps, base));
+    caps = kCaps;
+    caps.height = 7;
+    CHECK(rejected(caps, base));
+
+    auto config = base;
+    config.primary_surface.format = kSwapped;
+    CHECK(rejected(kCaps, config));
+    config = base;
+    config.secondary_surface.format = kSwapped;
+    CHECK(rejected(kCaps, config));
+    config = base;
+    config.secondary_surface.pixels = pixels + 127;
+    CHECK(rejected(kCaps, config));
+    config.primary_surface.pixels = pixels + 64;
+    config.secondary_surface.pixels = pixels;
+    CHECK(rejected(kCaps, config));
+    if (mode == RenderMode::kPartialStrip) {
+      config = base;
+      config.primary_surface.width = 3;
+      CHECK(rejected(kCaps, config));
+      config = base;
+      config.primary_surface.height = 1;
+      CHECK(rejected(kCaps, config));
+    }
+
+    AlignedBackend backend(kCaps);
+    Compositor compositor(backend, rasterizer, base);
+    CHECK(compositor.RenderFrame(empty).full_frame && backend.aligned);
+  }
+  return true;
+}
+
+bool SkipsHistoryCopyOnlyForEquivalentCommands() {
+  HeadlessBackend backend({.width = 8, .height = 8});
+  SoftwareRasterizer rasterizer;
+  uint16_t pixels[64]{};
+  DrawCmd history[1]{};
+  DrawCmd commands[1]{};
+  DisplayList list(commands, 1);
+  Canvas canvas(list, {0, 0, 8, 8});
+  Compositor compositor(
+      backend, rasterizer,
+      {.primary_surface = {pixels, 8, 8, 8}, .prev_cmd_storage = history, .prev_cmd_capacity = 1});
+  CHECK(canvas.FillRect(1, {10, 10, 2, 2}, kRed));
+  CHECK(compositor.RenderFrame(list).full_frame && history[0].dirty_hint.Empty());
+  commands[0].dirty_hint = {10, 10, 1, 1};
+  CHECK(compositor.RenderFrame(list).dirty_rect_count == 0 && history[0].dirty_hint.Empty());
+
+  commands[0].color = kBlue;
+  CHECK(compositor.RenderFrame(list).dirty_rect_count == 0);
+  CHECK(DrawCmdContentEquals(history[0], commands[0]) && !history[0].dirty_hint.Empty());
+  commands[0].id = 2;
+  CHECK(compositor.RenderFrame(list).dirty_rect_count == 0 && history[0].id == 2);
+  CHECK(backend.BeginFrameCount() == 1 && backend.PresentCallCount() == 1);
+  return true;
+}
+
 bool UpdatesOnlyReorderedOverlap() {
   constexpr Rect kView{0, 0, 20, 12};
   std::array<uint16_t, kView.Area()> pixels{};
@@ -446,6 +545,7 @@ bool RunTests() {
   return BuffersMatchWithEmptyDeleteAndAlpha(PixelFormat::kRgb565) &&
          BuffersMatchWithEmptyDeleteAndAlpha(PixelFormat::kRgb565Swapped) &&
          RespectsMaskAndTargetClipping() && CullsByDrawOrderWithoutClearing() &&
-         HandlesHistoryOverflowAndInvalidSurfaces() && UpdatesOnlyReorderedOverlap() &&
+         HandlesHistoryOverflowAndInvalidSurfaces() && RejectsInvalidHardwareConfiguration() &&
+         SkipsHistoryCopyOnlyForEquivalentCommands() && UpdatesOnlyReorderedOverlap() &&
          ClipsAndTruncatesPrimitiveInput() && WaitsBeforeWritingEachStrip();
 }

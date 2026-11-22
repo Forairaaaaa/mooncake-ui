@@ -303,29 +303,106 @@ bool StyleOverrideKeepsInteraction() {
   return true;
 }
 
+bool OnlyTopSliderHandlesOverlappingGestures() {
+  FrameStorage frame;
+  constexpr Rect kTop{0, 0, 100, 28};
+  CHECK(frame.hits.Register({1, {0, 0, 160, 28}, 0, true, true}));
+  CHECK(frame.hits.Register({2, kTop, 1, true, true}));
+  float lower_value = 0;
+  float upper_value = 0;
+  GestureEvent gesture{.type = GestureType::kDragStart, .start_pos = {30, 10}, .pos = {60, 10}};
+  const auto build = [&] {
+    PageContext context{.viewport = kScreen,
+                        .state_store = &frame.state,
+                        .prev_hits = &frame.hits,
+                        .gesture = &gesture};
+    PageBuilder lower(context);
+    context.z_layer = 1;
+    PageBuilder upper(context);
+    return std::array{
+        lower.Slider({.id = 1, .value = Binding<float>::FromPointer(&lower_value)}),
+        upper.Slider(
+            {.id = 2, .value = Binding<float>::FromPointer(&upper_value), .width = kTop.width}),
+    };
+  };
+  const auto start = build();
+  CHECK(!start[0].dragging && !start[0].changed && lower_value == 0.0f);
+  CHECK(start[1].dragging && start[1].changed && upper_value > 60.0f);
+  gesture.type = GestureType::kDragMove;
+  gesture.pos = {120, 10};
+  const auto move = build();
+  CHECK(!move[0].dragging && !move[0].changed && lower_value == 0.0f);
+  CHECK(move[1].dragging && move[1].changed && upper_value == 100.0f);
+
+  frame.hits.Clear();
+  CHECK(frame.hits.Register({1, {0, 0, 160, 28}, 0, true, true}));
+  gesture.type = GestureType::kDragEnd;
+  const auto end = build();
+  CHECK(!end[0].dragging && !end[1].dragging && upper_value == 100.0f);
+  return true;
+}
+
+bool CountsEachDroppedCommandHitAndSlot() {
+  DrawCmd commands[2]{};
+  DisplayList list(commands, 2);
+  Canvas canvas(list, kScreen);
+  HitEntry entries[1]{};
+  HitRegistry hits(entries, 1);
+  WidgetStateSlot slots[1]{};
+  UiStateStore state(slots, 1);
+  PageBuilder ui(
+      {.canvas = &canvas, .viewport = kScreen, .state_store = &state, .next_hits = &hits});
+  CHECK(ui.Diagnostics().dropped_cmds == 0 && ui.Diagnostics().dropped_hits == 0 &&
+        ui.Diagnostics().dropped_slots == 0);
+  ui.ClearBackground();
+  ui.ClearBackground();
+  CHECK(list.Count() == 1 && ui.Diagnostics().dropped_cmds == 1);
+  ui.ProgressBar({.value = 0.0f});
+  ui.ProgressBar({.value = 1.0f});
+  CHECK(list.Count() == 2 && ui.Diagnostics().dropped_cmds == 3);
+  ui.Button({.id = 1, .label = "First"});
+  CHECK(ui.Diagnostics().dropped_cmds == 5 && ui.Diagnostics().dropped_hits == 0 &&
+        ui.Diagnostics().dropped_slots == 0);
+  ui.Button({.id = 2, .label = "Second"});
+  CHECK(ui.Diagnostics().dropped_cmds == 7 && ui.Diagnostics().dropped_hits == 1 &&
+        ui.Diagnostics().dropped_slots == 1);
+  CHECK(hits.FindById(1) != nullptr && state.Find(1) != nullptr);
+  CHECK(hits.FindById(2) == nullptr && state.Find(2) == nullptr);
+  return true;
+}
+
 bool CustomCanvasScopes() {
   FrameStorage frame;
   constexpr Rect kOuter{4, 5, 30, 30};
   constexpr Rect kExpected{4, 5, 16, 15};
-  frame.canvas.SetClip(kOuter);
+  CHECK(frame.canvas.PushClip(kOuter));
   frame.canvas.SetLayer(9);
   PageBuilder ui({.canvas = &frame.canvas, .viewport = kScreen, .z_layer = 3});
   bool drew = false;
+  bool guarded = false;
   const Rect allocated = ui.CustomCanvas(
       {.id = 11, .width = 20, .height = 20}, [&](Canvas& canvas, const Rect&, WidgetId id) {
+        guarded = !canvas.PopClip() && SameRect(canvas.Clip(), kExpected);
         canvas.SetClip({8, 8, 1, 1});
         canvas.ResetClip();
         drew = canvas.FillRect(SubDrawId(id, 0), kScreen, Color{});
         canvas.SetClip(kScreen);
         canvas.SetLayer(6);
         drew &= canvas.FillRect(SubDrawId(id, 1), kScreen, Color{});
+        const auto nested = canvas.EnterClipScope({9, 9, 2, 2});
+        guarded &= nested.active && !canvas.PopClip();
+        canvas.ExitClipScope(nested);
+        guarded &= !canvas.PopClip() && SameRect(canvas.Clip(), kExpected);
+        guarded &= canvas.PushClip({10, 10, 3, 3}) && canvas.PushClip({11, 11, 2, 2});
       });
-  CHECK(drew && SameRect(allocated, {0, 0, 20, 20}));
+  CHECK(drew && guarded && SameRect(allocated, {0, 0, 20, 20}));
   CHECK(frame.list.Count() == 2 && frame.list.Data()[0].z_layer == 3 &&
         frame.list.Data()[1].z_layer == 6);
   CHECK(SameRect(frame.list.Data()[0].clip, kExpected));
   CHECK(SameRect(frame.list.Data()[1].clip, kExpected));
   CHECK(SameRect(frame.canvas.Clip(), kOuter) && frame.canvas.Layer() == 9);
+  CHECK(frame.canvas.PopClip() && SameRect(frame.canvas.Clip(), kScreen));
+  CHECK(!frame.canvas.PopClip());
 
   frame.canvas.SetClip({10, 11, 2, 3});
   CHECK(frame.canvas.PushClip({11, 12, 1, 2}));
@@ -419,5 +496,7 @@ bool PageDrawIdsAreStableAndUnique() {
 bool RunTests() {
   return StackPositionsAndClipping() && FontAndProgressDefaults() && ButtonsAndHitRegistration() &&
          SwitchAndSliderBindings() && OcclusionAndPointerRelease() &&
-         StyleOverrideKeepsInteraction() && CustomCanvasScopes() && PageDrawIdsAreStableAndUnique();
+         StyleOverrideKeepsInteraction() && OnlyTopSliderHandlesOverlappingGestures() &&
+         CountsEachDroppedCommandHitAndSlot() && CustomCanvasScopes() &&
+         PageDrawIdsAreStableAndUnique();
 }

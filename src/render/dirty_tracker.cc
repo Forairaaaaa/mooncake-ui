@@ -104,7 +104,9 @@ void AddChanges(const DisplayList& prev, const DisplayList& curr, const AddRect&
   bool order_may_change = false;
   for (std::size_t i = 0; i < curr.Count(); ++i) {
     const DrawCmd& cmd = curr.Data()[i];
-    const int32_t old_index = prev.FindIndexById(cmd.id);
+    const int32_t old_index = i < prev.Count() && prev.Data()[i].id == cmd.id
+                                  ? static_cast<int32_t>(i)
+                                  : prev.FindIndexById(cmd.id);
     if (old_index < 0) {
       add(cmd.bounds);
       continue;
@@ -124,7 +126,7 @@ void AddChanges(const DisplayList& prev, const DisplayList& curr, const AddRect&
 
   for (std::size_t i = 0; i < prev.Count(); ++i) {
     const DrawCmd& cmd = prev.Data()[i];
-    if (curr.FindById(cmd.id) == nullptr) {
+    if ((i >= curr.Count() || curr.Data()[i].id != cmd.id) && curr.FindById(cmd.id) == nullptr) {
       add(cmd.bounds);
     }
   }

@@ -89,35 +89,54 @@ void DrawTile(IRasterizer& rasterizer, const DisplayList& list, const DrawPlan& 
   }
 }
 
-bool CanRender(const CompositorConfig& config, const DisplayCaps& caps) {
-  if (caps.width <= 0 || caps.height <= 0 || !config.primary_surface.Valid()) {
+bool SurfacesOverlap(const Surface& a, const Surface& b) {
+  const auto a_start = reinterpret_cast<std::uintptr_t>(a.pixels);
+  const auto b_start = reinterpret_cast<std::uintptr_t>(b.pixels);
+  const auto byte_count = [](const Surface& surface) {
+    return static_cast<std::uintptr_t>(surface.stride_px) * surface.height * sizeof(uint16_t);
+  };
+  return a_start <= b_start ? b_start - a_start < byte_count(a) : a_start - b_start < byte_count(b);
+}
+
+bool CanRender(const CompositorConfig& config, const DisplayCaps& caps, Size alignment) {
+  const Surface& primary = config.primary_surface;
+  const Surface& secondary = config.secondary_surface;
+  if (caps.width <= 0 || caps.height <= 0 || caps.width % alignment.width != 0 ||
+      caps.height % alignment.height != 0 || !primary.Valid() || primary.format != caps.format) {
+    return false;
+  }
+  if (secondary.Valid() &&
+      (secondary.format != caps.format || SurfacesOverlap(primary, secondary))) {
     return false;
   }
   switch (config.mode) {
     case RenderMode::kDirectBuffer:
-      return config.primary_surface.width >= caps.width &&
-             config.primary_surface.height >= caps.height;
+      return primary.width >= caps.width && primary.height >= caps.height;
     case RenderMode::kPartialStrip:
-      return true;
+      return primary.width >= alignment.width && primary.height >= alignment.height;
   }
   return false;
 }
 
 void RenderTiles(IDisplayBackend& backend, IRasterizer& rasterizer, const DisplayList& list,
                  const DrawPlan& plan, const Rect& dirty, const CompositorConfig& config,
-                 const IMaskSpanProvider* mask, bool& use_secondary) {
+                 Size alignment, const IMaskSpanProvider* mask, bool& use_secondary) {
   const Surface& primary = config.primary_surface;
   const Surface& secondary = config.secondary_surface;
+  const int max_width = primary.width - primary.width % alignment.width;
+  const int max_height = primary.height - primary.height % alignment.height;
   for (int y = dirty.y; y < dirty.Bottom();) {
-    const auto height = static_cast<int16_t>(std::min<int>(primary.height, dirty.Bottom() - y));
+    const auto height = static_cast<int16_t>(std::min(max_height, dirty.Bottom() - y));
     for (int x = dirty.x; x < dirty.Right();) {
-      const auto width = static_cast<int16_t>(std::min<int>(primary.width, dirty.Right() - x));
+      const auto width = static_cast<int16_t>(std::min(max_width, dirty.Right() - x));
       const Rect tile{static_cast<int16_t>(x), static_cast<int16_t>(y), width, height};
       const bool fits_secondary =
           secondary.Valid() && secondary.width >= width && secondary.height >= height;
       const bool selected_secondary = use_secondary && fits_secondary;
-      const Surface surface =
-          (selected_secondary ? secondary : primary).SubSurface({0, 0, width, height});
+      const Surface& active = selected_secondary ? secondary : primary;
+      const Surface surface = active.stride_px == active.width
+                                  ? Surface{active.pixels, width, height, width, active.format}
+                                  : active.SubSurface({0, 0, width, height});
       backend.WaitSurfaceReady(surface);
       DrawTile(rasterizer, list, plan, surface, {tile.x, tile.y}, tile, config.clear_color, mask);
       backend.Present(tile, surface);
@@ -128,6 +147,19 @@ void RenderTiles(IDisplayBackend& backend, IRasterizer& rasterizer, const Displa
   }
 }
 
+bool SameCommands(const DisplayList& prev, const DisplayList& curr) {
+  if (prev.Count() != curr.Count()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < curr.Count(); ++i) {
+    const DrawCmd& a = prev.Data()[i];
+    const DrawCmd& b = curr.Data()[i];
+    if (a.id != b.id || !DrawCmdContentEquals(a, b)) {
+      return false;
+    }
+  }
+  return true;
+}
 }
 
 Compositor::Compositor(IDisplayBackend& backend, IRasterizer& rasterizer,
@@ -145,11 +177,15 @@ void Compositor::InvalidateAll() { dirty_tracker_.InvalidateAll(); }
 
 FrameStats Compositor::RenderFrame(const DisplayList& curr) {
   const DisplayCaps caps = backend_.Caps();
-  if (!CanRender(config_, caps)) {
+  const Size alignment{std::max<int16_t>(1, caps.align_x), std::max<int16_t>(1, caps.align_y)};
+  if (!CanRender(config_, caps, alignment)) {
     InvalidateAll();
     return {};
   }
   const DirtyResult dirty = dirty_tracker_.Compute(prev_, curr, caps);
+  if (dirty.count == 0 && SameCommands(prev_, curr)) {
+    return {};
+  }
 
   FrameStats stats{};
   if (dirty.count != 0) {
@@ -171,7 +207,8 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
                  caps.mask);
         backend_.Present(rect, config_.primary_surface.SubSurface(rect));
       } else {
-        RenderTiles(backend_, rasterizer_, curr, plan, rect, config_, caps.mask, use_secondary);
+        RenderTiles(backend_, rasterizer_, curr, plan, rect, config_, alignment, caps.mask,
+                    use_secondary);
       }
     }
     backend_.EndFrame();

@@ -192,6 +192,27 @@ bool ToggleUsesActualBindingReadback() {
   return true;
 }
 
+bool CancelsSelectHoldWhenFocusLeaves() {
+  WidgetStateSlot slot;
+  const ClickableConfig config{.bounds = kBounds, .hold_confirm_ms = 600};
+  CHECK(UpdateClickable(config, &slot, &kSelect, nullptr, 500, true).pressed);
+  CHECK(slot.press_source == PressSource::kKey);
+  const auto lost_focus = UpdateClickable(config, &slot, nullptr, nullptr, 100, false);
+  CHECK(!lost_focus.pressed && !lost_focus.confirmed && lost_focus.hold_progress == 0.0f);
+  CHECK(slot.press_source == PressSource::kNone && slot.hold_elapsed_ms == 0 &&
+        !slot.hold_confirmed);
+  CHECK(!UpdateClickable(config, &slot, &kSelectUp, nullptr, 600, false).confirmed);
+  CHECK(!UpdateClickable(config, &slot, nullptr, nullptr, 600, true).confirmed);
+
+  CHECK(UpdateClickable(config, &slot, &kSelect, nullptr, 599, true).pressed);
+  CHECK(!UpdateClickable(config, &slot, &kSelectUp, nullptr, 1, true).confirmed);
+  CHECK(!slot.pressed && slot.press_source == PressSource::kNone);
+  CHECK(UpdateClickable(config, &slot, &kDown, nullptr, 500, true).pressed);
+  CHECK(slot.press_source == PressSource::kPointer);
+  CHECK(UpdateClickable(config, &slot, &kSelectUp, nullptr, 100, false).confirmed);
+  return true;
+}
+
 bool RangeHandlesDragStepsAndReadback() {
   float number = 0.0f;
   const auto direct = Binding<float>::FromPointer(&number);
@@ -205,7 +226,18 @@ bool RangeHandlesDragStepsAndReadback() {
   CHECK(!UpdateRange(config, &slot, direct, &outside, nullptr, false).changed);
   CHECK(!UpdateRange(config, &slot, direct, &kUp, nullptr, false).dragging);
 
-  GestureEvent gesture{.type = GestureType::kDragMove, .pos = {84, 20}};
+  GestureEvent gesture{.type = GestureType::kDragMove, .start_pos = {9, 15}, .pos = {84, 20}};
+  result = UpdateRange(config, &slot, direct, nullptr, &gesture, false);
+  CHECK(!result.dragging && !result.changed && number == 50.0f);
+  gesture.type = GestureType::kDragStart;
+  result = UpdateRange(config, &slot, direct, nullptr, &gesture, false);
+  CHECK(!result.dragging && !result.changed && number == 50.0f);
+  gesture.start_pos = kDown.pos;
+  gesture.pos = move.pos;
+  result = UpdateRange(config, &slot, direct, nullptr, &gesture, false);
+  CHECK(result.dragging && !result.changed);
+  gesture.type = GestureType::kDragMove;
+  gesture.pos = {84, 20};
   result = UpdateRange(config, &slot, direct, nullptr, &gesture, false);
   CHECK(result.dragging && result.changed && result.value == 75.0f && number == 75.0f);
   gesture.type = GestureType::kDragEnd;
@@ -243,5 +275,6 @@ bool RangeHandlesDragStepsAndReadback() {
 bool RunTests() {
   return SpringSettlesAndReportsFinalChange() && ScrollCoastsAndBounces() &&
          SlotsRecycleAndBothAnimationsStep() && ClicksAndConfirmsOnlyOnce() &&
-         ToggleUsesActualBindingReadback() && RangeHandlesDragStepsAndReadback();
+         CancelsSelectHoldWhenFocusLeaves() && ToggleUsesActualBindingReadback() &&
+         RangeHandlesDragStepsAndReadback();
 }

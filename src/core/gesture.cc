@@ -33,7 +33,8 @@ void GestureRecognizer::Reset() {
 }
 
 uint32_t GestureRecognizer::Elapsed(uint32_t now_ms) const {
-  return now_ms >= down_time_ms_ ? now_ms - down_time_ms_ : 0;
+  const auto diff = static_cast<int32_t>(now_ms - down_time_ms_);
+  return diff < 0 ? 0u : static_cast<uint32_t>(diff);
 }
 
 bool GestureRecognizer::StartsAtEdge(SwipeDirection direction) const {

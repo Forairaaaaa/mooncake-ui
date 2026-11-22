@@ -15,6 +15,8 @@ using render::Rect;
 using render::Span;
 using render::Surface;
 
+constexpr std::size_t kMaxRecordedDirtyRects = 64;
+
 template <std::size_t Size>
 void CopyString(char (&to)[Size], const char* from) {
   std::size_t i = 0;
@@ -102,7 +104,7 @@ std::size_t ChannelBus::OutboundCount() const { return outbound_count_; }
 
 WasmBackend::WasmBackend(DisplayCaps caps)
     : caps_(caps), rgba_(static_cast<std::size_t>(Rect{0, 0, caps.width, caps.height}.Area()) * 4) {
-  dirty_rects_.reserve(rgba_.size() / 4);
+  dirty_rects_.reserve(kMaxRecordedDirtyRects);
 }
 
 DisplayCaps WasmBackend::Caps() const { return caps_; }
@@ -121,7 +123,7 @@ void WasmBackend::Present(const Rect& area, const Surface& src) {
     return;
   }
 
-  if (dirty_rects_.size() < dirty_rects_.capacity()) {
+  if (dirty_rects_.size() < kMaxRecordedDirtyRects) {
     dirty_rects_.push_back(visible);
   } else {
     dirty_rects_.back() = dirty_rects_.back().Union(visible);

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <limits>
 
+#include "mooncake_ui/kit/builder.h"
 #include "mooncake_ui/kit/style.h"
 #include "mooncake_ui/render/draw_cmd.h"
 
@@ -65,50 +66,57 @@ int ProportionalLength(int extent, float normalized) {
   return static_cast<int>(std::lround(extent * normalized));
 }
 
-void PaintText(Canvas& canvas, uint32_t id, const Rect& rect, const char* text, TextRole role,
+void CountDropped(void* data, bool accepted) {
+  if (!accepted && data != nullptr) {
+    ++static_cast<PageDiagnostics*>(data)->dropped_cmds;
+  }
+}
+
+bool PaintText(Canvas& canvas, uint32_t id, const Rect& rect, const char* text, TextRole role,
                Color color, const Theme& theme, bool centered) {
   const TextFace face = FaceFor(role, theme);
   const int x_offset = centered ? std::max(0, (rect.width - TextWidth(text, role, theme)) / 2) : 0;
   const int y_offset = std::max(0, (rect.height - TextHeight(role, theme)) / 2);
   const Point origin{Coordinate(rect.x + x_offset), Coordinate(rect.y + y_offset)};
   if (face.font != nullptr) {
-    canvas.Text(id, origin, text, *face.font, color);
-  } else {
-    canvas.Text(id, origin, text, face.scale, color);
+    return canvas.Text(id, origin, text, *face.font, color);
   }
+  return canvas.Text(id, origin, text, face.scale, color);
 }
 
-void PaintFocus(Canvas& canvas, uint32_t id, const Rect& rect, int16_t radius, const Theme& theme) {
-  canvas.RoundRect(id, rect, radius, kTransparent, 1, theme.focus_ring);
+bool PaintFocus(Canvas& canvas, uint32_t id, const Rect& rect, int16_t radius, const Theme& theme) {
+  return canvas.RoundRect(id, rect, radius, kTransparent, 1, theme.focus_ring);
 }
 
-void DrawCard(Canvas& canvas, WidgetId id, const Rect& rect, const Theme& theme, void*) {
-  canvas.RoundRect(SubDrawId(id, 0), rect, theme.radius, theme.surface, 1, theme.border);
+void DrawCard(Canvas& canvas, WidgetId id, const Rect& rect, const Theme& theme, void* data) {
+  CountDropped(
+      data, canvas.RoundRect(SubDrawId(id, 0), rect, theme.radius, theme.surface, 1, theme.border));
 }
 
 void DrawLabel(Canvas& canvas, WidgetId id, const Rect& rect, const LabelProps& props,
-               const Theme& theme, void*) {
+               const Theme& theme, void* data) {
   const Color role_color =
       props.role == TextRole::kCaption ? theme.text_secondary : theme.text_primary;
   const Color color = props.use_color_override ? props.color_override : role_color;
-  PaintText(canvas, SubDrawId(id, 0), rect, props.text, props.role, color, theme, false);
+  CountDropped(
+      data, PaintText(canvas, SubDrawId(id, 0), rect, props.text, props.role, color, theme, false));
 }
 
-void DrawDivider(Canvas& canvas, WidgetId id, const Rect& rect, const Theme& theme, void*) {
-  canvas.FillRect(SubDrawId(id, 0), rect, theme.border);
+void DrawDivider(Canvas& canvas, WidgetId id, const Rect& rect, const Theme& theme, void* data) {
+  CountDropped(data, canvas.FillRect(SubDrawId(id, 0), rect, theme.border));
 }
 
 void DrawProgressBar(Canvas& canvas, WidgetId id, const Rect& rect, float normalized,
-                     const Theme& theme, void*) {
-  canvas.RoundRect(SubDrawId(id, 0), rect, theme.radius, theme.accent_muted);
+                     const Theme& theme, void* data) {
+  CountDropped(data, canvas.RoundRect(SubDrawId(id, 0), rect, theme.radius, theme.accent_muted));
   const Rect fill = OffsetRect(rect, 0, 0, ProportionalLength(rect.width, normalized), rect.height);
   if (!fill.Empty()) {
-    canvas.RoundRect(SubDrawId(id, 1), fill, theme.radius, theme.accent);
+    CountDropped(data, canvas.RoundRect(SubDrawId(id, 1), fill, theme.radius, theme.accent));
   }
 }
 
 void DrawProgressArc(Canvas& canvas, WidgetId id, const Rect& rect, float normalized,
-                     int16_t thickness, const Theme& theme, void*) {
+                     int16_t thickness, const Theme& theme, void* data) {
   if (thickness <= 0) {
     return;
   }
@@ -119,35 +127,38 @@ void DrawProgressArc(Canvas& canvas, WidgetId id, const Rect& rect, float normal
   const auto radius = static_cast<int16_t>(std::max(0, (diameter - 1) / 2 - stroke / 2));
   constexpr int16_t kTop = -900;
   constexpr int16_t kFullTurn = 3600;
-  canvas.Arc(SubDrawId(id, 0), center, radius, stroke, kTop, kTop + kFullTurn, theme.accent_muted);
+  CountDropped(data, canvas.Arc(SubDrawId(id, 0), center, radius, stroke, kTop, kTop + kFullTurn,
+                                theme.accent_muted));
   const int sweep = ProportionalLength(kFullTurn, normalized);
   if (sweep > 0) {
-    canvas.Arc(SubDrawId(id, 1), center, radius, stroke, kTop, kTop + sweep, theme.accent);
+    CountDropped(data, canvas.Arc(SubDrawId(id, 1), center, radius, stroke, kTop, kTop + sweep,
+                                  theme.accent));
   }
 }
 
 void DrawButton(Canvas& canvas, WidgetId id, const Rect& rect, const ButtonProps& props,
-                const core::ClickableResult& state, const Theme& theme, void*) {
+                const core::ClickableResult& state, const Theme& theme, void* data) {
   const Color fill = state.pressed ? theme.surface_pressed : theme.surface;
-  canvas.RoundRect(SubDrawId(id, 0), rect, theme.radius, fill, 1,
-                   props.enabled ? theme.border : theme.disabled);
+  CountDropped(data, canvas.RoundRect(SubDrawId(id, 0), rect, theme.radius, fill, 1,
+                                      props.enabled ? theme.border : theme.disabled));
 
   const int inset = std::min<int>(std::max<int>(0, theme.radius), (rect.width - 1) / 2);
   const int progress = ProportionalLength(rect.width - 2 * inset, state.hold_progress);
   if (progress > 0) {
     const int height = std::min<int>(2, rect.height);
     const int y = std::max(0, rect.height - height - 2);
-    canvas.FillRect(SubDrawId(id, 1), OffsetRect(rect, inset, y, progress, height), theme.accent);
+    CountDropped(data, canvas.FillRect(SubDrawId(id, 1),
+                                       OffsetRect(rect, inset, y, progress, height), theme.accent));
   }
-  PaintText(canvas, SubDrawId(id, 2), rect, props.label, TextRole::kBody,
-            props.enabled ? theme.text_primary : theme.disabled, theme, true);
+  CountDropped(data, PaintText(canvas, SubDrawId(id, 2), rect, props.label, TextRole::kBody,
+                               props.enabled ? theme.text_primary : theme.disabled, theme, true));
   if (state.focused) {
-    PaintFocus(canvas, SubDrawId(id, 3), rect, theme.radius, theme);
+    CountDropped(data, PaintFocus(canvas, SubDrawId(id, 3), rect, theme.radius, theme));
   }
 }
 
 void DrawSwitch(Canvas& canvas, WidgetId id, const Rect& rect, const SwitchProps& props,
-                const core::ToggleableResult& state, const Theme& theme, void*) {
+                const core::ToggleableResult& state, const Theme& theme, void* data) {
   const int16_t radius = std::min(rect.width, rect.height) / 2;
   Color fill = state.checked ? theme.accent : theme.accent_muted;
   if (!props.enabled) {
@@ -155,15 +166,15 @@ void DrawSwitch(Canvas& canvas, WidgetId id, const Rect& rect, const SwitchProps
   } else if (state.pressed && !state.checked) {
     fill = theme.surface_pressed;
   }
-  canvas.RoundRect(SubDrawId(id, 0), rect, radius, fill);
+  CountDropped(data, canvas.RoundRect(SubDrawId(id, 0), rect, radius, fill));
   const int inset = std::min<int>(3, std::max(0, (std::min(rect.width, rect.height) - 1) / 2));
   const int diameter = std::min(rect.width, rect.height) - 2 * inset;
   const int x = state.checked ? rect.width - inset - diameter : inset;
   const Rect thumb = OffsetRect(rect, x, (rect.height - diameter) / 2, diameter, diameter);
   const Color thumb_color = state.checked && props.enabled ? theme.bg : theme.text_primary;
-  canvas.RoundRect(SubDrawId(id, 1), thumb, diameter / 2, thumb_color);
+  CountDropped(data, canvas.RoundRect(SubDrawId(id, 1), thumb, diameter / 2, thumb_color));
   if (state.focused) {
-    PaintFocus(canvas, SubDrawId(id, 2), rect, radius, theme);
+    CountDropped(data, PaintFocus(canvas, SubDrawId(id, 2), rect, radius, theme));
   }
 }
 
@@ -173,7 +184,7 @@ Rect SliderRect(const Rect& rect, bool horizontal, int along, int across, int le
 }
 
 void DrawSlider(Canvas& canvas, WidgetId id, const Rect& rect, const SliderProps& props,
-                const core::RangeResult& state, const Theme& theme, void*) {
+                const core::RangeResult& state, const Theme& theme, void* data) {
   const bool horizontal = props.axis == core::Axis::kHorizontal;
   const int main_size = horizontal ? rect.width : rect.height;
   const int cross_size = horizontal ? rect.height : rect.width;
@@ -189,16 +200,17 @@ void DrawSlider(Canvas& canvas, WidgetId id, const Rect& rect, const SliderProps
       SliderRect(rect, horizontal, track_start, track_cross, offset + 1, track_thickness);
   const Rect thumb =
       SliderRect(rect, horizontal, offset, (cross_size - diameter) / 2, diameter, diameter);
-  canvas.RoundRect(SubDrawId(id, 0), track, track_thickness / 2, theme.accent_muted);
-  canvas.RoundRect(SubDrawId(id, 1), fill, track_thickness / 2,
-                   props.enabled ? theme.accent : theme.disabled);
+  CountDropped(data,
+               canvas.RoundRect(SubDrawId(id, 0), track, track_thickness / 2, theme.accent_muted));
+  CountDropped(data, canvas.RoundRect(SubDrawId(id, 1), fill, track_thickness / 2,
+                                      props.enabled ? theme.accent : theme.disabled));
   const Color active = state.dragging ? theme.accent : theme.text_primary;
-  canvas.RoundRect(SubDrawId(id, 2), thumb, diameter / 2, props.enabled ? active : theme.disabled);
+  CountDropped(data, canvas.RoundRect(SubDrawId(id, 2), thumb, diameter / 2,
+                                      props.enabled ? active : theme.disabled));
   if (state.focused) {
-    PaintFocus(canvas, SubDrawId(id, 3), rect, theme.radius, theme);
+    CountDropped(data, PaintFocus(canvas, SubDrawId(id, 3), rect, theme.radius, theme));
   }
 }
-
 }
 
 int TextWidth(const char* text, TextRole role, const Theme& theme) {

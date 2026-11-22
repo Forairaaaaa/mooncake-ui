@@ -12,9 +12,11 @@ bool ContainsPoint(const render::Rect& bounds, render::Point pos) {
          pos.y < bounds.Bottom();
 }
 
-void SetPressed(WidgetStateSlot* slot, bool pressed) {
-  if (slot != nullptr && (!pressed || !slot->pressed)) {
+void SetPressSource(WidgetStateSlot* slot, PressSource source) {
+  const bool pressed = source != PressSource::kNone;
+  if (slot != nullptr && (!pressed || !slot->pressed || slot->press_source != source)) {
     slot->pressed = pressed;
+    slot->press_source = source;
     slot->hold_confirmed = false;
     slot->hold_elapsed_ms = 0;
   }
@@ -54,12 +56,16 @@ bool UpdateRangePointer(const render::Rect& bounds, const InputEvent* input,
     dragging = false;
     return false;
   }
-  if (gesture != nullptr &&
-      (gesture->type == GestureType::kDragStart || gesture->type == GestureType::kDragMove) &&
-      ContainsPoint(bounds, gesture->pos)) {
-    dragging = true;
-    pos = gesture->pos;
-    return true;
+  if (gesture != nullptr) {
+    if (gesture->type == GestureType::kDragStart && ContainsPoint(bounds, gesture->start_pos)) {
+      dragging = true;
+      pos = gesture->pos;
+      return true;
+    }
+    if (gesture->type == GestureType::kDragMove && dragging) {
+      pos = gesture->pos;
+      return true;
+    }
   }
   if (input == nullptr) {
     return false;
@@ -83,35 +89,41 @@ ClickableResult UpdateClickable(const ClickableConfig& config, WidgetStateSlot* 
                                 const InputEvent* input, const GestureEvent* gesture,
                                 uint32_t dt_ms, bool is_focused) {
   if (!config.enabled) {
-    SetPressed(slot, false);
+    SetPressSource(slot, PressSource::kNone);
     return {};
   }
 
   const bool hold = config.hold_confirm_ms != 0;
   ClickableResult result{.focused = is_focused};
+  const bool select_released =
+      input != nullptr && input->type == InputEventType::kKeyUp && input->key == KeyCode::kSelect;
+  if (slot != nullptr && slot->press_source == PressSource::kKey &&
+      (!is_focused || select_released)) {
+    SetPressSource(slot, PressSource::kNone);
+  }
   if (input != nullptr) {
     const bool select = is_focused && input->key == KeyCode::kSelect;
     switch (input->type) {
       case InputEventType::kPointerDown:
-        SetPressed(slot, ContainsPoint(config.bounds, input->pos));
+        if (ContainsPoint(config.bounds, input->pos)) {
+          SetPressSource(slot, PressSource::kPointer);
+        } else if (slot != nullptr && slot->press_source == PressSource::kPointer) {
+          SetPressSource(slot, PressSource::kNone);
+        }
         break;
       case InputEventType::kPointerUp:
-        result.clicked =
-            !hold && slot != nullptr && slot->pressed && ContainsPoint(config.bounds, input->pos);
-        SetPressed(slot, false);
+        if (slot != nullptr && slot->press_source == PressSource::kPointer) {
+          result.clicked = !hold && slot->pressed && ContainsPoint(config.bounds, input->pos);
+          SetPressSource(slot, PressSource::kNone);
+        }
         break;
       case InputEventType::kKeyDown:
         if (select) {
           if (hold) {
-            SetPressed(slot, true);
+            SetPressSource(slot, PressSource::kKey);
           } else {
             result.clicked = true;
           }
-        }
-        break;
-      case InputEventType::kKeyUp:
-        if (hold && select) {
-          SetPressed(slot, false);
         }
         break;
       case InputEventType::kEncoderClick:
@@ -157,12 +169,12 @@ RangeResult UpdateRange(const RangeConfig& config, WidgetStateSlot* slot,
   RangeResult result{.value = value.Get(), .focused = is_focused};
   const double span = static_cast<double>(config.max_value) - config.min_value;
   if (!std::isfinite(span) || span <= 0 || !config.enabled) {
-    SetPressed(slot, false);
+    SetPressSource(slot, PressSource::kNone);
   } else {
     result.dragging = slot != nullptr && slot->pressed;
     render::Point pos;
     const bool pointer = UpdateRangePointer(config.bounds, input, gesture, pos, result.dragging);
-    SetPressed(slot, result.dragging);
+    SetPressSource(slot, result.dragging ? PressSource::kPointer : PressSource::kNone);
 
     const int steps = is_focused && input != nullptr ? RangeSteps(*input, config.axis) : 0;
     const double step = std::isfinite(config.step) && config.step > 0 ? config.step : 0.0;
