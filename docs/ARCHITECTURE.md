@@ -1,6 +1,6 @@
-# mooncake-ui 架构设计文档（v0.7 基线）
+# mooncake-ui 架构设计文档（v0.8 基线）
 
-> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v0.7 基线**实际架构与接口边界；设计规范见 `docs/DESIGN_SYSTEM.md`，L1 v2 演进蓝图见 `docs/L1_ARCHITECTURE.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
+> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v0.8 基线**实际架构与接口边界；设计规范见 `docs/DESIGN_SYSTEM.md`，L1 v2 演进蓝图见 `docs/L1_ARCHITECTURE.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
 
 ## 1. 核心理念：MCU 优先、做“分层库”不做“全家桶框架”
 
@@ -56,12 +56,13 @@
 +-----------------------------------------------------------------------+
 ```
 
-## 3. 各层已验收核心能力（v0.7 基线）
+## 3. 各层已验收核心能力（v0.8 基线）
 
 ### 3.1 L1：`mcui::render`
 * **多格式缓冲、矩阵与掩码（`types.h`、`matrix.h`、`surface.h`）**：支持 `kRgb565`/`kRgb565Swapped`/`kArgb8888`（预乘 Alpha）/`kAlpha8` 四格式字节步长 `Surface` 与只读 `SurfaceView`（含 `ByteRange`/`ByteSpan` 重叠校验）、2D 仿射变换矩阵 `Matrix2D`、通用行跨度掩码 `IMaskSpanProvider`。
-* **指令流、资源版本与确定性脏区（`draw_cmd.h`、`display_list.h`、`dirty_tracker.h`）**：支持 `kFillRect`、`kRoundRect`、`kLine`、`kArc`、`kText`、`kBlit`、`kAlphaMask` 与统一仿射贴图 `kBlitSurface`；支持 `content_version` 同址更新刷新、`BlendMode`（`kSrcOver`/`kSrc`）、`SampleMode`（`kNearest`/`kBilinear`）与绝对坐标 4×4 Bayer 有序抖动；`DirtyTracker` 支持同下标同 ID 的 O(N) 稳定帧快路径与确定性合并对齐。
-* **光栅、变换栈与字体（`font.h`、`rasterizer.h`、`software_rasterizer.h`、`canvas.h`）**：单精度 `float` SDF 抗锯齿、1/4-bit `BitmapFont`、1/4/8-bit `AlphaMaskAsset`、多格式预乘合成与仿射双线性采样；`Canvas` 内置固定深度裁剪栈 + 8 层变换栈 + `QualityHint`，由 `ClipGuard` 统一锁定与恢复。
+* **指令流、资源版本与确定性脏区（`draw_cmd.h`、`display_list.h`、`dirty_tracker.h`）**：支持 `kFillRect`、`kRoundRect`、`kLine`、`kArc`、`kText`、`kBlit`、`kAlphaMask`、`kBlitSurface`，以及可选矢量指令 `kFillPath`/`kStrokePath`；支持 `content_version` 同址更新刷新、`BlendMode`（`kSrcOver`/`kSrc`）、`SampleMode`（`kNearest`/`kBilinear`）与绝对坐标 4×4 Bayer 有序抖动；`DirtyTracker` 支持同下标同 ID 的 O(N) 稳定帧快路径与确定性合并对齐。
+* **光栅、变换栈与字体（`font.h`、`rasterizer.h`、`software_rasterizer.h`、`canvas.h`）**：单精度 `float` SDF 抗锯齿、1/4-bit `BitmapFont`、1/4/8-bit `AlphaMaskAsset`、多格式预乘合成与仿射双线性采样；`Canvas` 内置固定深度裁剪栈 + 8 层变换栈 + `QualityHint`（开启矢量时含 `Alpha8` 蒙版），由 `ClipGuard` 统一锁定与恢复。
+* **可选有界矢量路径引擎（`MCUI_RENDER_VECTOR`，`vector.h`、`vector_path.cc`、`vector_rasterizer.cc`）**：默认关闭（物理排除源文件、零符号开销）；开启后提供纯 MIT 零堆分配单精度 `float` 8× 子扫描线覆盖度光栅器（先判定局部环绕/奇偶再积分，支持 `PathBuilder`/`PathView`、`FillPath`（`kNonZero`/`kEvenOdd`）、`StrokePath`（Cap/Join/Miter）、`Paint`（纯色/线性渐变/径向渐变/SurfacePattern + 绝对坐标 Bayer 抖动）与 `Alpha8` 矢量蒙版），直出覆盖度至四类目标格式；通过 `IRasterizer::PrepareFrame` 与固定 `VectorScratch` 在首个 `BeginFrame`/`Present` 前完成容量预检（超限返回 `kScratchExhausted`）。
 * **合成调度、离屏渲染与异步 DMA（`display_backend.h`、`compositor.h`）**：支持 `kDirectBuffer`、`kPartialStrip`（对齐切块 + 窄脏区紧密打包直达单次 `pushImageDMA`）与显式离屏 `RenderToSurface`（自动拦截读写内存别名冲突）；`RenderFrame` 返回显式 `RenderStatus`（`kOk`/`kIdle`/`kInvalidConfig`/`kScratchExhausted`）与 `replayed_pixels`；严格遮挡剔除并预置 CMake/Kconfig 模块化开关。
 
 ### 3.2 L2：`mcui::core`
@@ -87,20 +88,20 @@ mooncake-ui/
 ├── Kconfig                       # ESP-IDF L2/L3 裁剪开关
 ├── library.json                  # PlatformIO 库清单
 ├── docs/
-│   ├── ARCHITECTURE.md           # 本文档 (v0.7 现行基线)
+│   ├── ARCHITECTURE.md           # 本文档 (v0.8 现行基线)
 │   ├── L1_ARCHITECTURE.md        # L1 v2 正交渲染引擎演进蓝图
 │   ├── DESIGN_SYSTEM.md          # Balanced Studio 审美规范与 Impeccable 视觉验收规矩
 │   ├── DEVELOPMENT.md            # 本机测试、WASM、OrbStack Docker 与烧录指南
 │   ├── SPEC_PROTOCOL.md          # 跨模型 Spec 协作协议
 │   └── specs/
-│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–13)
-├── include/mooncake_ui/          # render/ (11), core/ (9), kit/ (3)
-├── src/                          # render/ (7), core/ (8), kit/ (3)
+│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–14)
+├── include/mooncake_ui/          # render/ (12), core/ (9), kit/ (3)
+├── src/                          # render/ (9), core/ (8), kit/ (3)
 ├── backends/                     # m5gfx/, headless/, wasm/
 ├── docker/                       # 统一 ESP-IDF v5.4 + PlatformIO Docker 环境
 ├── tools/                        # setup_emsdk.sh, dev_shell.sh, flash_host.sh,
 │                                 # asset_baker/ (bake_font.py, bake_icon.py)
-├── examples/                     # shared/, l1_basic_dial, l1_wasm_dial, l2_headless_panel,
-│                                 # l3_settings_demo, esp_idf_m5unified, pio_m5unified
-└── tests/unit/                   # 11 组零依赖 C++ 单测 + Python 资产烘焙单测
+├── examples/                     # shared/, l1_basic_dial, l1_vector_diagnostics, l1_wasm_dial,
+│                                 # l2_headless_panel, l3_settings_demo, esp_idf_m5unified, pio_m5unified
+└── tests/unit/                   # 12 组零依赖 C++ 单测（含可选 test_vector）+ Python 资产烘焙单测
 ```

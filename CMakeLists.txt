@@ -9,6 +9,11 @@ set(mcui_render_modules
   MCUI_RENDER_CODEC_JPEG
 )
 
+set(mcui_vector_srcs
+  src/render/vector_path.cc
+  src/render/vector_rasterizer.cc
+)
+
 if(ESP_PLATFORM)
   set(mcui_srcs
     src/render/types.cc
@@ -19,6 +24,9 @@ if(ESP_PLATFORM)
     src/render/canvas.cc
     src/render/compositor.cc
   )
+  if(CONFIG_MCUI_RENDER_VECTOR)
+    list(APPEND mcui_srcs ${mcui_vector_srcs})
+  endif()
   if(CONFIG_MCUI_ENABLE_CORE)
     list(APPEND mcui_srcs
       src/core/id.cc
@@ -76,6 +84,9 @@ foreach(module IN LISTS mcui_render_modules)
     target_compile_definitions(mcui_render PUBLIC ${module}=1)
   endif()
 endforeach()
+if(MCUI_RENDER_VECTOR)
+  target_sources(mcui_render PRIVATE ${mcui_vector_srcs})
+endif()
 
 add_library(mcui_core STATIC
   src/core/id.cc
@@ -120,6 +131,11 @@ if(MCUI_BUILD_HEADLESS)
   add_executable(l3_settings_demo examples/l3_settings_demo/main.cc)
   target_link_libraries(l3_settings_demo PRIVATE mcui::kit mcui_headless)
   mcui_compile_settings(l3_settings_demo)
+  if(MCUI_RENDER_VECTOR)
+    add_executable(l1_vector_diagnostics examples/l1_vector_diagnostics/main.cc)
+    target_link_libraries(l1_vector_diagnostics PRIVATE mcui_headless)
+    mcui_compile_settings(l1_vector_diagnostics)
+  endif()
 endif()
 
 option(MCUI_BUILD_WASM "Build the WebAssembly dial example" OFF)
@@ -176,5 +192,11 @@ if(PROJECT_IS_TOP_LEVEL)
     target_link_libraries(test_kit PRIVATE mcui::kit)
     mcui_compile_settings(test_kit)
     add_test(NAME test_kit COMMAND test_kit)
+    if(MCUI_RENDER_VECTOR)
+      add_executable(test_vector tests/unit/test_main.cc tests/unit/test_vector.cc)
+      target_link_libraries(test_vector PRIVATE mcui_headless)
+      mcui_compile_settings(test_vector)
+      add_test(NAME test_vector COMMAND test_vector)
+    endif()
   endif()
 endif()

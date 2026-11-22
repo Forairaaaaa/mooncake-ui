@@ -18,6 +18,45 @@ constexpr bool Equal(Color a, Color b) {
   return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
 }
 
+#if defined(MCUI_RENDER_VECTOR)
+bool EqualPaint(const Paint& a, const Paint& b) {
+  if (a.type != b.type || !Equal(a.color, b.color)) {
+    return false;
+  }
+  switch (a.type) {
+    case PaintType::kSolid:
+      return a.shader.linear == b.shader.linear;
+    case PaintType::kLinearGradient:
+      return a.shader.linear == b.shader.linear;
+    case PaintType::kRadialGradient:
+      return a.shader.radial == b.shader.radial;
+    case PaintType::kPattern:
+      return a.shader.pattern == b.shader.pattern;
+  }
+  return false;
+}
+
+bool EqualVector(const DrawCmd& a, const DrawCmd& b) {
+  const auto& lhs = a.payload.vector_path;
+  const auto& rhs = b.payload.vector_path;
+  const auto& am = lhs.transform;
+  const auto& bm = rhs.transform;
+  const auto& as = lhs.stroke;
+  const auto& bs = rhs.stroke;
+  const auto& ax = lhs.alpha_mask;
+  const auto& bx = rhs.alpha_mask;
+  return lhs.paint_hash == rhs.paint_hash && EqualPaint(lhs.paint, rhs.paint) &&
+         lhs.path.verbs == rhs.path.verbs && lhs.path.points == rhs.path.points &&
+         lhs.path.verb_count == rhs.path.verb_count &&
+         lhs.path.point_count == rhs.path.point_count && am.a == bm.a && am.b == bm.b &&
+         am.c == bm.c && am.d == bm.d && am.tx == bm.tx && am.ty == bm.ty && as.width == bs.width &&
+         as.miter_limit == bs.miter_limit && as.cap == bs.cap && as.join == bs.join &&
+         lhs.fill_rule == rhs.fill_rule && lhs.opacity == rhs.opacity && ax.data == bx.data &&
+         ax.width == bx.width && ax.height == bx.height && ax.stride_bytes == bx.stride_bytes &&
+         ax.format == bx.format && Equal(lhs.alpha_mask_origin, rhs.alpha_mask_origin) &&
+         lhs.alpha_mask_version == rhs.alpha_mask_version;
+}
+#endif
 }
 
 bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
@@ -83,6 +122,11 @@ bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
              left.opacity == right.opacity && lhs.a == rhs.a && lhs.b == rhs.b && lhs.c == rhs.c &&
              lhs.d == rhs.d && lhs.tx == rhs.tx && lhs.ty == rhs.ty;
     }
+#if defined(MCUI_RENDER_VECTOR)
+    case CmdType::kFillPath:
+    case CmdType::kStrokePath:
+      return EqualVector(a, b);
+#endif
   }
   return false;
 }

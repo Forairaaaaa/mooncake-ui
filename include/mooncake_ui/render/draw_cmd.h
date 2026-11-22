@@ -6,6 +6,10 @@
 #include "mooncake_ui/render/surface.h"
 #include "mooncake_ui/render/types.h"
 
+#if defined(MCUI_RENDER_VECTOR)
+#include "mooncake_ui/render/vector.h"
+#endif
+
 namespace mcui::render {
 
 struct BitmapFont;
@@ -19,6 +23,10 @@ enum class CmdType : uint8_t {
   kBlit = 5,
   kAlphaMask = 6,
   kBlitSurface = 7,
+#if defined(MCUI_RENDER_VECTOR)
+  kFillPath = 8,
+  kStrokePath = 9,
+#endif
 };
 
 struct DrawCmd {
@@ -76,6 +84,20 @@ struct DrawCmd {
       SampleMode sample_mode;
       uint8_t opacity;
     } blit_surface;
+#if defined(MCUI_RENDER_VECTOR)
+    struct {
+      PathView path;
+      Paint paint;
+      StrokeStyle stroke;
+      Matrix2D transform;
+      SurfaceView alpha_mask;
+      Point alpha_mask_origin;
+      uint32_t alpha_mask_version;
+      uint64_t paint_hash;
+      FillRule fill_rule;
+      uint8_t opacity;
+    } vector_path;
+#endif
   } payload{};
   uint32_t content_version = 0;
   BlendMode blend_mode = BlendMode::kSrcOver;

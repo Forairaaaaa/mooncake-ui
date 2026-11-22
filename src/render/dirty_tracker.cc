@@ -76,6 +76,19 @@ bool DrawsBefore(const DrawCmd& a, std::size_t a_index, const DrawCmd& b, std::s
   return a.z_layer == b.z_layer ? a_index < b_index : a.z_layer < b.z_layer;
 }
 
+bool UsesCompleteBounds(CmdType type) {
+  switch (type) {
+    case CmdType::kBlitSurface:
+#if defined(MCUI_RENDER_VECTOR)
+    case CmdType::kFillPath:
+    case CmdType::kStrokePath:
+#endif
+      return true;
+    default:
+      return false;
+  }
+}
+
 template <typename AddRect>
 void AddOrderChanges(const DisplayList& prev, const DisplayList& curr, const AddRect& add) {
   for (std::size_t i = 0; i < curr.Count(); ++i) {
@@ -115,9 +128,9 @@ void AddChanges(const DisplayList& prev, const DisplayList& curr, const AddRect&
     const DrawCmd& old = prev.Data()[old_index];
     order_may_change |= static_cast<std::size_t>(old_index) != i || old.z_layer != cmd.z_layer;
     if (!DrawCmdContentEquals(old, cmd)) {
-      if (cmd.dirty_hint.Empty() || old.type == CmdType::kBlitSurface ||
-          cmd.type == CmdType::kBlitSurface || old.content_version != cmd.content_version ||
-          old.blend_mode != cmd.blend_mode || old.dither != cmd.dither) {
+      if (cmd.dirty_hint.Empty() || UsesCompleteBounds(old.type) || UsesCompleteBounds(cmd.type) ||
+          old.content_version != cmd.content_version || old.blend_mode != cmd.blend_mode ||
+          old.dither != cmd.dither) {
         add(old.bounds);
         add(cmd.bounds);
       } else {

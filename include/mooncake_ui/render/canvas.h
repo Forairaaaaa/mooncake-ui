@@ -29,6 +29,11 @@ struct ClipGuard {
   std::size_t saved_min_transform_depth = 0;
   Matrix2D saved_transform{};
   QualityHint saved_quality = QualityHint::kSmooth;
+#if defined(MCUI_RENDER_VECTOR)
+  SurfaceView saved_alpha_mask{};
+  Point saved_alpha_mask_origin{};
+  uint32_t saved_alpha_mask_version = 0;
+#endif
 };
 
 class Canvas {
@@ -84,6 +89,20 @@ class Canvas {
                           BlendMode blend = BlendMode::kSrcOver, bool dither = false,
                           const Rect& dirty_hint = {});
 
+#if defined(MCUI_RENDER_VECTOR)
+  bool SetAlphaMask(const SurfaceView& alpha8_mask, Point origin = {}, uint32_t mask_version = 0);
+  void ClearAlphaMask();
+  bool FillPath(uint32_t id, const PathView& path, const Paint& paint,
+                FillRule fill_rule = FillRule::kNonZero,
+                const Matrix2D& local_transform = Matrix2D::Identity(),
+                uint32_t content_version = 0, BlendMode blend = BlendMode::kSrcOver,
+                uint8_t opacity = 255, bool dither = false, const Rect& dirty_hint = {});
+  bool StrokePath(uint32_t id, const PathView& path, const Paint& paint, const StrokeStyle& stroke,
+                  const Matrix2D& local_transform = Matrix2D::Identity(),
+                  uint32_t content_version = 0, BlendMode blend = BlendMode::kSrcOver,
+                  uint8_t opacity = 255, bool dither = false, const Rect& dirty_hint = {});
+#endif
+
  private:
   struct ClipScope {
     Rect bounds;
@@ -96,6 +115,12 @@ class Canvas {
   Rect GeometryBounds(int left, int top, int right, int bottom) const;
   bool PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src, const Matrix2D& local_transform,
                           SampleMode sample, uint8_t opacity);
+#if defined(MCUI_RENDER_VECTOR)
+  static bool HashVectorPaint(const Paint& paint, uint64_t& hash);
+  bool PushPathCommand(DrawCmd cmd, const PathView& path, const Paint& paint,
+                       const StrokeStyle& stroke, FillRule fill_rule,
+                       const Matrix2D& local_transform, uint8_t opacity);
+#endif
 
   DisplayList& list_;
   Rect viewport_;
@@ -109,6 +134,11 @@ class Canvas {
   std::size_t transform_depth_ = 0;
   std::size_t min_transform_depth_ = 0;
   QualityHint quality_ = QualityHint::kSmooth;
+#if defined(MCUI_RENDER_VECTOR)
+  SurfaceView alpha_mask_{};
+  Point alpha_mask_origin_{};
+  uint32_t alpha_mask_version_ = 0;
+#endif
 };
 
 }

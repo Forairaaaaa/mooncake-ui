@@ -10,6 +10,10 @@
 
 #include "mooncake_ui/render/font.h"
 
+#if defined(MCUI_RENDER_VECTOR)
+#include "mooncake_ui/render/display_list.h"
+#endif
+
 namespace mcui::render {
 namespace {
 
@@ -591,23 +595,31 @@ PremulPixel ReadTexel(const SurfaceView& src, int x, int y) {
   return ReadTexel(src, row, x);
 }
 
+template <bool VectorPattern = false>
+PremulPixel InterpolateTexels(PremulPixel p00, PremulPixel p10, PremulPixel p01, PremulPixel p11,
+                              float dx, float dy) {
+  const auto interpolate = [dx](uint8_t a, uint8_t b) -> float {
+    if constexpr (VectorPattern) {
+      return a + (b - a) * dx;
+    } else {
+      return std::lerp<float>(a, b, dx);
+    }
+  };
+  const auto mix = [&](uint8_t PremulPixel::* channel) {
+    const float top = interpolate(p00.*channel, p10.*channel);
+    const float bottom = interpolate(p01.*channel, p11.*channel);
+    return static_cast<uint8_t>(std::lerp(top, bottom, dy) + 0.5f);
+  };
+  return {mix(&PremulPixel::r), mix(&PremulPixel::g), mix(&PremulPixel::b), mix(&PremulPixel::a)};
+}
+
 PremulPixel SampleBilinear(const SurfaceView& src, PointF p) {
   const float texel_x = p.x - 0.5f;
   const float texel_y = p.y - 0.5f;
   const int x = static_cast<int>(std::floor(texel_x));
   const int y = static_cast<int>(std::floor(texel_y));
-  const float dx = texel_x - x;
-  const float dy = texel_y - y;
-  const auto p00 = ReadTexel(src, x, y);
-  const auto p10 = ReadTexel(src, x + 1, y);
-  const auto p01 = ReadTexel(src, x, y + 1);
-  const auto p11 = ReadTexel(src, x + 1, y + 1);
-  const auto mix = [&](uint8_t PremulPixel::* channel) {
-    const float top = std::lerp<float>(p00.*channel, p10.*channel, dx);
-    const float bottom = std::lerp<float>(p01.*channel, p11.*channel, dx);
-    return static_cast<uint8_t>(std::lerp(top, bottom, dy) + 0.5f);
-  };
-  return {mix(&PremulPixel::r), mix(&PremulPixel::g), mix(&PremulPixel::b), mix(&PremulPixel::a)};
+  return InterpolateTexels(ReadTexel(src, x, y), ReadTexel(src, x + 1, y), ReadTexel(src, x, y + 1),
+                           ReadTexel(src, x + 1, y + 1), texel_x - x, texel_y - y);
 }
 
 struct SurfacePaint {
@@ -693,7 +705,308 @@ void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
     }
   });
 }
+
+#if defined(MCUI_RENDER_VECTOR)
+float Spread(float value, SpreadMode mode) {
+  switch (mode) {
+    case SpreadMode::kClamp:
+      return std::clamp(value, 0.0f, 1.0f);
+    case SpreadMode::kRepeat:
+      return value - floorf(value);
+    case SpreadMode::kReflect: {
+      const float half = value * 0.5f;
+      return 1 - std::abs(2 * (half - floorf(half)) - 1);
+    }
+  }
+  return 0;
 }
+
+int TileIndex(float index, int size, TileMode mode) {
+  if (index >= 0 && index < size) {
+    return static_cast<int>(index);
+  }
+  if (mode == TileMode::kClamp) {
+    return index < 0 ? 0 : size - 1;
+  }
+  const int period = mode == TileMode::kRepeat ? size : size * 2;
+  constexpr float kIntLimit = 0x1p31f;
+  const int remainder = index >= -kIntLimit && index < kIntLimit
+                            ? static_cast<int>(index) % period
+                            : static_cast<int>(fmodf(index, period));
+  const int wrapped = remainder < 0 ? remainder + period : remainder;
+  return wrapped < size ? wrapped : period - 1 - wrapped;
+}
+
+PremulPixel SamplePattern(const SurfacePattern& pattern, float x, float y) {
+  const SurfaceView& src = pattern.surface;
+  if (pattern.sample_mode == SampleMode::kNearest) {
+    return ReadTexel(src, TileIndex(floorf(x), src.width, pattern.tile_x),
+                     TileIndex(floorf(y), src.height, pattern.tile_y));
+  }
+
+  x -= 0.5f;
+  y -= 0.5f;
+  const float left = floorf(x);
+  const float top = floorf(y);
+  const int x0 = TileIndex(left, src.width, pattern.tile_x);
+  const int x1 = TileIndex(left + 1, src.width, pattern.tile_x);
+  const auto* base = static_cast<const uint8_t*>(src.data);
+  const auto row = [&](float index) {
+    return base + static_cast<std::size_t>(TileIndex(index, src.height, pattern.tile_y)) *
+                      src.stride_bytes;
+  };
+  const auto* row0 = row(top);
+  const auto* row1 = row(top + 1);
+  return InterpolateTexels<true>(ReadTexel(src, row0, x0), ReadTexel(src, row0, x1),
+                                ReadTexel(src, row1, x0), ReadTexel(src, row1, x1), x - left,
+                                y - top);
+}
+
+class VectorShader {
+ public:
+  explicit VectorShader(const DrawCmd& cmd) : data_(cmd.payload.vector_path) {}
+
+  bool Prepare() {
+    const auto& paint = data_.paint;
+    switch (paint.type) {
+      case PaintType::kSolid:
+        return true;
+      case PaintType::kLinearGradient: {
+        if (paint.shader.linear == nullptr) {
+          return false;
+        }
+        const auto& gradient = *paint.shader.linear;
+        start_ = gradient.p0;
+        const float dx = gradient.p1.x - start_.x;
+        const float dy = gradient.p1.y - start_.y;
+        if (dx != 0 || dy != 0) {
+          const float scale = std::max(std::abs(dx), std::abs(dy));
+          const bool large = !std::isfinite(scale);
+          const float sx = large ? gradient.p1.x * 0.5f - start_.x * 0.5f : dx;
+          const float sy = large ? gradient.p1.y * 0.5f - start_.y * 0.5f : dy;
+          linear_scale_ = std::max(std::abs(sx), std::abs(sy));
+          const float nx = sx / linear_scale_;
+          const float ny = sy / linear_scale_;
+          const float factor = (large ? 0.5f : 1.0f) / (nx * nx + ny * ny);
+          dx_ = nx * factor;
+          dy_ = ny * factor;
+          inverse_scale_ = 1.0f / linear_scale_;
+        }
+        return InitGradient(gradient) && Invert(gradient.local_transform);
+      }
+      case PaintType::kRadialGradient: {
+        if (paint.shader.radial == nullptr) {
+          return false;
+        }
+        const auto& gradient = *paint.shader.radial;
+        start_ = gradient.center;
+        radial_radius_ = gradient.radius;
+        inverse_radius_ = radial_radius_ > 0 ? 1.0f / radial_radius_ : 0;
+        return InitGradient(gradient) && Invert(gradient.local_transform);
+      }
+      case PaintType::kPattern:
+        return paint.shader.pattern != nullptr && paint.shader.pattern->surface.Valid() &&
+               Invert(paint.shader.pattern->local_transform);
+    }
+    return false;
+  }
+
+  void Put(const RasterArea<false>& area, uint8_t* pixels, int first, int x, int y,
+           uint8_t coverage) const {
+    const PaintType type = data_.paint.type;
+    if (type == PaintType::kSolid) {
+      area.PutColor(pixels, x - first, x, y, WithCoverage(data_.paint.color, coverage));
+      return;
+    }
+    const PointF sample_point = inverse_.TransformPoint({x + 0.5f, y + 0.5f});
+    if (type == PaintType::kPattern) {
+      if (std::isfinite(sample_point.x) && std::isfinite(sample_point.y)) {
+        const auto sample =
+            SamplePattern(*data_.paint.shader.pattern, sample_point.x, sample_point.y)
+                .Scale(coverage);
+        PutPremulPixel(area.Advance(pixels, x - first), area.target.format, area.blend, area.dither,
+                       x, y, sample);
+      }
+      return;
+    }
+    const Color color = GradientColor(type, sample_point.x - start_.x, sample_point.y - start_.y);
+    area.PutColor(pixels, x - first, x, y, WithCoverage(color, coverage));
+  }
+
+ private:
+  bool Invert(const Matrix2D& local) {
+    return Matrix2D::Multiply(data_.transform, local).Invert(inverse_);
+  }
+
+  template <typename Gradient>
+  bool InitGradient(const Gradient& gradient) {
+    stop_count_ = gradient.stop_count;
+    spread_ = gradient.spread;
+    if (stop_count_ < 2 || stop_count_ > LinearGradient::kMaxStops) {
+      return false;
+    }
+    for (std::size_t i = 0; i < stop_count_; ++i) {
+      GradientStop stop = gradient.stops[i];
+      if (!std::isfinite(stop.offset)) {
+        return false;
+      }
+      stop.offset = std::clamp(stop.offset, 0.0f, 1.0f);
+      std::size_t j = i;
+      for (; j > 0 && stops_[j - 1].offset > stop.offset; --j) {
+        stops_[j] = stops_[j - 1];
+      }
+      stops_[j] = stop;
+    }
+    for (std::size_t i = 1; i < stop_count_; ++i) {
+      const float span = stops_[i].offset - stops_[i - 1].offset;
+      inverse_stop_spans_[i] = span > 0 ? 1.0f / span : 0;
+    }
+    return true;
+  }
+
+  Color GradientColor(PaintType type, float x, float y) const {
+    const bool linear = type == PaintType::kLinearGradient;
+    if (linear ? linear_scale_ == 0 : radial_radius_ <= 0) {
+      return stops_[stop_count_ - 1].color;
+    }
+    float value;
+    if (linear) {
+      const float projected = dx_ * x + dy_ * y;
+      value =
+          std::isfinite(inverse_scale_) ? projected * inverse_scale_ : projected / linear_scale_;
+    } else {
+      const float squared = x * x + y * y;
+      const float distance = squared > 0 && std::isfinite(squared) ? sqrtf(squared) : hypotf(x, y);
+      value =
+          std::isfinite(inverse_radius_) ? distance * inverse_radius_ : distance / radial_radius_;
+    }
+    const float t = Spread(value, spread_);
+    if (t < stops_[0].offset) {
+      return stops_[0].color;
+    }
+    for (std::size_t i = 1; i < stop_count_; ++i) {
+      if (t < stops_[i].offset) {
+        const auto& lower = stops_[i - 1];
+        const auto& upper = stops_[i];
+        const float delta = t - lower.offset;
+        const float inv_span = inverse_stop_spans_[i];
+        const float fraction =
+            std::isfinite(inv_span) ? delta * inv_span : delta / (upper.offset - lower.offset);
+        const auto lerp = [fraction](uint8_t a, uint8_t b) {
+          return static_cast<uint8_t>(a + (b - a) * fraction + 0.5f);
+        };
+        return {lerp(lower.color.r, upper.color.r), lerp(lower.color.g, upper.color.g),
+                lerp(lower.color.b, upper.color.b), lerp(lower.color.a, upper.color.a)};
+      }
+    }
+    return stops_[stop_count_ - 1].color;
+  }
+
+  const decltype(DrawCmd::payload.vector_path)& data_;
+  Matrix2D inverse_{};
+  GradientStop stops_[LinearGradient::kMaxStops]{};
+  float inverse_stop_spans_[LinearGradient::kMaxStops]{};
+  std::size_t stop_count_ = 0;
+  SpreadMode spread_ = SpreadMode::kClamp;
+  PointF start_{};
+  float dx_ = 0;
+  float dy_ = 0;
+  float linear_scale_ = 0;
+  float inverse_scale_ = 0;
+  float radial_radius_ = 0;
+  float inverse_radius_ = 0;
+};
+
+struct VectorPaintRows {
+  const RasterArea<false>& area;
+  const DrawCmd& cmd;
+  const VectorShader& shader;
+
+  void PaintRow(int left, int right, int y, const float* coverage) const {
+    const auto& data = cmd.payload.vector_path;
+    const auto* mask_row = data.alpha_mask.data != nullptr
+                               ? data.alpha_mask.RowBytes(y - data.alpha_mask_origin.y)
+                               : nullptr;
+    area.VisitRows(left, y, right, y + 1, [&](uint8_t* row, int first, int last, int screen_y) {
+      for (int x = first; x < last; ++x) {
+        const float cov = coverage[x - left];
+        if (cov <= 0) {
+          continue;
+        }
+        uint8_t alpha = static_cast<uint8_t>(std::min(cov, 1.0f) * 255 + 0.5f);
+        if (data.opacity != 255) {
+          alpha = ScaleChannel(alpha, data.opacity);
+        }
+        if (mask_row != nullptr) {
+          alpha = ScaleChannel(alpha, mask_row[x - data.alpha_mask_origin.x]);
+        }
+        if (alpha != 0) {
+          shader.Put(area, row, first, x, screen_y, alpha);
+        }
+      }
+    });
+  }
+};
+#endif
+
+}
+
+#if defined(MCUI_RENDER_VECTOR)
+void SoftwareRasterizer::SetVectorScratch(VectorScratch scratch) {
+  vector_scratch_ = scratch;
+  last_vector_scratch_peak_bytes_ = 0;
+}
+
+std::size_t SoftwareRasterizer::VectorScratchCapacityBytes() const {
+  return vector_scratch_.Valid() ? vector_scratch_.size_bytes : 0;
+}
+
+std::size_t SoftwareRasterizer::LastVectorScratchPeakBytes() const {
+  return last_vector_scratch_peak_bytes_;
+}
+
+RenderStatus SoftwareRasterizer::PrepareFrame(const DisplayList& list, const Rect& viewport) {
+  last_vector_scratch_peak_bytes_ = 0;
+  for (std::size_t i = 0; i < list.Count(); ++i) {
+    const DrawCmd& cmd = list.Data()[i];
+    if ((cmd.type != CmdType::kFillPath && cmd.type != CmdType::kStrokePath) ||
+        viewport.Intersect(cmd.clip).Intersect(cmd.bounds).Empty()) {
+      continue;
+    }
+    if (!vector_scratch_.Valid() || !MeasureVectorScratch(cmd, viewport)) {
+      return RenderStatus::kScratchExhausted;
+    }
+  }
+  return RenderStatus::kOk;
+}
+
+void SoftwareRasterizer::DrawVector(const Surface& target, Point origin, const Rect& clip,
+                                    const DrawCmd& cmd, const IMaskSpanProvider* mask) {
+  if (!target.Valid()) {
+    return;
+  }
+  const auto& data = cmd.payload.vector_path;
+  Rect visible =
+      clip.Intersect(cmd.clip).Intersect({origin.x, origin.y, target.width, target.height});
+  if (data.alpha_mask.data != nullptr) {
+    if (data.alpha_mask.format != PixelFormat::kAlpha8 || !data.alpha_mask.Valid()) {
+      return;
+    }
+    visible = visible.Intersect({data.alpha_mask_origin.x, data.alpha_mask_origin.y,
+                                 data.alpha_mask.width, data.alpha_mask.height});
+  }
+  VectorShader shader(cmd);
+  if (visible.Empty() || data.opacity == 0 || !shader.Prepare()) {
+    return;
+  }
+  const RasterArea<false> area{target, origin, visible, mask, cmd.blend_mode, cmd.dither};
+  VectorPaintRows paint{area, cmd, shader};
+  RasterizeVector(
+      cmd, visible, &paint, [](void* context, int left, int right, int y, const float* coverage) {
+        static_cast<const VectorPaintRows*>(context)->PaintRow(left, right, y, coverage);
+      });
+}
+#endif
 
 void SoftwareRasterizer::FillRectRaw(const Surface& target, const Point& target_origin,
                                      const Rect& clip_screen, Color color,
@@ -713,6 +1026,12 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
   if (clip.Empty()) {
     return;
   }
+#if defined(MCUI_RENDER_VECTOR)
+  if (cmd.type == CmdType::kFillPath || cmd.type == CmdType::kStrokePath) {
+    DrawVector(target, target_origin, clip, cmd, mask);
+    return;
+  }
+#endif
   const auto draw = [&]<bool Legacy>(const RasterArea<Legacy>& area) {
     switch (cmd.type) {
       case CmdType::kFillRect:
@@ -771,6 +1090,11 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
           DrawBlitSurface(area, cmd);
         }
         break;
+#if defined(MCUI_RENDER_VECTOR)
+      case CmdType::kFillPath:
+      case CmdType::kStrokePath:
+        break;
+#endif
     }
   };
   if (BytesPerPixel(target.format) == 2 && cmd.blend_mode == BlendMode::kSrcOver && !cmd.dither &&

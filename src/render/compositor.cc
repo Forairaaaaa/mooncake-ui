@@ -60,6 +60,10 @@ bool Covers(const DrawCmd& cmd, const Rect& area) {
     case CmdType::kArc:
     case CmdType::kText:
     case CmdType::kAlphaMask:
+#if defined(MCUI_RENDER_VECTOR)
+    case CmdType::kFillPath:
+    case CmdType::kStrokePath:
+#endif
       return false;
   }
   return false;
@@ -144,6 +148,15 @@ ByteRange SourceBytes(const DrawCmd& cmd) {
     }
     case CmdType::kBlitSurface:
       return cmd.payload.blit_surface.src.ByteSpan();
+#if defined(MCUI_RENDER_VECTOR)
+    case CmdType::kFillPath:
+    case CmdType::kStrokePath: {
+      const auto& paint = cmd.payload.vector_path.paint;
+      return paint.type == PaintType::kPattern && paint.shader.pattern != nullptr
+                 ? paint.shader.pattern->surface.ByteSpan()
+                 : ByteRange{};
+    }
+#endif
     case CmdType::kText: {
       const BitmapFont* font = cmd.payload.text.font;
       if (font == nullptr || font->bitmap_data == nullptr) {
@@ -252,7 +265,15 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
     InvalidateAll();
     return {.status = RenderStatus::kInvalidConfig};
   }
-  const DirtyResult dirty = dirty_tracker_.Compute(prev_, curr, caps);
+  DirtyTracker pending_dirty = dirty_tracker_;
+  const DirtyResult dirty = pending_dirty.Compute(prev_, curr, caps);
+  if (dirty.count != 0) {
+    const RenderStatus status = rasterizer_.PrepareFrame(curr, {0, 0, caps.width, caps.height});
+    if (status != RenderStatus::kOk) {
+      return {.status = status};
+    }
+  }
+  dirty_tracker_ = pending_dirty;
   if (dirty.count == 0 && SameCommands(prev_, curr)) {
     return {.status = RenderStatus::kIdle};
   }
@@ -302,11 +323,22 @@ RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
     return RenderStatus::kInvalidConfig;
   }
   for (std::size_t i = 0; i < list.Count(); ++i) {
-    if (target_bytes.Overlaps(SourceBytes(list.Data()[i]))) {
+    const DrawCmd& cmd = list.Data()[i];
+    if (target_bytes.Overlaps(SourceBytes(cmd))) {
       return RenderStatus::kInvalidConfig;
     }
+#if defined(MCUI_RENDER_VECTOR)
+    if ((cmd.type == CmdType::kFillPath || cmd.type == CmdType::kStrokePath) &&
+        target_bytes.Overlaps(cmd.payload.vector_path.alpha_mask.ByteSpan())) {
+      return RenderStatus::kInvalidConfig;
+    }
+#endif
   }
   const Rect bounds{0, 0, target.width, target.height};
+  const RenderStatus status = rasterizer.PrepareFrame(list, bounds);
+  if (status != RenderStatus::kOk) {
+    return status;
+  }
   if (clear) {
     const DrawCmd cmd{
         .bounds = bounds, .clip = bounds, .color = clear_color, .blend_mode = BlendMode::kSrc};

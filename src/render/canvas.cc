@@ -1,8 +1,10 @@
 #include "mooncake_ui/render/canvas.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <memory>
+#include <utility>
 
 namespace mcui::render {
 namespace {
@@ -58,6 +60,11 @@ ClipGuard Canvas::EnterClipScope(const Rect& clip) {
     guard.saved_min_transform_depth = min_transform_depth_;
     guard.saved_transform = transform_;
     guard.saved_quality = quality_;
+#if defined(MCUI_RENDER_VECTOR)
+    guard.saved_alpha_mask = alpha_mask_;
+    guard.saved_alpha_mask_origin = alpha_mask_origin_;
+    guard.saved_alpha_mask_version = alpha_mask_version_;
+#endif
     min_clip_depth_ = clip_depth_;
     min_transform_depth_ = transform_depth_;
   }
@@ -76,6 +83,11 @@ void Canvas::ExitClipScope(const ClipGuard& guard) {
   min_transform_depth_ = guard.saved_min_transform_depth;
   transform_ = guard.saved_transform;
   quality_ = guard.saved_quality;
+#if defined(MCUI_RENDER_VECTOR)
+  alpha_mask_ = guard.saved_alpha_mask;
+  alpha_mask_origin_ = guard.saved_alpha_mask_origin;
+  alpha_mask_version_ = guard.saved_alpha_mask_version;
+#endif
 }
 
 bool Canvas::PushTransform(const Matrix2D& matrix) {
@@ -292,6 +304,127 @@ bool Canvas::AlphaMaskTransform(uint32_t id, const SurfaceView& alpha8_src,
   cmd.dither = dither;
   return PushSurfaceCommand(cmd, alpha8_src, local_transform, sample, 255);
 }
+
+#if defined(MCUI_RENDER_VECTOR)
+namespace {
+
+Rect VectorBounds(RectF bounds, const Matrix2D& matrix, float outset, Rect clip) {
+  if (clip.Empty()) {
+    return {};
+  }
+  const float x0 = bounds.left - outset;
+  const float x1 = bounds.right + outset;
+  const float y0 = bounds.top - outset;
+  const float y1 = bounds.bottom + outset;
+  const auto range = [](float factor, float min, float max) {
+    return factor == 0 ? std::pair{0.0f, 0.0f} : std::minmax({factor * min, factor * max});
+  };
+  const auto axis = [&](float a, float b, float translation, int start, int end) {
+    const auto [lo_x, hi_x] = range(a, x0, x1);
+    const auto [lo_y, hi_y] = range(b, y0, y1);
+    const float first = floorf(lo_x + lo_y + translation) - 1;
+    const float last = ceilf(hi_x + hi_y + translation) + 1;
+    if (std::isnan(first) || std::isnan(last)) {
+      return std::pair{start, end};
+    }
+    const auto clamp = [&](float value) {
+      return static_cast<int>(
+          std::clamp(value, static_cast<float>(start), static_cast<float>(end)));
+    };
+    return std::pair{clamp(first), clamp(last)};
+  };
+  const auto [left, right] = axis(matrix.a, matrix.c, matrix.tx, clip.x, clip.x + clip.width);
+  const auto [top, bottom] = axis(matrix.b, matrix.d, matrix.ty, clip.y, clip.y + clip.height);
+  if (left >= right || top >= bottom || left > std::numeric_limits<int16_t>::max() ||
+      top > std::numeric_limits<int16_t>::max()) {
+    return {};
+  }
+  return {static_cast<int16_t>(left), static_cast<int16_t>(top), static_cast<int16_t>(right - left),
+          static_cast<int16_t>(bottom - top)};
+}
+
+}
+
+bool Canvas::SetAlphaMask(const SurfaceView& alpha8_mask, Point origin, uint32_t mask_version) {
+  if (alpha8_mask.format != PixelFormat::kAlpha8 || !alpha8_mask.Valid()) {
+    return false;
+  }
+  alpha_mask_ = alpha8_mask;
+  alpha_mask_origin_ = origin;
+  alpha_mask_version_ = mask_version;
+  return true;
+}
+
+void Canvas::ClearAlphaMask() {
+  alpha_mask_ = {};
+  alpha_mask_origin_ = {};
+  alpha_mask_version_ = 0;
+}
+
+bool Canvas::FillPath(uint32_t id, const PathView& path, const Paint& paint, FillRule fill_rule,
+                      const Matrix2D& local_transform, uint32_t content_version, BlendMode blend,
+                      uint8_t opacity, bool dither, const Rect& dirty_hint) {
+  if (fill_rule > FillRule::kEvenOdd) {
+    return false;
+  }
+  DrawCmd cmd = MakeCommand(id, CmdType::kFillPath, {}, {}, dirty_hint);
+  cmd.content_version = content_version;
+  cmd.blend_mode = blend;
+  cmd.dither = dither;
+  return PushPathCommand(cmd, path, paint, {}, fill_rule, local_transform, opacity);
+}
+
+bool Canvas::StrokePath(uint32_t id, const PathView& path, const Paint& paint,
+                        const StrokeStyle& stroke, const Matrix2D& local_transform,
+                        uint32_t content_version, BlendMode blend, uint8_t opacity, bool dither,
+                        const Rect& dirty_hint) {
+  if (!std::isfinite(stroke.width) || stroke.width <= 0 || !std::isfinite(stroke.miter_limit) ||
+      stroke.miter_limit < 1 || stroke.cap > LineCap::kSquare || stroke.join > LineJoin::kBevel) {
+    return false;
+  }
+  DrawCmd cmd = MakeCommand(id, CmdType::kStrokePath, {}, {}, dirty_hint);
+  cmd.content_version = content_version;
+  cmd.blend_mode = blend;
+  cmd.dither = dither;
+  return PushPathCommand(cmd, path, paint, stroke, FillRule::kNonZero, local_transform, opacity);
+}
+
+bool Canvas::PushPathCommand(DrawCmd cmd, const PathView& path, const Paint& paint,
+                             const StrokeStyle& stroke, FillRule fill_rule,
+                             const Matrix2D& local_transform, uint8_t opacity) {
+  const Matrix2D transform = Matrix2D::Multiply(transform_, local_transform);
+  uint64_t paint_hash = 0;
+  if (!transform.IsFinite() || !path.Valid() || !HashVectorPaint(paint, paint_hash) ||
+      cmd.blend_mode > BlendMode::kSrc) {
+    return false;
+  }
+  Matrix2D inverse;
+  if (opacity == 0 || !transform.Invert(inverse)) {
+    return true;
+  }
+
+  float outset = 0;
+  if (cmd.type == CmdType::kStrokePath) {
+    const float join_extent = stroke.join == LineJoin::kMiter ? stroke.miter_limit : 1.42f;
+    const float cap_extent = stroke.cap == LineCap::kSquare ? 1.42f : 1.0f;
+    outset = stroke.width * 0.5f * std::max(join_extent, cap_extent);
+  }
+  Rect clip = ClipBounds().Intersect(cmd.clip);
+  if (alpha_mask_.data != nullptr) {
+    clip = clip.Intersect(
+        {alpha_mask_origin_.x, alpha_mask_origin_.y, alpha_mask_.width, alpha_mask_.height});
+  }
+  cmd.bounds = VectorBounds(path.ComputeBounds(), transform, outset, clip);
+  if (cmd.bounds.Empty()) {
+    return true;
+  }
+  std::construct_at(&cmd.payload.vector_path,
+                    decltype(cmd.payload.vector_path){path, paint, stroke, transform, alpha_mask_,
+                                                      alpha_mask_origin_, alpha_mask_version_,
+                                                      paint_hash, fill_rule, opacity});
+  return list_.Push(cmd);
+}
+#endif
 
 bool Canvas::PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src,
                                 const Matrix2D& local_transform, SampleMode sample,
