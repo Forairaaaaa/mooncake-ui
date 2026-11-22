@@ -10,9 +10,12 @@
 
 #include "mooncake_ui/render/font.h"
 
-#if defined(MCUI_RENDER_VECTOR)
+#if defined(MCUI_RENDER_VECTOR) || defined(MCUI_RENDER_TTF)
 #include "mooncake_ui/render/display_list.h"
 #endif
+
+#include "pixel_encoding.h"
+#include "ttf_internal.h"
 
 namespace mcui::render {
 #if defined(MCUI_RENDER_EFFECTS)
@@ -107,9 +110,8 @@ void PutLegacyPixel(uint16_t& pixel, Color color, bool swapped) {
   pixel = swapped ? color.ToRgb565Swapped() : color.ToRgb565();
 }
 
-constexpr uint8_t ScaleChannel(int value, int alpha) {
-  return static_cast<uint8_t>((value * alpha + 127) / 255);
-}
+using detail::Quantize;
+using detail::ScaleChannel;
 
 struct PremulPixel {
   uint8_t r;
@@ -149,19 +151,6 @@ Pixel ReadPixel(const uint8_t* address) {
 template <typename Pixel>
 void StorePixel(uint8_t* address, Pixel value) {
   std::memcpy(address, &value, sizeof(value));
-}
-
-uint16_t Quantize(Color color, PixelFormat format, int x, int y, bool dither) {
-  if (dither) {
-    constexpr uint8_t kBayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
-    const int threshold = kBayer[y & 3][x & 3];
-    const auto bias = [threshold](int channel, int step) {
-      return static_cast<uint8_t>(std::min(255, channel + (threshold * step) / 16));
-    };
-    color = {bias(color.r, 8), bias(color.g, 4), bias(color.b, 8), color.a};
-  }
-  const uint16_t quantized = color.ToRgb565();
-  return format == PixelFormat::kRgb565Swapped ? SwapBytes(quantized) : quantized;
 }
 
 #if defined(MCUI_RENDER_EFFECTS)
@@ -1059,9 +1048,17 @@ std::size_t SoftwareRasterizer::VectorScratchCapacityBytes() const {
 std::size_t SoftwareRasterizer::LastVectorScratchPeakBytes() const {
   return last_vector_scratch_peak_bytes_;
 }
+#endif
 
+#if defined(MCUI_RENDER_VECTOR) || defined(MCUI_RENDER_TTF)
 RenderStatus SoftwareRasterizer::PrepareFrame(const DisplayList& list, const Rect& viewport) {
+#if defined(MCUI_RENDER_VECTOR)
   last_vector_scratch_peak_bytes_ = 0;
+#endif
+#if defined(MCUI_RENDER_TTF)
+  last_ttf_scratch_peak_bytes_ = 0;
+#endif
+#if defined(MCUI_RENDER_VECTOR)
   for (std::size_t i = 0; i < list.Count(); ++i) {
     const DrawCmd& cmd = list.Data()[i];
     if ((cmd.type != CmdType::kFillPath && cmd.type != CmdType::kStrokePath) ||
@@ -1072,9 +1069,32 @@ RenderStatus SoftwareRasterizer::PrepareFrame(const DisplayList& list, const Rec
       return RenderStatus::kScratchExhausted;
     }
   }
+#endif
+#if defined(MCUI_RENDER_TTF)
+  bool cache_started = false;
+  for (std::size_t i = 0; i < list.Count(); ++i) {
+    const DrawCmd& cmd = list.Data()[i];
+    if (cmd.type != CmdType::kTtfText ||
+        viewport.Intersect(cmd.clip).Intersect(cmd.bounds).Empty()) {
+      continue;
+    }
+    if (!cache_started) {
+      if (ttf_cache_ == nullptr || !ttf_cache_->Valid() || !ttf_scratch_.Valid()) {
+        return RenderStatus::kScratchExhausted;
+      }
+      ttf_cache_->BeginFrame();
+      cache_started = true;
+    }
+    if (!PrepareTtfText(cmd)) {
+      return RenderStatus::kScratchExhausted;
+    }
+  }
+#endif
   return RenderStatus::kOk;
 }
+#endif
 
+#if defined(MCUI_RENDER_VECTOR)
 void SoftwareRasterizer::DrawVector(const Surface& target, Point origin, const Rect& clip,
                                     const DrawCmd& cmd, const IMaskSpanProvider* mask) {
   if (!target.Valid()) {
@@ -1112,6 +1132,51 @@ void SoftwareRasterizer::DrawVector(const Surface& target, Point origin, const R
 }
 #endif
 
+#if defined(MCUI_RENDER_TTF)
+void SoftwareRasterizer::DrawTtfText(const Surface& target, Point origin, const Rect& clip,
+                                     const DrawCmd& cmd, const IMaskSpanProvider* mask) {
+  if (ttf_cache_ == nullptr || !ttf_cache_->Valid()) {
+    return;
+  }
+  const auto& text = cmd.payload.ttf_text;
+  if (text.font == nullptr || !text.font->Valid() || text.utf8 == nullptr) {
+    return;
+  }
+  const RasterArea<false> area{target, origin,         clip.Intersect(cmd.clip),
+                               mask,   cmd.blend_mode, cmd.dither};
+#if defined(MCUI_RENDER_EFFECTS)
+  const bool paint_zero_coverage = BlendsZeroCoverage(cmd.blend_mode);
+#else
+  constexpr bool paint_zero_coverage = false;
+#endif
+  detail::TtfGlyphRun run(*text.font, text.utf8, text.text_len, text.size_px_x4 * 0.25f,
+                          text.origin);
+  detail::TtfPlacement glyph;
+  while (run.Next(glyph)) {
+    if (glyph.width <= 0 || glyph.height <= 0) {
+      continue;
+    }
+    const auto* slot =
+        ttf_cache_->Find(text.font_id, text.font_version, glyph.glyph, text.size_px_x4);
+    if (slot == nullptr || !slot->pinned) {
+      continue;
+    }
+    const auto* bitmap = ttf_cache_->SlotPixels(slot - ttf_cache_->slots_);
+    area.VisitRows(glyph.x, glyph.y, glyph.x + slot->width, glyph.y + slot->height,
+                   [&](uint8_t* pixels, int first, int last, int y) {
+                     const auto* row =
+                         bitmap + (y - glyph.y) * std::size_t{ttf_cache_->CellWidth()};
+                     for (int x = first; x < last; ++x) {
+                       const auto coverage = row[x - glyph.x];
+                       if (coverage != 0 || paint_zero_coverage) {
+                         area.PutColor(pixels, x - first, x, y, WithCoverage(cmd.color, coverage));
+                       }
+                     }
+                   });
+  }
+}
+#endif
+
 void SoftwareRasterizer::FillRectRaw(const Surface& target, const Point& target_origin,
                                      const Rect& clip_screen, Color color,
                                      const IMaskSpanProvider* mask) {
@@ -1130,6 +1195,12 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
   if (clip.Empty()) {
     return;
   }
+#if defined(MCUI_RENDER_TTF)
+  if (cmd.type == CmdType::kTtfText) {
+    DrawTtfText(target, target_origin, clip, cmd, mask);
+    return;
+  }
+#endif
 #if defined(MCUI_RENDER_VECTOR)
   if (cmd.type == CmdType::kFillPath || cmd.type == CmdType::kStrokePath) {
     DrawVector(target, target_origin, clip, cmd, mask);
@@ -1194,6 +1265,10 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
           DrawBlitSurface(area, cmd);
         }
         break;
+#if defined(MCUI_RENDER_TTF)
+      case CmdType::kTtfText:
+        break;
+#endif
 #if defined(MCUI_RENDER_VECTOR)
       case CmdType::kFillPath:
       case CmdType::kStrokePath:

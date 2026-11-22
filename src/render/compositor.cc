@@ -6,6 +6,9 @@
 #include <limits>
 
 #include "mooncake_ui/render/font.h"
+#if defined(MCUI_RENDER_TTF)
+#include "mooncake_ui/render/ttf.h"
+#endif
 
 namespace mcui::render {
 namespace {
@@ -60,6 +63,9 @@ bool Covers(const DrawCmd& cmd, const Rect& area) {
     case CmdType::kLine:
     case CmdType::kArc:
     case CmdType::kText:
+#if defined(MCUI_RENDER_TTF)
+    case CmdType::kTtfText:
+#endif
     case CmdType::kAlphaMask:
 #if defined(MCUI_RENDER_EFFECTS)
     case CmdType::kCustomPass:
@@ -143,6 +149,13 @@ void DrawTile(IRasterizer& rasterizer, const DisplayList& list, const DrawPlan& 
   Replay(rasterizer, list, plan, target, origin, tile, mask, &replayed_pixels);
 }
 
+ByteRange RawBytes(const void* data, std::size_t size) {
+  const auto base = reinterpret_cast<std::uintptr_t>(data);
+  return data != nullptr && size <= std::numeric_limits<std::uintptr_t>::max() - base
+             ? ByteRange{base, base + size}
+             : ByteRange{};
+}
+
 ByteRange SourceBytes(const DrawCmd& cmd) {
   switch (cmd.type) {
     case CmdType::kBlit: {
@@ -172,15 +185,14 @@ ByteRange SourceBytes(const DrawCmd& cmd) {
 #endif
     case CmdType::kText: {
       const BitmapFont* font = cmd.payload.text.font;
-      if (font == nullptr || font->bitmap_data == nullptr) {
-        return {};
-      }
-      const auto base = reinterpret_cast<std::uintptr_t>(font->bitmap_data);
-      if (font->bitmap_size > std::numeric_limits<std::uintptr_t>::max() - base) {
-        return {};
-      }
-      return {base, base + font->bitmap_size};
+      return font == nullptr ? ByteRange{} : RawBytes(font->bitmap_data, font->bitmap_size);
     }
+#if defined(MCUI_RENDER_TTF)
+    case CmdType::kTtfText: {
+      const auto* font = cmd.payload.ttf_text.font;
+      return font == nullptr ? ByteRange{} : RawBytes(font->Data(), font->DataSize());
+    }
+#endif
     case CmdType::kFillRect:
     case CmdType::kRoundRect:
     case CmdType::kLine:
@@ -191,6 +203,19 @@ ByteRange SourceBytes(const DrawCmd& cmd) {
       return {};
   }
   return {};
+}
+
+bool SourceOverlaps(const DrawCmd& cmd, ByteRange bytes) {
+#if defined(MCUI_RENDER_TTF)
+  if (cmd.type == CmdType::kTtfText) {
+    const auto& text = cmd.payload.ttf_text;
+    if (bytes.Overlaps(RawBytes(text.font, sizeof(TtfFont))) ||
+        bytes.Overlaps(RawBytes(text.utf8, text.text_len))) {
+      return true;
+    }
+  }
+#endif
+  return bytes.Overlaps(SourceBytes(cmd));
 }
 
 bool CanRender(const CompositorConfig& config, const DisplayCaps& caps, Size alignment) {
@@ -281,7 +306,7 @@ ByteRange EffectsRange(EffectsScratch scratch) {
 bool ScratchOverlapsSources(const DisplayList& list, ByteRange scratch) {
   for (std::size_t i = 0; i < list.Count(); ++i) {
     const DrawCmd& cmd = list.Data()[i];
-    if (scratch.Overlaps(SourceBytes(cmd))) {
+    if (SourceOverlaps(cmd, scratch)) {
       return true;
     }
 #if defined(MCUI_RENDER_VECTOR)
@@ -843,7 +868,7 @@ RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
   }
   for (std::size_t i = 0; i < list.Count(); ++i) {
     const DrawCmd& cmd = list.Data()[i];
-    if (target_bytes.Overlaps(SourceBytes(cmd))) {
+    if (SourceOverlaps(cmd, target_bytes)) {
       return RenderStatus::kInvalidConfig;
     }
 #if defined(MCUI_RENDER_VECTOR)

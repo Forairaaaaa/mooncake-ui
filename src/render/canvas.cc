@@ -2,14 +2,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <utility>
 
+#include "ttf_internal.h"
+
 namespace mcui::render {
 namespace {
 
-#if defined(MCUI_RENDER_EFFECTS) || defined(MCUI_RENDER_VECTOR)
+#if defined(MCUI_RENDER_EFFECTS) || defined(MCUI_RENDER_VECTOR) || defined(MCUI_RENDER_TTF)
 constexpr bool ValidBlend(BlendMode blend) {
 #if defined(MCUI_RENDER_EFFECTS)
   return blend <= BlendMode::kSrcIn;
@@ -247,6 +250,56 @@ bool Canvas::Text(uint32_t id, Point origin, const char* str, const BitmapFont& 
   std::construct_at(&cmd.payload.text, text);
   return !bounds.Empty() && list_.Push(cmd);
 }
+
+#if defined(MCUI_RENDER_TTF)
+bool Canvas::TextTtf(uint32_t id, Point origin, const char* utf8, const TtfFont& font,
+                     float size_px, Color color, uint32_t content_version, BlendMode blend,
+                     bool dither, const Rect& dirty_hint) {
+  if (utf8 == nullptr || !font.Valid() || !std::isfinite(size_px) || size_px <= 0 ||
+      !ValidBlend(blend)) {
+    return false;
+  }
+  const auto length = std::strlen(utf8);
+  if (length == 0) {
+    return true;
+  }
+  const auto quantized =
+      static_cast<uint16_t>(std::lround(std::clamp(size_px * 4.0f, 1.0f, 65535.0f)));
+  detail::TtfGlyphRun run(font, utf8, length, quantized * 0.25f, origin);
+  detail::TtfPlacement glyph;
+  int left = std::numeric_limits<int>::max();
+  int top = left;
+  int right = std::numeric_limits<int>::min();
+  int bottom = right;
+  while (run.Next(glyph)) {
+    if (glyph.width > 0 && glyph.height > 0) {
+      left = std::min(left, glyph.x);
+      top = std::min(top, glyph.y);
+      right = std::max(right, glyph.x + glyph.width);
+      bottom = std::max(bottom, glyph.y + glyph.height);
+    }
+  }
+  if (left >= right || top >= bottom) {
+    return true;
+  }
+  const Rect bounds = GeometryBounds(left, top, right, bottom);
+  if (bounds.Empty()) {
+    return true;
+  }
+  uint64_t hash = 14695981039346656037ull;
+  for (std::size_t i = 0; i < length; ++i) {
+    hash = (hash ^ static_cast<uint8_t>(utf8[i])) * 1099511628211ull;
+  }
+  DrawCmd cmd = MakeCommand(id, CmdType::kTtfText, bounds, color, dirty_hint);
+  cmd.content_version = content_version;
+  cmd.blend_mode = blend;
+  cmd.dither = dither;
+  std::construct_at(&cmd.payload.ttf_text,
+                    decltype(cmd.payload.ttf_text){&font, utf8, length, hash, font.FontId(),
+                                                   font.FontVersion(), origin, quantized});
+  return list_.Push(cmd);
+}
+#endif
 
 bool Canvas::Blit(uint32_t id, Point dst, const uint16_t* pixels, int16_t src_w, int16_t src_h,
                   int16_t src_stride, bool opaque, const Rect& dirty_hint) {

@@ -129,6 +129,9 @@ void PropagatePassChanges(const DisplayList& curr, const RectBuffer& rects,
 bool UsesCompleteBounds(CmdType type) {
   switch (type) {
     case CmdType::kBlitSurface:
+#if defined(MCUI_RENDER_TTF)
+    case CmdType::kTtfText:
+#endif
 #if defined(MCUI_RENDER_EFFECTS)
     case CmdType::kCustomPass:
 #endif

@@ -14,6 +14,47 @@ set(mcui_vector_srcs
   src/render/vector_rasterizer.cc
 )
 
+set(mcui_png_inflate_srcs
+  third_party/pngdec/adler32.c
+  third_party/pngdec/crc32.c
+  third_party/pngdec/inffast.c
+  third_party/pngdec/inflate.c
+  third_party/pngdec/inftrees.c
+  third_party/pngdec/zutil.c
+)
+
+function(mcui_media_sources prefix out_sources)
+  set(sources)
+  if(${prefix}MCUI_RENDER_TTF)
+    list(APPEND sources src/render/ttf_font.cc)
+  endif()
+  if(${prefix}MCUI_RENDER_CODEC_QOI)
+    list(APPEND sources src/render/codec_qoi.cc)
+  endif()
+  if(${prefix}MCUI_RENDER_CODEC_PNG)
+    list(APPEND sources src/render/codec_png.cc ${mcui_png_inflate_srcs})
+  endif()
+  if(${prefix}MCUI_RENDER_CODEC_JPEG)
+    list(APPEND sources src/render/codec_jpeg.cc)
+  endif()
+  set(${out_sources} ${sources} PARENT_SCOPE)
+endfunction()
+
+function(mcui_media_settings target prefix)
+  if(${prefix}MCUI_RENDER_CODEC_PNG)
+    set_source_files_properties(${mcui_png_inflate_srcs} PROPERTIES COMPILE_OPTIONS -w)
+    set_source_files_properties(src/render/codec_png.cc ${mcui_png_inflate_srcs}
+      PROPERTIES COMPILE_DEFINITIONS "Z_SOLO;Z_PREFIX")
+    target_include_directories(${target} SYSTEM PRIVATE third_party/pngdec)
+  endif()
+  if(${prefix}MCUI_RENDER_CODEC_JPEG)
+    target_include_directories(${target} SYSTEM PRIVATE third_party/jpegdec)
+  endif()
+  if(${prefix}MCUI_RENDER_TTF)
+    target_include_directories(${target} SYSTEM PRIVATE third_party/stb)
+  endif()
+endfunction()
+
 if(ESP_PLATFORM)
   set(mcui_srcs
     src/render/types.cc
@@ -49,9 +90,12 @@ if(ESP_PLATFORM)
       src/kit/builder.cc
     )
   endif()
-  idf_component_register(SRCS ${mcui_srcs} INCLUDE_DIRS "include" "backends/m5gfx")
+  mcui_media_sources(CONFIG_ mcui_media_srcs)
+  idf_component_register(SRCS ${mcui_srcs} ${mcui_media_srcs} INCLUDE_DIRS "include" "backends/m5gfx")
   target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_20)
-  target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
+  target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti>)
+  mcui_media_settings(${COMPONENT_LIB} CONFIG_)
   foreach(module IN LISTS mcui_render_modules)
     if(CONFIG_${module})
       target_compile_definitions(${COMPONENT_LIB} PUBLIC ${module}=1)
@@ -66,7 +110,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 function(mcui_compile_settings target)
   target_compile_features(${target} PUBLIC cxx_std_20)
-  target_compile_options(${target} PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
+  target_compile_options(${target} PRIVATE -Wall -Wextra
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti>)
 endfunction()
 
 add_library(mcui_render
@@ -93,6 +138,12 @@ endif()
 if(MCUI_RENDER_EFFECTS)
   target_sources(mcui_render PRIVATE src/render/effects.cc)
 endif()
+if(MCUI_RENDER_CODEC_PNG)
+  enable_language(C)
+endif()
+mcui_media_sources("" mcui_media_srcs)
+target_sources(mcui_render PRIVATE ${mcui_media_srcs})
+mcui_media_settings(mcui_render "")
 
 add_library(mcui_core STATIC
   src/core/id.cc
@@ -146,6 +197,11 @@ if(MCUI_BUILD_HEADLESS)
     add_executable(l1_effects_showcase examples/l1_effects_showcase/main.cc)
     target_link_libraries(l1_effects_showcase PRIVATE mcui_headless)
     mcui_compile_settings(l1_effects_showcase)
+  endif()
+  if(MCUI_RENDER_TTF AND MCUI_RENDER_CODEC_QOI AND MCUI_RENDER_CODEC_PNG AND MCUI_RENDER_CODEC_JPEG)
+    add_executable(l1_media_showcase examples/l1_media_showcase/main.cc)
+    target_link_libraries(l1_media_showcase PRIVATE mcui_headless)
+    mcui_compile_settings(l1_media_showcase)
   endif()
 endif()
 
@@ -214,6 +270,18 @@ if(PROJECT_IS_TOP_LEVEL)
       target_link_libraries(test_effects PRIVATE mcui_headless)
       mcui_compile_settings(test_effects)
       add_test(NAME test_effects COMMAND test_effects)
+    endif()
+    if(MCUI_RENDER_TTF)
+      add_executable(test_ttf tests/unit/test_main.cc tests/unit/test_ttf.cc)
+      target_link_libraries(test_ttf PRIVATE mcui::render)
+      mcui_compile_settings(test_ttf)
+      add_test(NAME test_ttf COMMAND test_ttf)
+    endif()
+    if(MCUI_RENDER_CODEC_QOI OR MCUI_RENDER_CODEC_PNG OR MCUI_RENDER_CODEC_JPEG)
+      add_executable(test_codecs tests/unit/test_main.cc tests/unit/test_codecs.cc)
+      target_link_libraries(test_codecs PRIVATE mcui::render)
+      mcui_compile_settings(test_codecs)
+      add_test(NAME test_codecs COMMAND test_codecs)
     endif()
   endif()
 endif()

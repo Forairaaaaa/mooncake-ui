@@ -70,6 +70,11 @@ class Canvas {
             const Rect& dirty_hint = {});
   bool Text(uint32_t id, Point origin, const char* str, const BitmapFont& font, Color color,
             const Rect& dirty_hint = {});
+#if defined(MCUI_RENDER_TTF)
+  bool TextTtf(uint32_t id, Point origin, const char* utf8, const TtfFont& font, float size_px,
+               Color color, uint32_t content_version = 0, BlendMode blend = BlendMode::kSrcOver,
+               bool dither = false, const Rect& dirty_hint = {});
+#endif
   bool Blit(uint32_t id, Point dst, const uint16_t* pixels, int16_t src_w, int16_t src_h,
             int16_t src_stride, bool opaque = true, const Rect& dirty_hint = {});
   bool AlphaMask(uint32_t id, Point dst, const uint8_t* mask_data, int16_t src_w, int16_t src_h,

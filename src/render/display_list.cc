@@ -105,6 +105,15 @@ bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
              left.text_len == right.text_len && left.font == right.font &&
              std::memcmp(left.text, right.text, length) == 0;
     }
+#if defined(MCUI_RENDER_TTF)
+    case CmdType::kTtfText: {
+      const auto& left = a.payload.ttf_text;
+      const auto& right = b.payload.ttf_text;
+      return left.font_id == right.font_id && left.font_version == right.font_version &&
+             left.size_px_x4 == right.size_px_x4 && Equal(left.origin, right.origin) &&
+             left.text_len == right.text_len && left.text_hash == right.text_hash;
+    }
+#endif
     case CmdType::kBlit: {
       const auto& left = a.payload.blit;
       const auto& right = b.payload.blit;

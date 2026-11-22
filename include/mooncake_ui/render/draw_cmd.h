@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include "mooncake_ui/render/matrix.h"
@@ -17,6 +18,9 @@
 namespace mcui::render {
 
 struct BitmapFont;
+#if defined(MCUI_RENDER_TTF)
+class TtfFont;
+#endif
 
 enum class CmdType : uint8_t {
   kFillRect = 0,
@@ -33,6 +37,9 @@ enum class CmdType : uint8_t {
 #endif
 #if defined(MCUI_RENDER_EFFECTS)
   kCustomPass = 10,
+#endif
+#if defined(MCUI_RENDER_TTF)
+  kTtfText = 11,
 #endif
 };
 
@@ -70,6 +77,18 @@ struct DrawCmd {
       char text[24];
       const BitmapFont* font = nullptr;
     } text;
+#if defined(MCUI_RENDER_TTF)
+    struct {
+      const TtfFont* font;
+      const char* utf8;
+      std::size_t text_len;
+      uint64_t text_hash;
+      uint32_t font_id;
+      uint32_t font_version;
+      Point origin;
+      uint16_t size_px_x4;
+    } ttf_text;
+#endif
     struct {
       const uint16_t* pixels;
       int16_t src_w;

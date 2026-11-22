@@ -7,6 +7,7 @@ The Studio examples embed raster glyphs and alpha masks derived from the upstrea
 - Upstream release: Inter Tight 3.004, from the [Google Fonts repository](https://github.com/google/fonts/tree/main/ofl/intertight) ([variable TTF](https://raw.githubusercontent.com/google/fonts/main/ofl/intertight/InterTight%5Bwght%5D.ttf) and [OFL notice](https://raw.githubusercontent.com/google/fonts/main/ofl/intertight/OFL.txt)).
 - Source TTF SHA-256: `b81b73dcb64df3c230cabade7df6c5773bf863233f24c9ee51087519f1f88b6f`.
 - `studio_fonts.h` contains 4-bit coverage for ASCII 32–126 and U+00B0, U+00B1, U+2013, U+2026. Pillow 11.3.0 uses its BASIC layout engine at 11 px and 14 px with weight 400, and at 18 px with weight 500. The `rasterize_font` and `generate` functions in `tools/asset_baker/bake_font.py` pack the glyphs and metrics.
+- `media_ttf.h` embeds a TrueType subset from the same source. FontTools 4.60.2 instantiates weight 480 and retains ASCII, U+00B0, U+00B7, U+00BD, U+00E9 and U+FFFD with pair kerning. The subset is used by `l1_media_showcase` and `test_ttf`.
 - License: SIL Open Font License 1.1.
 
 ```text
