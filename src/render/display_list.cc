@@ -60,6 +60,15 @@ bool EqualVector(const DrawCmd& a, const DrawCmd& b) {
 }
 
 bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
+#if defined(MCUI_RENDER_EFFECTS)
+  if (a.type == CmdType::kCustomPass) {
+    return b.type == a.type && a.z_layer == b.z_layer && a.content_version == b.content_version &&
+           Equal(a.bounds, b.bounds) && Equal(a.clip, b.clip) &&
+           a.payload.custom_pass.fn == b.payload.custom_pass.fn &&
+           a.payload.custom_pass.user_data == b.payload.custom_pass.user_data &&
+           a.payload.custom_pass.read_radius == b.payload.custom_pass.read_radius;
+  }
+#endif
   if (a.type != b.type || a.z_layer != b.z_layer || a.opaque != b.opaque ||
       a.content_version != b.content_version || a.blend_mode != b.blend_mode ||
       a.dither != b.dither || !Equal(a.bounds, b.bounds) || !Equal(a.clip, b.clip) ||
@@ -126,6 +135,10 @@ bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
     case CmdType::kFillPath:
     case CmdType::kStrokePath:
       return EqualVector(a, b);
+#endif
+#if defined(MCUI_RENDER_EFFECTS)
+    case CmdType::kCustomPass:
+      break;
 #endif
   }
   return false;

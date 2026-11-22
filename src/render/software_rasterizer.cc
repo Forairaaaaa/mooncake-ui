@@ -15,6 +15,12 @@
 #endif
 
 namespace mcui::render {
+#if defined(MCUI_RENDER_EFFECTS)
+namespace detail {
+Color BlendEffects(Color src, Color dst, BlendMode blend);
+}
+#endif
+
 namespace {
 
 constexpr int kGlyphWidth = 5;
@@ -158,8 +164,54 @@ uint16_t Quantize(Color color, PixelFormat format, int x, int y, bool dither) {
   return format == PixelFormat::kRgb565Swapped ? SwapBytes(quantized) : quantized;
 }
 
+#if defined(MCUI_RENDER_EFFECTS)
+constexpr bool BlendsZeroCoverage(BlendMode blend) {
+  return blend == BlendMode::kDstIn || blend == BlendMode::kSrcIn;
+}
+
+void PutEffectsPixel(uint8_t* address, PixelFormat format, BlendMode blend, bool dither,
+                     int x, int y, PremulPixel src) {
+  Color dst;
+  switch (format) {
+    case PixelFormat::kArgb8888: {
+      const auto pixel = PremulPixel::FromPacked(ReadPixel<uint32_t>(address));
+      dst = {pixel.r, pixel.g, pixel.b, pixel.a};
+      break;
+    }
+    case PixelFormat::kAlpha8:
+      dst = {0, 0, 0, *address};
+      break;
+    case PixelFormat::kRgb565:
+    case PixelFormat::kRgb565Swapped: {
+      const uint16_t value = ReadPixel<uint16_t>(address);
+      dst = Decode(format == PixelFormat::kRgb565Swapped ? SwapBytes(value) : value);
+      break;
+    }
+  }
+  const Color out = detail::BlendEffects({src.r, src.g, src.b, src.a}, dst, blend);
+  switch (format) {
+    case PixelFormat::kArgb8888:
+      StorePixel(address, PremulPixel{out.r, out.g, out.b, out.a}.Pack());
+      break;
+    case PixelFormat::kAlpha8:
+      *address = out.a;
+      break;
+    case PixelFormat::kRgb565:
+    case PixelFormat::kRgb565Swapped:
+      StorePixel(address, Quantize(out, format, x, y, dither));
+      break;
+  }
+}
+#endif
+
 void PutPremulPixel(uint8_t* address, PixelFormat format, BlendMode blend, bool dither, int x,
                     int y, PremulPixel src) {
+#if defined(MCUI_RENDER_EFFECTS)
+  if (blend > BlendMode::kSrc) {
+    PutEffectsPixel(address, format, blend, dither, x, y, src);
+    return;
+  }
+#endif
   const bool over = blend == BlendMode::kSrcOver;
   if (over && src.a == 0) {
     return;
@@ -254,6 +306,13 @@ struct RasterArea {
       PutLegacyPixel(row[offset], color, Swapped());
     } else {
       uint8_t* address = row + offset * BytesPerPixel(target.format);
+#if defined(MCUI_RENDER_EFFECTS)
+      if (blend > BlendMode::kSrc) {
+        PutEffectsPixel(address, target.format, blend, dither, x, y,
+                        PremulPixel::FromPacked(color.ToPremulArgb8888()));
+        return;
+      }
+#endif
       if (BytesPerPixel(target.format) == 2) {
         if (SkipsColor(color)) {
           return;
@@ -650,6 +709,9 @@ void DrawTranslatedSurface(const SurfacePaint& paint, const Matrix2D& translatio
   const int tx = static_cast<int>(translation.tx);
   const int ty = static_cast<int>(translation.ty);
   const bool copy_rgb565 = BytesPerPixel(src.format) == 2 &&
+#if defined(MCUI_RENDER_EFFECTS)
+                           paint.cmd.blend_mode <= BlendMode::kSrc &&
+#endif
                            BytesPerPixel(paint.area.target.format) == 2 && !paint.cmd.dither &&
                            paint.cmd.payload.blit_surface.opacity == 255;
   paint.area.VisitRows(
@@ -702,6 +764,11 @@ void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
                      : ReadTexel(src, static_cast<int>(p.x), static_cast<int>(p.y));
         paint.Put(pixels, x - first, x, y, sample);
       }
+#if defined(MCUI_RENDER_EFFECTS)
+      else if (BlendsZeroCoverage(cmd.blend_mode)) {
+        paint.Put(pixels, x - first, x, y, {});
+      }
+#endif
     }
   });
 }
@@ -922,7 +989,30 @@ struct VectorPaintRows {
   const DrawCmd& cmd;
   const VectorShader& shader;
 
-  void PaintRow(int left, int right, int y, const float* coverage) const {
+#if defined(MCUI_RENDER_EFFECTS)
+  int next_y = area.clip.y;
+
+  void ClearZeroCoverage(int left, int top, int right, int bottom) const {
+    area.VisitRows(left, top, right, bottom, [&](uint8_t* row, int first, int last, int y) {
+      for (int x = first; x < last; ++x) {
+        area.PutColor(row, x - first, x, y, Color::FromHex(0, 0));
+      }
+    });
+  }
+#endif
+
+  void PaintRow(int left, int right, int y, const float* coverage) {
+#if defined(MCUI_RENDER_EFFECTS)
+    const bool keep_zero = BlendsZeroCoverage(area.blend);
+    if (keep_zero) {
+      ClearZeroCoverage(area.clip.x, next_y, area.clip.Right(), y);
+      ClearZeroCoverage(area.clip.x, y, left, y + 1);
+      ClearZeroCoverage(right, y, area.clip.Right(), y + 1);
+      next_y = y + 1;
+    }
+#else
+    constexpr bool keep_zero = false;
+#endif
     const auto& data = cmd.payload.vector_path;
     const auto* mask_row = data.alpha_mask.data != nullptr
                                ? data.alpha_mask.RowBytes(y - data.alpha_mask_origin.y)
@@ -930,10 +1020,10 @@ struct VectorPaintRows {
     area.VisitRows(left, y, right, y + 1, [&](uint8_t* row, int first, int last, int screen_y) {
       for (int x = first; x < last; ++x) {
         const float cov = coverage[x - left];
-        if (cov <= 0) {
+        if (cov <= 0 && !keep_zero) {
           continue;
         }
-        uint8_t alpha = static_cast<uint8_t>(std::min(cov, 1.0f) * 255 + 0.5f);
+        uint8_t alpha = static_cast<uint8_t>(std::clamp(cov, 0.0f, 1.0f) * 255 + 0.5f);
         if (data.opacity != 255) {
           alpha = ScaleChannel(alpha, data.opacity);
         }
@@ -943,6 +1033,11 @@ struct VectorPaintRows {
         if (alpha != 0) {
           shader.Put(area, row, first, x, screen_y, alpha);
         }
+#if defined(MCUI_RENDER_EFFECTS)
+        else if (keep_zero) {
+          area.PutColor(row, x - first, x, screen_y, Color::FromHex(0, 0));
+        }
+#endif
       }
     });
   }
@@ -996,15 +1091,24 @@ void SoftwareRasterizer::DrawVector(const Surface& target, Point origin, const R
                                  data.alpha_mask.width, data.alpha_mask.height});
   }
   VectorShader shader(cmd);
-  if (visible.Empty() || data.opacity == 0 || !shader.Prepare()) {
+  bool skip_transparent = true;
+#if defined(MCUI_RENDER_EFFECTS)
+  skip_transparent = !BlendsZeroCoverage(cmd.blend_mode);
+#endif
+  if (visible.Empty() || (data.opacity == 0 && skip_transparent) || !shader.Prepare()) {
     return;
   }
   const RasterArea<false> area{target, origin, visible, mask, cmd.blend_mode, cmd.dither};
   VectorPaintRows paint{area, cmd, shader};
   RasterizeVector(
       cmd, visible, &paint, [](void* context, int left, int right, int y, const float* coverage) {
-        static_cast<const VectorPaintRows*>(context)->PaintRow(left, right, y, coverage);
+        static_cast<VectorPaintRows*>(context)->PaintRow(left, right, y, coverage);
       });
+#if defined(MCUI_RENDER_EFFECTS)
+  if (!skip_transparent) {
+    paint.ClearZeroCoverage(visible.x, paint.next_y, visible.Right(), visible.Bottom());
+  }
+#endif
 }
 #endif
 
@@ -1093,6 +1197,10 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
 #if defined(MCUI_RENDER_VECTOR)
       case CmdType::kFillPath:
       case CmdType::kStrokePath:
+        break;
+#endif
+#if defined(MCUI_RENDER_EFFECTS)
+      case CmdType::kCustomPass:
         break;
 #endif
     }

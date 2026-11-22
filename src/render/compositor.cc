@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bitset>
+#include <cstring>
 #include <limits>
 
 #include "mooncake_ui/render/font.h"
@@ -60,6 +61,9 @@ bool Covers(const DrawCmd& cmd, const Rect& area) {
     case CmdType::kArc:
     case CmdType::kText:
     case CmdType::kAlphaMask:
+#if defined(MCUI_RENDER_EFFECTS)
+    case CmdType::kCustomPass:
+#endif
 #if defined(MCUI_RENDER_VECTOR)
     case CmdType::kFillPath:
     case CmdType::kStrokePath:
@@ -97,6 +101,13 @@ uint32_t CountCulled(const DisplayList& list, const Rect& dirty, const DrawPlan&
   return count;
 }
 
+void CountReplay(const Rect& clip, uint32_t* replayed_pixels) {
+  if (replayed_pixels != nullptr) {
+    const uint32_t remaining = std::numeric_limits<uint32_t>::max() - *replayed_pixels;
+    *replayed_pixels += std::min(remaining, static_cast<uint32_t>(clip.Area()));
+  }
+}
+
 void Replay(IRasterizer& rasterizer, const DisplayList& list, const DrawPlan& plan,
             const Surface& target, Point origin, const Rect& tile, const IMaskSpanProvider* mask,
             uint32_t* replayed_pixels) {
@@ -107,14 +118,16 @@ void Replay(IRasterizer& rasterizer, const DisplayList& list, const DrawPlan& pl
     const std::size_t first = layer == plan.first_layer ? plan.first_index : 0;
     for (std::size_t i = first; i < list.Count(); ++i) {
       const DrawCmd& cmd = list.Data()[i];
+#if defined(MCUI_RENDER_EFFECTS)
+      if (cmd.type == CmdType::kCustomPass) {
+        continue;
+      }
+#endif
       if (cmd.z_layer == layer) {
         const Rect clip = CommandClip(cmd, tile);
         if (!clip.Empty()) {
           rasterizer.Draw(target, origin, clip, cmd, mask);
-          if (replayed_pixels != nullptr) {
-            const uint32_t remaining = std::numeric_limits<uint32_t>::max() - *replayed_pixels;
-            *replayed_pixels += std::min(remaining, static_cast<uint32_t>(clip.Area()));
-          }
+          CountReplay(clip, replayed_pixels);
         }
       }
     }
@@ -172,6 +185,9 @@ ByteRange SourceBytes(const DrawCmd& cmd) {
     case CmdType::kRoundRect:
     case CmdType::kLine:
     case CmdType::kArc:
+#if defined(MCUI_RENDER_EFFECTS)
+    case CmdType::kCustomPass:
+#endif
       return {};
   }
   return {};
@@ -215,10 +231,11 @@ void RenderTiles(IDisplayBackend& backend, IRasterizer& rasterizer, const Displa
       const bool selected_secondary = use_secondary && fits_secondary;
       const Surface& active = selected_secondary ? secondary : primary;
       const uint8_t bpp = BytesPerPixel(active.format);
-      const Surface surface =
-          active.EffectiveStrideBytes() == active.width * bpp
-              ? Surface::FromBytes(active.BytesData(), width, height, width * bpp, active.format)
-              : active.SubSurface({0, 0, width, height});
+      const Surface packed =
+          Surface::FromBytes(active.BytesData(), width, height, width * bpp, active.format);
+      const Surface surface = active.EffectiveStrideBytes() == active.width * bpp
+                                  ? packed
+                                  : active.SubSurface({0, 0, width, height});
       backend.WaitSurfaceReady(surface);
       DrawTile(rasterizer, list, plan, surface, {tile.x, tile.y}, tile, config.clear_color, mask,
                replayed_pixels);
@@ -229,6 +246,461 @@ void RenderTiles(IDisplayBackend& backend, IRasterizer& rasterizer, const Displa
     y += height;
   }
 }
+
+#if defined(MCUI_RENDER_EFFECTS)
+Point TopLeft(const Rect& rect) { return {rect.x, rect.y}; }
+
+Rect ExpandWithin(const Rect& rect, int radius, const Rect& bounds) {
+  const int left = std::max<int>(bounds.x, rect.x - radius);
+  const int top = std::max<int>(bounds.y, rect.y - radius);
+  const int right = std::min<int>(bounds.Right(), rect.Right() + radius);
+  const int bottom = std::min<int>(bounds.Bottom(), rect.Bottom() + radius);
+  return {static_cast<int16_t>(left), static_cast<int16_t>(top),
+          static_cast<int16_t>(right - left), static_cast<int16_t>(bottom - top)};
+}
+
+Surface PackedSurface(void* data, Size size, PixelFormat format) {
+  return Surface::FromBytes(data, size.width, size.height, size.width * BytesPerPixel(format),
+                            format);
+}
+
+Surface LocalSurface(const Surface& surface, const Rect& extent, const Rect& part) {
+  return surface.SubSurface({static_cast<int16_t>(part.x - extent.x),
+                             static_cast<int16_t>(part.y - extent.y), part.width, part.height});
+}
+
+ByteRange EffectsRange(EffectsScratch scratch) {
+  const auto address = reinterpret_cast<std::uintptr_t>(scratch.data);
+  if (!scratch.Valid() || scratch.size_bytes > std::numeric_limits<std::uintptr_t>::max() -
+                                                   address) {
+    return {};
+  }
+  return {address, address + scratch.size_bytes};
+}
+
+bool ScratchOverlapsSources(const DisplayList& list, ByteRange scratch) {
+  for (std::size_t i = 0; i < list.Count(); ++i) {
+    const DrawCmd& cmd = list.Data()[i];
+    if (scratch.Overlaps(SourceBytes(cmd))) {
+      return true;
+    }
+#if defined(MCUI_RENDER_VECTOR)
+    if ((cmd.type == CmdType::kFillPath || cmd.type == CmdType::kStrokePath) &&
+        scratch.Overlaps(cmd.payload.vector_path.alpha_mask.ByteSpan())) {
+      return true;
+    }
+#endif
+  }
+  return false;
+}
+
+void CopyPixels(const Surface& source, const Surface& destination, const Rect& region,
+                const IMaskSpanProvider* mask = nullptr) {
+  const int bpp = BytesPerPixel(source.format);
+  for (int y = 0; y < region.height; ++y) {
+    const Span span = mask == nullptr ? Span{region.x, region.Right()}
+                                      : mask->RowSpan(region.y + y);
+    const int left = std::max<int>(span.x_min, region.x);
+    const int right = std::min<int>(span.x_max, region.Right());
+    if (left < right) {
+      const int offset = (left - region.x) * bpp;
+      std::memcpy(destination.RowBytes(y) + offset, source.RowBytes(y) + offset,
+                  (right - left) * bpp);
+    }
+  }
+}
+
+void ClearPixels(IRasterizer& rasterizer, const Surface& surface, const Rect& area, Color color) {
+  const DrawCmd cmd{.bounds = area, .clip = area, .color = color, .blend_mode = BlendMode::kSrc};
+  rasterizer.Draw(surface, TopLeft(area), area, cmd, nullptr);
+}
+
+void Grow(Size& size, const Rect& rect) {
+  size.width = std::max(size.width, rect.width);
+  size.height = std::max(size.height, rect.height);
+}
+
+struct TileDependencies {
+  Rect needed{};
+  int read_radius = 0;
+  bool has_pass = false;
+  bool has_blur = false;
+};
+
+struct TileEffects {
+  Rect work{};
+  bool spatial = false;
+  bool blur = false;
+};
+
+class EffectsPlan {
+ public:
+  EffectsPlan(const DisplayList& list, Rect screen, PixelFormat format,
+              const IMaskSpanProvider* mask, const Rect* dirty, std::size_t dirty_count)
+      : list_(list), screen_(screen), format_(format), mask_(mask), dirty_(dirty),
+        dirty_count_(dirty_count) {
+    if (dirty_count == 0) {
+      return;
+    }
+    for (std::size_t i = 0; i < list_.Count(); ++i) {
+      const DrawCmd& cmd = list_.Data()[i];
+      layers_.set(cmd.z_layer);
+      has_pass_ |= cmd.type == CmdType::kCustomPass;
+    }
+  }
+
+  RenderStatus Prepare(Size limit, Size alignment, EffectsScratch scratch, bool preserve,
+                       ByteRange target, ByteRange secondary = {}) {
+    if (!has_pass_) {
+      return RenderStatus::kOk;
+    }
+    for (std::size_t i = 0; i < dirty_count_; ++i) {
+      Grow(tile_size_, dirty_[i]);
+    }
+    tile_size_.width = std::min(tile_size_.width, limit.width);
+    tile_size_.height = std::min(tile_size_.height, limit.height);
+
+    const ByteRange bytes = EffectsRange(scratch);
+    const std::size_t bpp = BytesPerPixel(format_);
+    const std::size_t padding = (bpp - bytes.begin % bpp) % bpp;
+    const std::size_t capacity = scratch.Valid() && !bytes.Empty() && scratch.size_bytes >= padding
+                                     ? scratch.size_bytes - padding
+                                     : 0;
+    const std::size_t screen_bytes = static_cast<std::size_t>(screen_.Area()) * bpp;
+    for (;;) {
+      Size work_size{};
+      bool has_blur = false;
+      bool spatial = false;
+      VisitTiles([&](const Rect& tile) {
+        const TileEffects info = Analyze(tile);
+        Grow(work_size, info.work);
+        spatial |= info.spatial;
+        has_blur |= info.blur;
+        return RenderStatus::kOk;
+      });
+      if (work_size.width == 0) {
+        return RenderStatus::kOk;
+      }
+      if ((scratch.Valid() && bytes.Empty()) || bytes.Overlaps(target) ||
+          bytes.Overlaps(secondary) || ScratchOverlapsSources(list_, bytes)) {
+        return RenderStatus::kInvalidConfig;
+      }
+      if (capacity == 0) {
+        return RenderStatus::kScratchExhausted;
+      }
+
+      const bool tiled = tile_size_.width < screen_.width || tile_size_.height < screen_.height;
+      const bool snapshot = preserve && spatial && tiled;
+      plane_bytes_ = static_cast<std::size_t>(work_size.width) * work_size.height * bpp;
+      const std::size_t snapshot_bytes = snapshot ? screen_bytes : 0;
+      const std::size_t blur_bytes =
+          StackBlurScratchBytes(work_size.width, work_size.height, has_blur, format_);
+      if (snapshot_bytes <= capacity && blur_bytes <= capacity - snapshot_bytes &&
+          plane_bytes_ <= (capacity - snapshot_bytes - blur_bytes) / 2) {
+        auto* const storage = static_cast<uint8_t*>(scratch.data) + padding;
+        snapshot_ = snapshot ? PackedSurface(storage, {screen_.width, screen_.height}, format_)
+                             : Surface{};
+        planes_ = storage + snapshot_bytes;
+        const std::size_t fixed = snapshot_bytes + 2 * plane_bytes_;
+        remaining_ = capacity - fixed;
+        peak_ = padding + fixed;
+        break;
+      }
+      if (!Shrink(alignment)) {
+        return RenderStatus::kScratchExhausted;
+      }
+    }
+    const RenderStatus status = ValidatePasses();
+    if (status == RenderStatus::kOk) {
+      peak_ += callback_reservation_;
+    }
+    return status;
+  }
+
+  bool active() const { return planes_ != nullptr; }
+  std::size_t peak() const { return peak_; }
+
+  void CaptureTarget(const Surface& target) const {
+    if (snapshot_.Valid()) {
+      CopyPixels(target, snapshot_, screen_);
+    }
+  }
+
+  template <typename Visitor>
+  RenderStatus VisitTiles(const Visitor& visit) const {
+    for (std::size_t i = 0; i < dirty_count_; ++i) {
+      const Rect& area = dirty_[i];
+      for (int y = area.y; y < area.Bottom(); y += tile_size_.height) {
+        const auto h = static_cast<int16_t>(std::min<int>(tile_size_.height, area.Bottom() - y));
+        for (int x = area.x; x < area.Right(); x += tile_size_.width) {
+          const auto w = static_cast<int16_t>(std::min<int>(tile_size_.width, area.Right() - x));
+          const RenderStatus status = visit({static_cast<int16_t>(x), static_cast<int16_t>(y),
+                                             w, h});
+          if (status != RenderStatus::kOk) {
+            return status;
+          }
+        }
+      }
+    }
+    return RenderStatus::kOk;
+  }
+
+  RenderStatus RenderTile(IRasterizer& rasterizer, const Rect& tile, Color clear_color,
+                          const Surface& old_target, Surface& center,
+                          uint32_t* replayed_pixels) const {
+    const Rect work = Analyze(tile).work;
+    if (work.Empty()) {
+      center = {};
+      return RenderStatus::kOk;
+    }
+    Surface input = Plane(work, 0);
+    Surface output = Plane(work, 1);
+    if (old_target.Valid()) {
+      const Surface& source = snapshot_.Valid() ? snapshot_ : old_target;
+      CopyPixels(source.SubSurface(work), input, work);
+    } else {
+      ClearPixels(rasterizer, input, work, clear_color);
+    }
+    const DrawPlan plan = PlanDraw(list_, work);
+    for (std::size_t layer = plan.first_layer; layer < kLayerCount; ++layer) {
+      if (!plan.layers.test(layer)) {
+        continue;
+      }
+      for (std::size_t i = layer == plan.first_layer ? plan.first_index : 0;
+           i < list_.Count(); ++i) {
+        const DrawCmd& cmd = list_.Data()[i];
+        if (cmd.z_layer != layer) {
+          continue;
+        }
+        if (cmd.type == CmdType::kCustomPass) {
+          const Rect region = PassCenter(tile, i);
+          if (region.Empty()) {
+            continue;
+          }
+          CopyPixels(input, output, work);
+          const Surface area = LocalSurface(output, work, region);
+          const RenderStatus status = cmd.payload.custom_pass.fn(
+              Context(cmd, input, work, area, region, false));
+          if (status != RenderStatus::kOk) {
+            return status;
+          }
+          if (mask_ == nullptr) {
+            std::swap(input, output);
+          } else {
+            CopyPixels(area, LocalSurface(input, work, region), region, mask_);
+          }
+          CountReplay(region, replayed_pixels);
+        } else {
+          const Rect clip = CommandClip(cmd, work);
+          if (!clip.Empty()) {
+            rasterizer.Draw(input, TopLeft(work), clip, cmd, mask_);
+            CountReplay(clip, replayed_pixels);
+          }
+        }
+      }
+    }
+    center = LocalSurface(input, work, tile);
+    return RenderStatus::kOk;
+  }
+
+ private:
+  bool Shrink(Size alignment) {
+    const int x_steps = tile_size_.width / alignment.width;
+    const int y_steps = tile_size_.height / alignment.height;
+    if (x_steps <= 1 && y_steps <= 1) {
+      return false;
+    }
+    if (x_steps > 1 && (y_steps <= 1 || tile_size_.width >= tile_size_.height)) {
+      tile_size_.width = (x_steps / 2) * alignment.width;
+    } else {
+      tile_size_.height = (y_steps / 2) * alignment.height;
+    }
+    return true;
+  }
+
+  bool ContainsVisiblePixels(const Rect& region) const {
+    if (region.Empty()) {
+      return false;
+    }
+    if (mask_ == nullptr) {
+      return true;
+    }
+    for (int y = region.y; y < region.Bottom(); ++y) {
+      const Span span = mask_->RowSpan(y);
+      if (std::max(span.x_min, region.x) < std::min(span.x_max, region.Right())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  TileDependencies FindDependencies(const Rect& tile, std::size_t stop) const {
+    TileDependencies result{.needed = tile};
+    for (std::size_t layer = kLayerCount; layer-- != 0;) {
+      if (!layers_.test(layer)) {
+        continue;
+      }
+      for (std::size_t i = list_.Count(); i-- != 0;) {
+        const DrawCmd& cmd = list_.Data()[i];
+        if (cmd.z_layer != layer) {
+          continue;
+        }
+        if (i == stop) {
+          return result;
+        }
+        if (Covers(cmd, result.needed)) {
+          if (stop != list_.Count()) {
+            result.needed = {};
+          }
+          return result;
+        }
+        if (cmd.type != CmdType::kCustomPass) {
+          continue;
+        }
+        const Rect center = CommandClip(cmd, result.needed);
+        if (!ContainsVisiblePixels(center)) {
+          continue;
+        }
+        const auto& pass = cmd.payload.custom_pass;
+        result.has_pass = true;
+        result.read_radius = std::max<int>(result.read_radius, pass.read_radius);
+        result.needed = result.needed.Union(ExpandWithin(center, pass.read_radius, screen_));
+        if (pass.fn == EffectsPassStackBlur && pass.user_data != nullptr &&
+            static_cast<const StackBlurPassParams*>(pass.user_data)->radius != 0) {
+          result.has_blur = true;
+        }
+      }
+    }
+    return result;
+  }
+
+  TileEffects Analyze(const Rect& tile) const {
+    const TileDependencies dependency = FindDependencies(tile, list_.Count());
+    if (!dependency.has_pass) {
+      return {};
+    }
+    const Rect needed = dependency.needed;
+    const int radius = std::max({dependency.read_radius, tile.x - needed.x, tile.y - needed.y,
+                                 needed.Right() - tile.Right(), needed.Bottom() - tile.Bottom()});
+    return {ExpandWithin(tile, radius, screen_), dependency.read_radius != 0, dependency.has_blur};
+  }
+
+  Rect PassCenter(const Rect& tile, std::size_t index) const {
+    const Rect region = CommandClip(list_.Data()[index], FindDependencies(tile, index).needed);
+    return ContainsVisiblePixels(region) ? region : Rect{};
+  }
+
+  Surface Plane(const Rect& work, int slot) const {
+    return PackedSurface(planes_ + slot * plane_bytes_, {work.width, work.height}, format_);
+  }
+
+  PixelPassContext Context(const DrawCmd& cmd, const Surface& input, const Rect& work,
+                           const Surface& output, const Rect& center, bool validate_only) const {
+    return {SurfaceView::FromSurface(input), work, output, center,
+            {remaining_ == 0 ? nullptr : planes_ + 2 * plane_bytes_, remaining_},
+            cmd.payload.custom_pass.user_data, validate_only};
+  }
+
+  RenderStatus ValidatePasses() {
+    for (std::size_t i = 0; i < list_.Count(); ++i) {
+      const DrawCmd& cmd = list_.Data()[i];
+      if (cmd.type != CmdType::kCustomPass) {
+        continue;
+      }
+      Size input_size{}, output_size{};
+      VisitTiles([&](const Rect& tile) {
+        const Rect center = PassCenter(tile, i);
+        if (!center.Empty()) {
+          Grow(input_size, Analyze(tile).work);
+          Grow(output_size, center);
+        }
+        return RenderStatus::kOk;
+      });
+      if (output_size.width == 0) {
+        continue;
+      }
+      const auto& pass = cmd.payload.custom_pass;
+      if (pass.fn == nullptr) {
+        return RenderStatus::kInvalidConfig;
+      }
+      const Rect work{0, 0, input_size.width, input_size.height};
+      const Rect center{0, 0, output_size.width, output_size.height};
+      const Surface input = Plane(work, 0);
+      const Surface output = LocalSurface(Plane(work, 1), work, center);
+      const RenderStatus status = pass.fn(Context(cmd, input, work, output, center, true));
+      if (status != RenderStatus::kOk) {
+        return status;
+      }
+      std::size_t used = remaining_;
+      if (pass.fn == EffectsPassStackBlur) {
+        const auto& params = *static_cast<const StackBlurPassParams*>(pass.user_data);
+        if (params.radius > pass.read_radius) {
+          return RenderStatus::kInvalidConfig;
+        }
+        used = StackBlurScratchBytes(work.width, work.height, params.radius, format_);
+      }
+      callback_reservation_ = std::max(callback_reservation_, used);
+    }
+    return RenderStatus::kOk;
+  }
+
+  const DisplayList& list_;
+  Rect screen_;
+  PixelFormat format_;
+  const IMaskSpanProvider* mask_;
+  const Rect* dirty_;
+  std::size_t dirty_count_;
+  std::bitset<kLayerCount> layers_{};
+  bool has_pass_ = false;
+  Size tile_size_{};
+  Surface snapshot_{};
+  uint8_t* planes_ = nullptr;
+  std::size_t plane_bytes_ = 0;
+  std::size_t remaining_ = 0;
+  std::size_t peak_ = 0;
+  std::size_t callback_reservation_ = 0;
+};
+
+Surface PackedStrip(const CompositorConfig& config, const Rect& tile, bool& use_secondary) {
+  const Surface& secondary = config.secondary_surface;
+  const bool selected = use_secondary && secondary.Valid() && secondary.width >= tile.width &&
+                        secondary.height >= tile.height;
+  use_secondary = !selected;
+  const Surface& active = selected ? secondary : config.primary_surface;
+  return PackedSurface(active.BytesData(), {tile.width, tile.height}, active.format);
+}
+
+RenderStatus RenderEffectsFrame(const EffectsPlan& effects, IDisplayBackend& backend,
+                                IRasterizer& rasterizer, const DisplayList& list,
+                                const CompositorConfig& config, const IMaskSpanProvider* mask,
+                                FrameStats& stats) {
+  bool use_secondary = false;
+  return effects.VisitTiles([&](const Rect& tile) {
+    Surface center;
+    const RenderStatus status = effects.RenderTile(rasterizer, tile, config.clear_color, {},
+                                                   center, &stats.replayed_pixels);
+    if (status != RenderStatus::kOk) {
+      return status;
+    }
+    const bool strip = config.mode == RenderMode::kPartialStrip;
+    const Surface output = strip ? PackedStrip(config, tile, use_secondary)
+                                 : config.primary_surface.SubSurface(tile);
+    if (strip) {
+      backend.WaitSurfaceReady(output);
+    }
+    if (center.Valid()) {
+      CopyPixels(center, output, tile, strip ? nullptr : mask);
+    } else {
+      const DrawPlan plan = PlanDraw(list, tile);
+      stats.culled_cmds += plan.covered ? CountCulled(list, tile, plan) : 0;
+      DrawTile(rasterizer, list, plan, output, TopLeft(tile), tile, config.clear_color, mask,
+               stats.replayed_pixels);
+    }
+    backend.Present(tile, output);
+    return RenderStatus::kOk;
+  });
+}
+#endif
 
 bool SameCommands(const DisplayList& prev, const DisplayList& curr) {
   if (prev.Count() != curr.Count()) {
@@ -258,7 +730,16 @@ Compositor::Compositor(IDisplayBackend& backend, IRasterizer& rasterizer,
 void Compositor::Invalidate(const Rect& rect) { dirty_tracker_.Invalidate(rect); }
 void Compositor::InvalidateAll() { dirty_tracker_.InvalidateAll(); }
 
+#if defined(MCUI_RENDER_EFFECTS)
+std::size_t Compositor::LastEffectsScratchPeakBytes() const {
+  return last_effects_scratch_peak_bytes_;
+}
+#endif
+
 FrameStats Compositor::RenderFrame(const DisplayList& curr) {
+#if defined(MCUI_RENDER_EFFECTS)
+  last_effects_scratch_peak_bytes_ = 0;
+#endif
   const DisplayCaps caps = backend_.Caps();
   const Size alignment{std::max<int16_t>(1, caps.align_x), std::max<int16_t>(1, caps.align_y)};
   if (!CanRender(config_, caps, alignment)) {
@@ -267,12 +748,26 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
   }
   DirtyTracker pending_dirty = dirty_tracker_;
   const DirtyResult dirty = pending_dirty.Compute(prev_, curr, caps);
+  const Rect screen{0, 0, caps.width, caps.height};
   if (dirty.count != 0) {
-    const RenderStatus status = rasterizer_.PrepareFrame(curr, {0, 0, caps.width, caps.height});
+    const RenderStatus status = rasterizer_.PrepareFrame(curr, screen);
     if (status != RenderStatus::kOk) {
       return {.status = status};
     }
   }
+#if defined(MCUI_RENDER_EFFECTS)
+  EffectsPlan effects(curr, screen, caps.format, caps.mask, dirty.rects, dirty.count);
+  const auto& primary = config_.primary_surface;
+  const Size limit{static_cast<int16_t>(primary.width - primary.width % alignment.width),
+                   static_cast<int16_t>(primary.height - primary.height % alignment.height)};
+  const RenderStatus effect_status =
+      effects.Prepare(limit, alignment, config_.effects_scratch, false, primary.ByteSpan(),
+                      config_.secondary_surface.ByteSpan());
+  if (effect_status != RenderStatus::kOk) {
+    return {.status = effect_status};
+  }
+  last_effects_scratch_peak_bytes_ = effects.peak();
+#endif
   dirty_tracker_ = pending_dirty;
   if (dirty.count == 0 && SameCommands(prev_, curr)) {
     return {.status = RenderStatus::kIdle};
@@ -286,24 +781,40 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
     stats.full_frame = dirty.full_frame;
 
     backend_.BeginFrame(dirty.union_rect);
-    bool use_secondary = false;
-    for (std::size_t i = 0; i < dirty.count; ++i) {
-      const Rect& rect = dirty.rects[i];
-      stats.dirty_pixels += rect.Area();
-      const DrawPlan plan = PlanDraw(curr, rect);
-      if (plan.covered) {
-        stats.culled_cmds += CountCulled(curr, rect, plan);
+#if defined(MCUI_RENDER_EFFECTS)
+    if (effects.active()) {
+      for (std::size_t i = 0; i < dirty.count; ++i) {
+        stats.dirty_pixels += dirty.rects[i].Area();
       }
-      if (config_.mode == RenderMode::kDirectBuffer) {
-        DrawTile(rasterizer_, curr, plan, config_.primary_surface, {}, rect, config_.clear_color,
-                 caps.mask, stats.replayed_pixels);
-        backend_.Present(rect, config_.primary_surface.SubSurface(rect));
-      } else {
-        RenderTiles(backend_, rasterizer_, curr, plan, rect, config_, alignment, caps.mask,
-                    use_secondary, stats.replayed_pixels);
+      stats.status = RenderEffectsFrame(effects, backend_, rasterizer_, curr, config_, caps.mask,
+                                        stats);
+      backend_.EndFrame();
+      if (stats.status != RenderStatus::kOk) {
+        InvalidateAll();
+        return stats;
       }
+    } else
+#endif
+    {
+      bool use_secondary = false;
+      for (std::size_t i = 0; i < dirty.count; ++i) {
+        const Rect& rect = dirty.rects[i];
+        stats.dirty_pixels += rect.Area();
+        const DrawPlan plan = PlanDraw(curr, rect);
+        if (plan.covered) {
+          stats.culled_cmds += CountCulled(curr, rect, plan);
+        }
+        if (config_.mode == RenderMode::kDirectBuffer) {
+          DrawTile(rasterizer_, curr, plan, config_.primary_surface, {}, rect, config_.clear_color,
+                   caps.mask, stats.replayed_pixels);
+          backend_.Present(rect, config_.primary_surface.SubSurface(rect));
+        } else {
+          RenderTiles(backend_, rasterizer_, curr, plan, rect, config_, alignment, caps.mask,
+                      use_secondary, stats.replayed_pixels);
+        }
+      }
+      backend_.EndFrame();
     }
-    backend_.EndFrame();
   }
 
   if (!prev_.CopyFrom(curr)) {
@@ -318,6 +829,14 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
 RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
                              const DisplayList& list, Color clear_color, bool clear,
                              const IMaskSpanProvider* mask) {
+#if defined(MCUI_RENDER_EFFECTS)
+  return RenderToSurface(rasterizer, target, list, clear_color, clear, mask, {});
+}
+
+RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
+                             const DisplayList& list, Color clear_color, bool clear,
+                             const IMaskSpanProvider* mask, EffectsScratch effects_scratch) {
+#endif
   const ByteRange target_bytes = target.ByteSpan();
   if (target_bytes.Empty()) {
     return RenderStatus::kInvalidConfig;
@@ -335,10 +854,48 @@ RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
 #endif
   }
   const Rect bounds{0, 0, target.width, target.height};
+#if defined(MCUI_RENDER_EFFECTS)
+  if (effects_scratch.Valid()) {
+    const ByteRange scratch = EffectsRange(effects_scratch);
+    if (scratch.Empty() || target_bytes.Overlaps(scratch)) {
+      return RenderStatus::kInvalidConfig;
+    }
+  }
+#endif
   const RenderStatus status = rasterizer.PrepareFrame(list, bounds);
   if (status != RenderStatus::kOk) {
     return status;
   }
+#if defined(MCUI_RENDER_EFFECTS)
+  EffectsPlan effects(list, bounds, target.format, mask, &bounds, 1);
+  const RenderStatus effect_status =
+      effects.Prepare({bounds.width, bounds.height}, {1, 1}, effects_scratch, !clear, target_bytes);
+  if (effect_status != RenderStatus::kOk) {
+    return effect_status;
+  }
+  if (effects.active()) {
+    effects.CaptureTarget(target);
+    return effects.VisitTiles([&](const Rect& tile) {
+      Surface center;
+      const RenderStatus rendered =
+          effects.RenderTile(rasterizer, tile, clear_color, clear ? Surface{} : target,
+                             center, nullptr);
+      if (rendered != RenderStatus::kOk) {
+        return rendered;
+      }
+      const Surface output = target.SubSurface(tile);
+      if (center.Valid()) {
+        CopyPixels(center, output, tile);
+      } else {
+        if (clear) {
+          ClearPixels(rasterizer, output, tile, clear_color);
+        }
+        Replay(rasterizer, list, PlanDraw(list, tile), output, TopLeft(tile), tile, mask, nullptr);
+      }
+      return RenderStatus::kOk;
+    });
+  }
+#endif
   if (clear) {
     const DrawCmd cmd{
         .bounds = bounds, .clip = bounds, .color = clear_color, .blend_mode = BlendMode::kSrc};

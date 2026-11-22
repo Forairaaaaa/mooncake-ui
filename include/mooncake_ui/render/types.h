@@ -29,6 +29,13 @@ constexpr uint8_t BytesPerPixel(PixelFormat format) {
 enum class BlendMode : uint8_t {
   kSrcOver = 0,
   kSrc = 1,
+#if defined(MCUI_RENDER_EFFECTS)
+  kAdd = 2,
+  kMultiply = 3,
+  kScreen = 4,
+  kDstIn = 5,
+  kSrcIn = 6,
+#endif
 };
 
 enum class SampleMode : uint8_t {

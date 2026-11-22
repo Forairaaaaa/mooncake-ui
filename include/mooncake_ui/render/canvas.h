@@ -89,6 +89,12 @@ class Canvas {
                           BlendMode blend = BlendMode::kSrcOver, bool dither = false,
                           const Rect& dirty_hint = {});
 
+#if defined(MCUI_RENDER_EFFECTS)
+  bool CustomPixelPass(uint32_t id, const Rect& rect, PixelPassFn fn,
+                       const void* user_data = nullptr, uint16_t read_radius = 0,
+                       uint32_t content_version = 0, const Rect& dirty_hint = {});
+#endif
+
 #if defined(MCUI_RENDER_VECTOR)
   bool SetAlphaMask(const SurfaceView& alpha8_mask, Point origin = {}, uint32_t mask_version = 0);
   void ClearAlphaMask();

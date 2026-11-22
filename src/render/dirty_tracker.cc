@@ -76,9 +76,62 @@ bool DrawsBefore(const DrawCmd& a, std::size_t a_index, const DrawCmd& b, std::s
   return a.z_layer == b.z_layer ? a_index < b_index : a.z_layer < b.z_layer;
 }
 
+#if defined(MCUI_RENDER_EFFECTS)
+Rect PassOutputAffectedBy(const DrawCmd& pass, const Rect& change) {
+  const Rect bounds = pass.bounds.Intersect(pass.clip);
+  if (bounds.Empty() || change.Empty()) {
+    return {};
+  }
+  const int radius = pass.payload.custom_pass.read_radius;
+  const int left = std::max<int>(bounds.x, int{change.x} - radius);
+  const int top = std::max<int>(bounds.y, int{change.y} - radius);
+  const int right = std::min(bounds.x + bounds.width, change.x + change.width + radius);
+  const int bottom = std::min(bounds.y + bounds.height, change.y + change.height + radius);
+  if (left >= right || top >= bottom) {
+    return {};
+  }
+  return {static_cast<int16_t>(left), static_cast<int16_t>(top),
+          static_cast<int16_t>(right - left), static_cast<int16_t>(bottom - top)};
+}
+
+template <typename AddRect>
+void PropagatePassChanges(const DisplayList& curr, const RectBuffer& rects,
+                          const std::size_t& count, const AddRect& add) {
+  if (count == 0) {
+    return;
+  }
+  int next_layer = 0;
+  while (next_layer <= std::numeric_limits<uint8_t>::max()) {
+    const int layer = next_layer;
+    next_layer = std::numeric_limits<uint8_t>::max() + 1;
+    for (std::size_t i = 0; i < curr.Count(); ++i) {
+      const DrawCmd& cmd = curr.Data()[i];
+      if (cmd.type != CmdType::kCustomPass) {
+        continue;
+      }
+      if (cmd.z_layer > layer) {
+        next_layer = std::min(next_layer, int{cmd.z_layer});
+      } else if (cmd.z_layer == layer) {
+        const RectBuffer inputs = rects;
+        const std::size_t input_count = count;
+        for (std::size_t j = 0; j < input_count; ++j) {
+          const Rect affected = PassOutputAffectedBy(cmd, inputs[j]);
+          if (!inputs[j].Contains(affected)) {
+            add(affected);
+          }
+        }
+      }
+    }
+  }
+}
+#endif
+
 bool UsesCompleteBounds(CmdType type) {
   switch (type) {
     case CmdType::kBlitSurface:
+#if defined(MCUI_RENDER_EFFECTS)
+    case CmdType::kCustomPass:
+#endif
 #if defined(MCUI_RENDER_VECTOR)
     case CmdType::kFillPath:
     case CmdType::kStrokePath:
@@ -99,7 +152,15 @@ void AddOrderChanges(const DisplayList& prev, const DisplayList& curr, const Add
     }
     for (std::size_t j = i + 1; j < curr.Count(); ++j) {
       const DrawCmd& b = curr.Data()[j];
-      const Rect intersection = a.bounds.Intersect(b.bounds);
+      Rect intersection = a.bounds.Intersect(b.bounds);
+#if defined(MCUI_RENDER_EFFECTS)
+      if (a.type == CmdType::kCustomPass) {
+        intersection = intersection.Union(PassOutputAffectedBy(a, b.bounds));
+      }
+      if (b.type == CmdType::kCustomPass) {
+        intersection = intersection.Union(PassOutputAffectedBy(b, a.bounds));
+      }
+#endif
       if (intersection.Empty()) {
         continue;
       }
@@ -197,6 +258,10 @@ DirtyResult DirtyTracker::Compute(const DisplayList& prev, const DisplayList& cu
   }
   manual_count_ = 0;
   AddChanges(prev, curr, add);
+
+#if defined(MCUI_RENDER_EFFECTS)
+  PropagatePassChanges(curr, rects, count, add);
+#endif
 
   MergeNearby(rects, count, config_.merge_overhead_px);
   const auto limit = std::clamp<std::size_t>(config_.max_rects, 1, DirtyResult::kMaxCapacity);

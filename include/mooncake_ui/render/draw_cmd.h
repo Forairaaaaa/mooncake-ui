@@ -6,6 +6,10 @@
 #include "mooncake_ui/render/surface.h"
 #include "mooncake_ui/render/types.h"
 
+#if defined(MCUI_RENDER_EFFECTS)
+#include "mooncake_ui/render/effects.h"
+#endif
+
 #if defined(MCUI_RENDER_VECTOR)
 #include "mooncake_ui/render/vector.h"
 #endif
@@ -26,6 +30,9 @@ enum class CmdType : uint8_t {
 #if defined(MCUI_RENDER_VECTOR)
   kFillPath = 8,
   kStrokePath = 9,
+#endif
+#if defined(MCUI_RENDER_EFFECTS)
+  kCustomPass = 10,
 #endif
 };
 
@@ -97,6 +104,13 @@ struct DrawCmd {
       FillRule fill_rule;
       uint8_t opacity;
     } vector_path;
+#endif
+#if defined(MCUI_RENDER_EFFECTS)
+    struct {
+      PixelPassFn fn;
+      const void* user_data;
+      uint16_t read_radius;
+    } custom_pass;
 #endif
   } payload{};
   uint32_t content_version = 0;

@@ -9,6 +9,16 @@
 namespace mcui::render {
 namespace {
 
+#if defined(MCUI_RENDER_EFFECTS) || defined(MCUI_RENDER_VECTOR)
+constexpr bool ValidBlend(BlendMode blend) {
+#if defined(MCUI_RENDER_EFFECTS)
+  return blend <= BlendMode::kSrcIn;
+#else
+  return blend <= BlendMode::kSrc;
+#endif
+}
+#endif
+
 auto CopyText(Point origin, const char* str, uint8_t scale, const BitmapFont* font) {
   decltype(DrawCmd{}.payload.text) text{
       .origin = origin, .scale = scale, .text_len = 0, .text = {}, .font = font};
@@ -305,6 +315,32 @@ bool Canvas::AlphaMaskTransform(uint32_t id, const SurfaceView& alpha8_src,
   return PushSurfaceCommand(cmd, alpha8_src, local_transform, sample, 255);
 }
 
+#if defined(MCUI_RENDER_EFFECTS)
+bool Canvas::CustomPixelPass(uint32_t id, const Rect& rect, PixelPassFn fn, const void* user_data,
+                            uint16_t read_radius, uint32_t content_version,
+                            const Rect& dirty_hint) {
+  if (fn == nullptr) {
+    return false;
+  }
+  const Rect clip = ClipBounds().Intersect(clip_);
+  if (rect.Empty() || clip.Empty()) {
+    return true;
+  }
+  const Rect bounds = detail::AffineBounds(
+      transform_, {static_cast<float>(rect.x), static_cast<float>(rect.y)},
+      {static_cast<float>(rect.x + rect.width), static_cast<float>(rect.y + rect.height)},
+      {static_cast<float>(clip.x), static_cast<float>(clip.y)},
+      {static_cast<float>(clip.x + clip.width), static_cast<float>(clip.y + clip.height)});
+  if (bounds.Empty()) {
+    return true;
+  }
+  DrawCmd cmd = MakeCommand(id, CmdType::kCustomPass, bounds, {}, dirty_hint);
+  cmd.content_version = content_version;
+  cmd.payload.custom_pass = {fn, user_data, read_radius};
+  return list_.Push(cmd);
+}
+#endif
+
 #if defined(MCUI_RENDER_VECTOR)
 namespace {
 
@@ -395,11 +431,15 @@ bool Canvas::PushPathCommand(DrawCmd cmd, const PathView& path, const Paint& pai
   const Matrix2D transform = Matrix2D::Multiply(transform_, local_transform);
   uint64_t paint_hash = 0;
   if (!transform.IsFinite() || !path.Valid() || !HashVectorPaint(paint, paint_hash) ||
-      cmd.blend_mode > BlendMode::kSrc) {
+      !ValidBlend(cmd.blend_mode)) {
     return false;
   }
   Matrix2D inverse;
-  if (opacity == 0 || !transform.Invert(inverse)) {
+  bool skip_transparent = true;
+#if defined(MCUI_RENDER_EFFECTS)
+  skip_transparent = cmd.blend_mode != BlendMode::kDstIn && cmd.blend_mode != BlendMode::kSrcIn;
+#endif
+  if ((opacity == 0 && skip_transparent) || !transform.Invert(inverse)) {
     return true;
   }
 
@@ -429,6 +469,11 @@ bool Canvas::PushPathCommand(DrawCmd cmd, const PathView& path, const Paint& pai
 bool Canvas::PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src,
                                 const Matrix2D& local_transform, SampleMode sample,
                                 uint8_t opacity) {
+#if defined(MCUI_RENDER_EFFECTS)
+  if (!ValidBlend(cmd.blend_mode)) {
+    return false;
+  }
+#endif
   if (!src.Valid()) {
     return false;
   }
