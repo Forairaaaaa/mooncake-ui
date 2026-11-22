@@ -23,6 +23,7 @@ struct WidgetStateSlot {
   bool hold_confirmed = false;
   uint32_t hold_elapsed_ms = 0;
   PressSource press_source = PressSource::kNone;
+  bool spring_initialized = false;
 };
 
 class UiStateStore {

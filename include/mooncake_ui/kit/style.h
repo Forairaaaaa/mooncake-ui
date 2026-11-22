@@ -12,6 +12,12 @@
 
 namespace mcui::kit {
 
+enum class MotionMode : uint8_t {
+  kInherit = 0,
+  kDisabled = 1,
+  kEnabled = 2,
+};
+
 struct LabelProps {
   core::WidgetId id = core::kInvalidWidgetId;
   const char* text = "";
@@ -32,6 +38,7 @@ struct ProgressBarProps {
   float value = 0.0f;
   int16_t width = 0;
   int16_t height = 0;
+  MotionMode motion = MotionMode::kInherit;
 };
 
 struct ProgressArcProps {
@@ -39,6 +46,7 @@ struct ProgressArcProps {
   float value = 0.0f;
   int16_t size = 64;
   int16_t thickness = 6;
+  MotionMode motion = MotionMode::kInherit;
 };
 
 enum class ButtonVariant : uint8_t {
@@ -64,12 +72,14 @@ struct SegmentedControlProps {
   bool enabled = true;
   int16_t width = 0;
   int16_t height = 0;
+  MotionMode motion = MotionMode::kInherit;
 };
 
 struct SegmentedControlResult {
   int selected = 0;
   bool changed = false;
   bool focused = false;
+  float visual_position = 0.0f;
 };
 
 struct SwitchProps {
@@ -78,6 +88,7 @@ struct SwitchProps {
   bool enabled = true;
   int16_t width = 0;
   int16_t height = 0;
+  MotionMode motion = MotionMode::kInherit;
 };
 
 struct SliderProps {
@@ -90,6 +101,7 @@ struct SliderProps {
   bool enabled = true;
   int16_t width = 0;
   int16_t height = 0;
+  MotionMode motion = MotionMode::kInherit;
 };
 
 struct CustomCanvasProps {

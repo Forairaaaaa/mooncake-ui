@@ -160,6 +160,7 @@ ToggleableResult UpdateToggleable(const ClickableConfig& config, WidgetStateSlot
   if (click.clicked || click.confirmed) {
     result.changed = WriteAndRead(value, !result.checked, result.checked);
   }
+  result.visual_position = result.checked ? 1.0f : 0.0f;
   return result;
 }
 

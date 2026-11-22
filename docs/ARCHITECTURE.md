@@ -1,6 +1,6 @@
-# mooncake-ui 架构设计文档（v0.5 基线）
+# mooncake-ui 架构设计文档（v0.6 基线）
 
-> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v0.5 基线**实际架构与接口边界；设计规范见 `docs/DESIGN_SYSTEM.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
+> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v0.6 基线**实际架构与接口边界；设计规范见 `docs/DESIGN_SYSTEM.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
 
 ## 1. 核心理念：MCU 优先、做“分层库”不做“全家桶框架”
 
@@ -56,7 +56,7 @@
 +-----------------------------------------------------------------------+
 ```
 
-## 3. 各层已验收核心能力（v0.5 基线）
+## 3. 各层已验收核心能力（v0.6 基线）
 
 ### 3.1 L1：`mcui::render`
 * **基础类型与掩码（`types.h`、`surface.h`）**：`Rect`、`Point`、`Size`、`Color`（RGB565 / RGB565Swapped）、`DisplayCaps`、通用行跨度掩码 `IMaskSpanProvider`、非拥有 `Surface`。
@@ -71,7 +71,7 @@
 
 ### 3.3 L3：`mcui::kit`
 * **设计系统与双主题（`theme.h`、`style.h`、`docs/DESIGN_SYSTEM.md`）**：Balanced Studio 中性设计体系（RGB565 无色偏 `DefaultDarkTheme` Studio Graphite 与 `DefaultLightTheme` Studio Paper、`on_accent`、`caption_font`）+ `StyleHooks` 单控件绘制函数覆写钩子（覆盖基础控件、图标、列表项、滚动条与分段控件）。
-* **声明式构建器、局部覆写与自定义交互控件（`builder.h`）**：单遍零堆分配 `PageBuilder`（`VStack`、`HStack`、`ZStack`、`Card`、`ScrollView`、`Spacer`），内置 `Label`/`Divider`/`ProgressBar`/`ProgressArc`/`Icon`/`ListItem`/`Button`（`kPrimary`/`kSecondary` 全圆角胶囊）/`SegmentedControl`（灰槽浮起胶囊）/`Switch`/`Slider` 共 10 个精简控件；支持栈上 RAII 作用域局部覆写（`WithTheme`、`WithStyles`、`WithAccent`、`WithRadius`）、`PageDiagnostics` 零堆诊断、`ScrollView` 视口裁剪/离屏双剔除/触摸惯性拖滚/按键旋钮焦点自动滚入，以及基于 `ClipGuard` 隔离的 `CustomCanvas` 与一等公民自定义交互控件入口 `CustomInteractive`。
+* **声明式构建器、局部覆写、可选动画与自定义交互控件（`builder.h`）**：单遍零堆分配 `PageBuilder`（`VStack`、`HStack`、`ZStack`、`Card`、`ScrollView`、`Spacer`），内置 `Label`/`Divider`/`ProgressBar`/`ProgressArc`/`Icon`/`ListItem`/`Button`（`kPrimary`/`kSecondary` 全圆角胶囊）/`SegmentedControl`（灰槽浮起胶囊）/`Switch`/`Slider` 共 10 个精简控件；支持栈上 RAII 作用域局部覆写（`WithTheme`、`WithStyles`、`WithAccent`、`WithRadius`、`WithMotion`）、整页/局部/单控件三级可选弹簧动画（`Theme::animate_widgets`、`MotionMode`，覆盖 `Switch`/`SegmentedControl`/`Slider`/`ProgressBar`/`ProgressArc` 且首帧不乱飞、拖拽零滞后）、`PageDiagnostics` 零堆诊断、`ScrollView` 视口裁剪/离屏双剔除/触摸惯性拖滚/按键旋钮焦点自动滚入，以及基于 `ClipGuard` 隔离的 `CustomCanvas` 与一等公民自定义交互控件入口 `CustomInteractive`。
 
 ## 4. 生态打包与目录结构
 
@@ -87,12 +87,12 @@ mooncake-ui/
 ├── Kconfig                       # ESP-IDF L2/L3 裁剪开关
 ├── library.json                  # PlatformIO 库清单
 ├── docs/
-│   ├── ARCHITECTURE.md           # 本文档 (v0.5 现行基线)
+│   ├── ARCHITECTURE.md           # 本文档 (v0.6 现行基线)
 │   ├── DESIGN_SYSTEM.md          # Balanced Studio 审美规范与 Impeccable 视觉验收规矩
 │   ├── DEVELOPMENT.md            # 本机测试、WASM、OrbStack Docker 与烧录指南
 │   ├── SPEC_PROTOCOL.md          # 跨模型 Spec 协作协议
 │   └── specs/
-│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–11)
+│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–12)
 ├── include/mooncake_ui/          # render/ (10), core/ (9), kit/ (3)
 ├── src/                          # render/ (7), core/ (8), kit/ (3)
 ├── backends/                     # m5gfx/, headless/, wasm/

@@ -69,6 +69,21 @@ int ProportionalLength(int extent, float normalized) {
   return static_cast<int>(std::lround(extent * normalized));
 }
 
+Color InterpolateColor(Color from, Color to, float position) {
+  if (position == 0.0f) {
+    return from;
+  }
+  if (position == 1.0f) {
+    return to;
+  }
+  const auto channel = [position](uint8_t start, uint8_t end) {
+    return static_cast<uint8_t>(
+        std::lround(std::lerp(static_cast<float>(start), static_cast<float>(end), position)));
+  };
+  return {channel(from.r, to.r), channel(from.g, to.g), channel(from.b, to.b),
+          channel(from.a, to.a)};
+}
+
 void CountDropped(void* data, bool accepted) {
   if (!accepted && data != nullptr) {
     ++static_cast<PageDiagnostics*>(data)->dropped_cmds;
@@ -204,15 +219,41 @@ Rect SegmentRect(const Rect& rect, uint64_t index, std::size_t count) {
   return OffsetRect(rect, left, inset, right - left, rect.height - 2 * inset);
 }
 
+Rect SegmentSelectionRect(const Rect& rect, std::size_t count, std::size_t selected,
+                          float visual_position) {
+  if (visual_position == static_cast<float>(selected)) {
+    return SegmentRect(rect, selected, count);
+  }
+  const auto last = std::min<std::size_t>(count - 1, std::numeric_limits<int>::max());
+  const double position =
+      std::isnan(visual_position) ? 0.0 : std::clamp<double>(visual_position, 0, last);
+  const auto index = static_cast<std::size_t>(position);
+  const double fraction = position - index;
+  const Rect start = SegmentRect(rect, index, count);
+  if (fraction == 0.0) {
+    return start;
+  }
+  const Rect end = SegmentRect(rect, index + 1, count);
+  const auto left = static_cast<int16_t>(std::lround(std::lerp(start.x, end.x, fraction)));
+  const auto right =
+      static_cast<int16_t>(std::lround(std::lerp(start.Right(), end.Right(), fraction)));
+  return {left, start.y, static_cast<int16_t>(right - left), start.height};
+}
+
 void DrawSegmented(Canvas& canvas, WidgetId id, const Rect& rect,
                    const SegmentedControlProps& props, const SegmentedControlResult& state,
                    const Theme& theme, void* data) {
+  if (props.option_count == 0 || props.options == nullptr) {
+    return;
+  }
   const int16_t radius = PillRadius(rect);
   const bool dark = IsDarkTheme(theme);
   const Color track = dark ? theme.surface : theme.surface_pressed;
   CountDropped(data, canvas.RoundRect(SubDrawId(id, 0), rect, radius, track, 1, theme.border));
-  const auto selected = static_cast<std::size_t>(state.selected);
-  const Rect active = SegmentRect(rect, selected, props.option_count);
+  const auto selected =
+      std::min(static_cast<std::size_t>(std::max(0, state.selected)), props.option_count - 1);
+  const Rect active = SegmentSelectionRect(rect, props.option_count, selected,
+                                           state.visual_position);
   if (!active.Empty()) {
     const Color fill = dark ? theme.accent_muted : theme.surface;
     CountDropped(data, canvas.RoundRect(SubDrawId(id, 1), active, PillRadius(active), fill,
@@ -239,25 +280,26 @@ void DrawSwitch(Canvas& canvas, WidgetId id, const Rect& rect, const SwitchProps
                 const core::ToggleableResult& state, const Theme& theme, void* data) {
   const int16_t radius = PillRadius(rect);
   const bool dark = IsDarkTheme(theme);
+  const float t = std::isnan(state.visual_position)
+                      ? 0.0f
+                      : std::clamp(state.visual_position, 0.0f, 1.0f);
   Color track_color = theme.disabled;
   Color thumb_color = dark ? theme.surface_pressed : theme.surface;
   if (props.enabled) {
-    if (state.checked) {
-      track_color = theme.accent;
-      thumb_color = theme.on_accent;
-    } else {
-      track_color = state.pressed ? theme.surface_pressed : theme.accent_muted;
-      thumb_color = dark ? theme.text_secondary : theme.surface;
-    }
+    const Color off_track = state.pressed ? theme.surface_pressed : theme.accent_muted;
+    const Color off_thumb = dark ? theme.text_secondary : theme.surface;
+    track_color = InterpolateColor(off_track, theme.accent, t);
+    thumb_color = InterpolateColor(off_thumb, theme.on_accent, t);
   }
   CountDropped(data, canvas.RoundRect(SubDrawId(id, 0), rect, radius, track_color));
   const int inset = std::min<int>(3, std::max(0, (std::min(rect.width, rect.height) - 1) / 2));
   const int diameter = std::min(rect.width, rect.height) - 2 * inset;
-  const int x = state.checked ? rect.width - inset - diameter : inset;
+  const int x = inset + ProportionalLength(rect.width - 2 * inset - diameter, t);
   const Rect thumb = OffsetRect(rect, x, (rect.height - diameter) / 2, diameter, diameter);
-  const bool outlined = props.enabled && !state.checked && !dark;
+  const bool outlined = props.enabled && !dark && t < 1.0f;
+  const Color outline = outlined ? InterpolateColor(theme.border, thumb_color, t) : theme.border;
   CountDropped(data, canvas.RoundRect(SubDrawId(id, 1), thumb, diameter / 2, thumb_color,
-                                      outlined ? 1 : 0, theme.border));
+                                      outlined ? 1 : 0, outline));
   if (state.focused) {
     CountDropped(data, PaintFocus(canvas, SubDrawId(id, 2), rect, radius, theme));
   }

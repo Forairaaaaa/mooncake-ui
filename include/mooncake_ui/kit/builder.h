@@ -117,6 +117,9 @@ class PageBuilder {
   template <typename Fn>
   void WithRadius(int16_t radius, Fn&& body);
 
+  template <typename Fn>
+  void WithMotion(bool enabled, Fn&& body);
+
   bool PushId(const char* name);
   bool PushId(uint32_t index);
   bool PopId();
@@ -246,6 +249,9 @@ class PageBuilder {
   core::WidgetId ResolveId(core::WidgetId id);
   bool AcceptsPointer(core::WidgetId id, render::Point pos) const;
   bool HasFocus(core::WidgetId id) const;
+  bool ResolveMotion(MotionMode motion) const;
+  core::WidgetStateSlot* GetStateSlot(core::WidgetId id, bool create);
+  float AnimateProgress(core::WidgetId id, float value, MotionMode motion);
   Interaction PrepareInteraction(core::WidgetId id, const LayoutRect& rect, bool enabled,
                                  bool needs_slot = true, bool focusable = true);
 
@@ -298,6 +304,12 @@ void PageBuilder::WithAccent(render::Color accent, render::Color on_accent, Fn&&
 template <typename Fn>
 void PageBuilder::WithRadius(int16_t radius, Fn&& body) {
   WithTheme([radius](Theme& theme) { theme.radius = std::max<int16_t>(0, radius); },
+            std::forward<Fn>(body));
+}
+
+template <typename Fn>
+void PageBuilder::WithMotion(bool enabled, Fn&& body) {
+  WithTheme([enabled](Theme& theme) { theme.animate_widgets = enabled; },
             std::forward<Fn>(body));
 }
 

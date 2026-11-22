@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include "mooncake_ui/core/animator.h"
 #include "mooncake_ui/render/font.h"
 #include "mooncake_ui/render/types.h"
 
@@ -43,6 +44,8 @@ struct Theme {
 
   render::Color on_accent = render::Color::FromHex(0x101010);
   const render::BitmapFont* caption_font = nullptr;
+  bool animate_widgets = false;
+  core::SpringConfig motion_spring{};
 };
 
 Theme DefaultDarkTheme();

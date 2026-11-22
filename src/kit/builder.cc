@@ -75,6 +75,19 @@ float NormalizeProgress(float value) {
   return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
 }
 
+float AnimateValue(core::WidgetStateSlot* slot, float target, bool animate) {
+  if (slot == nullptr) {
+    return target;
+  }
+  if (!animate || !slot->spring_initialized) {
+    slot->spring.SnapTo(target);
+    slot->spring_initialized = true;
+    return target;
+  }
+  slot->spring.SetTarget(target);
+  return slot->spring.value;
+}
+
 int64_t SegmentStep(const core::InputEvent* input) {
   if (input != nullptr) {
     if (input->type == core::InputEventType::kEncoderDelta) {
@@ -375,6 +388,30 @@ bool PageBuilder::HasFocus(WidgetId id) const {
   return context_.focus != nullptr && context_.focus->Focused() == id;
 }
 
+bool PageBuilder::ResolveMotion(MotionMode motion) const {
+  return motion == MotionMode::kEnabled ||
+         (motion == MotionMode::kInherit && theme_.animate_widgets);
+}
+
+core::WidgetStateSlot* PageBuilder::GetStateSlot(WidgetId id, bool create) {
+  auto* store = context_.state_store;
+  if (store == nullptr) {
+    return nullptr;
+  }
+  if (!create) {
+    return store->Find(id);
+  }
+  auto* slot = store->GetOrCreate(id);
+  diagnostics_.dropped_slots += slot == nullptr;
+  return slot;
+}
+
+float PageBuilder::AnimateProgress(WidgetId id, float value, MotionMode motion) {
+  const bool animate = ResolveMotion(motion);
+  const float target = NormalizeProgress(value);
+  return std::clamp(AnimateValue(GetStateSlot(id, animate), target, animate), 0.0f, 1.0f);
+}
+
 PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const LayoutRect& rect,
                                                          bool enabled, bool needs_slot,
                                                          bool focusable) {
@@ -389,17 +426,13 @@ PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const Layo
         (scroll_ == nullptr && hit_rect.Empty()) ||
         !context_.next_hits->Register({id, hit_rect, context_.z_layer, focusable, enabled});
   }
-  auto* store = needs_slot ? context_.state_store : nullptr;
   Interaction route{
       .hit_rect = hit_rect,
-      .slot = store == nullptr ? nullptr : store->GetOrCreate(id),
+      .slot = needs_slot ? GetStateSlot(id, true) : nullptr,
       .input = context_.input,
       .gesture = context_.gesture,
       .focused = enabled && focusable && HasFocus(id),
   };
-  if (store != nullptr && route.slot == nullptr) {
-    ++diagnostics_.dropped_slots;
-  }
   if (scroll_ != nullptr && route.focused) {
     TrackFocusedChild(rect);
   }
@@ -455,16 +488,18 @@ Rect PageBuilder::Divider(const DividerProps& props) {
 Rect PageBuilder::ProgressBar(const ProgressBarProps& props) {
   const Rect rect =
       AllocateRect(props.width, DefaultSize(props.height, theme_.progress_height)).ToRect();
-  DrawStyled(rect, &StyleHooks::draw_progress_bar, ResolveId(props.id), rect,
-             NormalizeProgress(props.value));
+  const WidgetId id = ResolveId(props.id);
+  DrawStyled(rect, &StyleHooks::draw_progress_bar, id, rect,
+             AnimateProgress(id, props.value, props.motion));
   return rect;
 }
 
 Rect PageBuilder::ProgressArc(const ProgressArcProps& props) {
   const int16_t size = props.size > 0 ? props.size : 64;
   const Rect rect = AllocateRect(size, size).ToRect();
-  DrawStyled(rect, &StyleHooks::draw_progress_arc, ResolveId(props.id), rect,
-             NormalizeProgress(props.value), props.thickness);
+  const WidgetId id = ResolveId(props.id);
+  DrawStyled(rect, &StyleHooks::draw_progress_arc, id, rect,
+             AnimateProgress(id, props.value, props.motion), props.thickness);
   return rect;
 }
 
@@ -537,6 +572,10 @@ SegmentedControlResult PageBuilder::SegmentedControl(const SegmentedControlProps
       state.changed = true;
     }
   }
+  const bool animate = ResolveMotion(props.motion);
+  const float target = static_cast<float>(state.selected);
+  state.visual_position = std::clamp(AnimateValue(GetStateSlot(id, animate), target, animate),
+                                     0.0f, static_cast<float>(last));
   DrawStyled(rect, &StyleHooks::draw_segmented, id, rect, props, state);
   return state;
 }
@@ -565,9 +604,10 @@ core::ToggleableResult PageBuilder::Switch(const SwitchProps& props) {
   const Rect rect = placement.ToRect();
   const WidgetId id = ResolveId(props.id);
   const auto route = PrepareInteraction(id, placement, props.enabled);
-  const auto state = core::UpdateToggleable({id, route.hit_rect, props.enabled}, route.slot,
-                                           props.value, route.input, route.gesture, context_.dt_ms,
-                                           route.focused);
+  auto state = core::UpdateToggleable({id, route.hit_rect, props.enabled}, route.slot, props.value,
+                                      route.input, route.gesture, context_.dt_ms, route.focused);
+  state.visual_position = std::clamp(
+      AnimateValue(route.slot, state.visual_position, ResolveMotion(props.motion)), 0.0f, 1.0f);
   DrawStyled(rect, &StyleHooks::draw_switch, id, rect, props, state);
   return state;
 }
@@ -584,7 +624,11 @@ core::RangeResult PageBuilder::Slider(const SliderProps& props) {
       {id, route.hit_rect, props.min_value, props.max_value, props.step, props.axis, props.enabled},
       route.slot, props.value, route.input, route.gesture, props.enabled ? route.focused
                                                                         : HasFocus(id));
-  DrawStyled(rect, &StyleHooks::draw_slider, id, rect, props, state);
+  auto visual_state = state;
+  const bool animate = !state.dragging && ResolveMotion(props.motion);
+  visual_state.normalized =
+      std::clamp(AnimateValue(route.slot, state.normalized, animate), 0.0f, 1.0f);
+  DrawStyled(rect, &StyleHooks::draw_slider, id, rect, props, visual_state);
   return state;
 }
 

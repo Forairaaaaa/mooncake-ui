@@ -100,11 +100,12 @@ class DemoPage {
     theme_.title_font = &kStudioTitleFont;
     theme_.body_font = &kStudioBodyFont;
     theme_.caption_font = &kStudioCaptionFont;
+    theme_.animate_widgets = true;
   }
 
   void Tick(uint32_t now_ms, uint32_t dt_ms) {
     state_.BeginFrame(++frame_index_);
-    state_.StepAll(dt_ms);
+    state_.StepAll(dt_ms, theme_.motion_spring);
     std::array<core::GestureEvent, 2> events;
     const std::size_t count = gestures_.Tick(now_ms, events.data(), events.size());
     Route(nullptr, count == 0 ? nullptr : &events[count - 1], dt_ms);
@@ -306,7 +307,7 @@ class DemoPage {
   core::Observable<int> profile_{0};
   core::Observable<float> output_{60.0f};
   core::Observable<bool> signal_{true};
-  std::array<core::WidgetStateSlot, 6> slots_{};
+  std::array<core::WidgetStateSlot, 7> slots_{};
   core::UiStateStore state_{slots_.data(), slots_.size()};
   std::array<core::HitEntry, 6> entries_{};
   core::HitRegistry hits_{entries_.data(), entries_.size()};

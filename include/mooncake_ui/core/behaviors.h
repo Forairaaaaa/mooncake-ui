@@ -35,6 +35,7 @@ struct ToggleableResult {
   bool pressed = false;
   bool focused = false;
   bool changed = false;
+  float visual_position = 0.0f;
 };
 
 ToggleableResult UpdateToggleable(const ClickableConfig& config, WidgetStateSlot* slot,

@@ -1407,6 +1407,238 @@ bool SegmentedControlBoundariesAndStyleHook() {
   return true;
 }
 
+constexpr WidgetId kMotionSwitchId = 201;
+constexpr WidgetId kMotionSegmentedId = 202;
+constexpr WidgetId kMotionSliderId = 203;
+constexpr WidgetId kMotionBarId = 204;
+constexpr WidgetId kMotionArcId = 205;
+constexpr const char* kMotionOptions[] = {"One", "Two", "Three"};
+
+struct MotionFrame {
+  ToggleableResult toggle;
+  SegmentedControlResult segment;
+  RangeResult range;
+  PageDiagnostics diagnostics;
+  std::array<int, 5> geometry{};
+  Color track;
+  Color thumb;
+};
+
+struct MotionPage {
+  FrameStorage storage;
+  Theme theme = DefaultDarkTheme();
+  Observable<bool> checked{true};
+  Observable<int> selected{2};
+  Observable<float> slider{70.0f};
+  float bar = 0.8f;
+  float arc = 0.75f;
+
+  MotionPage() { theme.animate_widgets = true; }
+
+  MotionFrame Build(UiStateStore* store, MotionMode motion = MotionMode::kInherit,
+                    const InputEvent* input = nullptr, const FocusManager* focus = nullptr) {
+    storage.list.Clear();
+    storage.hits.Clear();
+    PageBuilder page({.canvas = &storage.canvas,
+                      .viewport = kScreen,
+                      .state_store = store,
+                      .next_hits = &storage.hits,
+                      .focus = focus,
+                      .input = input,
+                      .theme = &theme});
+    MotionFrame frame;
+    frame.toggle = page.Switch({.id = kMotionSwitchId,
+                                .value = Binding<bool>::FromObservable(checked),
+                                .motion = motion});
+    frame.segment = page.SegmentedControl({.id = kMotionSegmentedId,
+                                           .options = kMotionOptions,
+                                           .option_count = std::size(kMotionOptions),
+                                           .selected = Binding<int>::FromObservable(selected),
+                                           .width = 101,
+                                           .motion = motion});
+    frame.range = page.Slider({.id = kMotionSliderId,
+                               .value = Binding<float>::FromObservable(slider),
+                               .step = 5.0f,
+                               .motion = motion});
+    page.ProgressBar({.id = kMotionBarId, .value = bar, .motion = motion});
+    page.ProgressArc({.id = kMotionArcId, .value = arc, .size = 24, .motion = motion});
+    frame.diagnostics = page.Diagnostics();
+    const auto* thumb = storage.list.FindById(SubDrawId(kMotionSwitchId, 1));
+    const auto* track = storage.list.FindById(SubDrawId(kMotionSwitchId, 0));
+    const auto* segment = storage.list.FindById(SubDrawId(kMotionSegmentedId, 1));
+    const auto* knob = storage.list.FindById(SubDrawId(kMotionSliderId, 2));
+    const auto* fill = storage.list.FindById(SubDrawId(kMotionBarId, 1));
+    const auto* sweep = storage.list.FindById(SubDrawId(kMotionArcId, 1));
+    frame.geometry = {thumb != nullptr ? thumb->bounds.x : -1,
+                      segment != nullptr ? segment->bounds.x : -1,
+                      knob != nullptr ? knob->bounds.x : -1,
+                      fill != nullptr ? fill->bounds.width : 0,
+                      sweep != nullptr ? sweep->payload.arc.end_deg_10 : -900};
+    frame.track = track != nullptr ? track->color : Color{};
+    frame.thumb = thumb != nullptr ? thumb->color : Color{};
+    return frame;
+  }
+};
+
+bool MotionScopesRestoreAndSkipDisabledSlots() {
+  FrameStorage frame;
+  Theme theme = DefaultDarkTheme();
+  CHECK(!theme.animate_widgets);
+  theme.motion_spring.stiffness = 123.0f;
+  PageBuilder page({.viewport = kScreen, .state_store = &frame.state, .theme = &theme});
+  page.ProgressBar({.id = 1});
+  page.WithMotion(true, [&] {
+    page.ProgressBar({.id = 2});
+    page.ProgressArc({.id = 3, .motion = MotionMode::kDisabled});
+    page.WithMotion(false, [&] {
+      page.ProgressArc({.id = 4});
+      page.ProgressBar({.id = 5, .motion = MotionMode::kEnabled});
+      page.SegmentedControl({.id = 6,
+                             .options = kMotionOptions,
+                             .option_count = std::size(kMotionOptions),
+                             .motion = MotionMode::kEnabled});
+    });
+    page.ProgressBar({.id = 7});
+  });
+  page.ProgressBar({.id = 8});
+  CHECK(!page.CurrentTheme().animate_widgets && page.CurrentTheme().motion_spring.stiffness == 123);
+  CHECK(frame.state.Count() == 4 && page.Diagnostics().dropped_slots == 0);
+  for (const WidgetId id : {1u, 3u, 4u, 8u}) {
+    CHECK(frame.state.Find(id) == nullptr);
+  }
+  for (const WidgetId id : {2u, 5u, 6u, 7u}) {
+    const auto* slot = frame.state.Find(id);
+    CHECK(slot != nullptr && slot->spring_initialized && !slot->spring.active);
+  }
+
+  MotionPage demo;
+  UiStateStore full(nullptr, 0);
+  const auto missing = demo.Build(nullptr);
+  const auto overflow = demo.Build(&full);
+  const auto disabled = demo.Build(&full, MotionMode::kDisabled);
+  CHECK(missing.toggle.visual_position == 1.0f && missing.segment.visual_position == 2.0f);
+  CHECK(missing.geometry == overflow.geometry && missing.geometry == disabled.geometry);
+  CHECK(overflow.diagnostics.dropped_slots == 5 && disabled.diagnostics.dropped_slots == 2);
+  CHECK(!full.HasActiveAnimations() && full.Count() == 0);
+  demo.Build(&demo.storage.state, MotionMode::kDisabled);
+  CHECK(demo.storage.state.Count() == 2);
+  CHECK(demo.storage.state.Find(kMotionSegmentedId) == nullptr &&
+        demo.storage.state.Find(kMotionBarId) == nullptr &&
+        demo.storage.state.Find(kMotionArcId) == nullptr);
+  return true;
+}
+
+bool WidgetsAnimateFromFirstFrameAndSettle() {
+  MotionPage demo;
+  auto& slots = demo.storage.state;
+  const auto initial = demo.Build(&slots);
+  const auto target_initial = demo.Build(nullptr);
+  CHECK(initial.toggle.checked && initial.toggle.visual_position == 1.0f);
+  CHECK(initial.segment.selected == 2 && initial.segment.visual_position == 2.0f);
+  CHECK(initial.range.normalized == 0.7f && initial.geometry == target_initial.geometry);
+  CHECK(slots.Count() == 5 && !slots.HasActiveAnimations() &&
+        initial.diagnostics.dropped_slots == 0);
+
+  demo.checked.Set(false);
+  demo.selected.Set(0);
+  demo.slider.Set(20.0f);
+  demo.bar = 0.2f;
+  demo.arc = 0.25f;
+  const auto launch = demo.Build(&slots);
+  const auto target = demo.Build(nullptr);
+  CHECK(launch.geometry == initial.geometry && !launch.toggle.checked &&
+        launch.segment.selected == 0 && launch.range.normalized == 0.2f);
+  CHECK(slots.HasActiveAnimations() && slots.StepAll(16, demo.theme.motion_spring));
+  const auto middle = demo.Build(&slots);
+  CHECK(middle.toggle.visual_position > 0.0f && middle.toggle.visual_position < 1.0f);
+  CHECK(middle.segment.visual_position > 0.0f && middle.segment.visual_position < 2.0f);
+  CHECK(middle.track.r < initial.track.r && middle.track.r > target.track.r);
+  CHECK(middle.thumb.r > initial.thumb.r && middle.thumb.r < target.thumb.r);
+  for (std::size_t i = 0; i < middle.geometry.size(); ++i) {
+    CHECK(target.geometry[i] < middle.geometry[i] && middle.geometry[i] < initial.geometry[i]);
+  }
+  CHECK(middle.range.normalized == 0.2f);
+  for (int frame = 0; frame < 120 && slots.HasActiveAnimations(); ++frame) {
+    slots.StepAll(16, demo.theme.motion_spring);
+    demo.Build(&slots);
+  }
+  const auto settled = demo.Build(&slots);
+  CHECK(!slots.HasActiveAnimations() && settled.geometry == target.geometry);
+  CHECK(SameColor(settled.track, target.track) && SameColor(settled.thumb, target.thumb));
+  CHECK(settled.toggle.visual_position == 0.0f && settled.segment.visual_position == 0.0f);
+  return true;
+}
+
+bool MotionSnapsDuringDragAndWhenDisabled() {
+  MotionPage demo;
+  auto& slots = demo.storage.state;
+  demo.Build(&slots);
+  FocusManager focus;
+  CHECK(focus.MoveNext(demo.storage.hits) == kMotionSwitchId);
+  CHECK(focus.MoveNext(demo.storage.hits) == kMotionSegmentedId);
+  CHECK(focus.MoveNext(demo.storage.hits) == kMotionSliderId);
+  InputEvent input{.type = InputEventType::kEncoderDelta, .encoder_delta = -4};
+  const auto stepped = demo.Build(&slots, MotionMode::kInherit, &input, &focus);
+  auto* slider_slot = slots.Find(kMotionSliderId);
+  CHECK(slider_slot != nullptr && stepped.range.value == 50.0f && !stepped.range.dragging);
+  CHECK(slider_slot->spring.active && slider_slot->spring.value == 0.7f);
+  const auto* hit = demo.storage.hits.FindById(kMotionSliderId);
+  CHECK(hit != nullptr);
+  const Rect bounds = hit->bounds;
+  input = {.type = InputEventType::kPointerDown, .pos = {20, bounds.y}};
+  const auto pressed = demo.Build(&slots, MotionMode::kInherit, &input);
+  CHECK(pressed.range.dragging && slider_slot->spring.value == pressed.range.normalized);
+  input = {.type = InputEventType::kPointerMove, .pos = {100, bounds.y}};
+  const auto dragged = demo.Build(&slots, MotionMode::kInherit, &input);
+  CHECK(dragged.range.dragging && dragged.range.changed &&
+        slider_slot->spring.value == dragged.range.normalized &&
+        slider_slot->spring.velocity == 0.0f && !slider_slot->spring.active);
+  input.type = InputEventType::kPointerUp;
+  CHECK(!demo.Build(&slots, MotionMode::kInherit, &input).range.dragging);
+
+  demo.checked.Set(false);
+  demo.selected.Set(1);
+  demo.slider.Set(90.0f);
+  demo.bar = 0.5f;
+  demo.arc = 0.5f;
+  demo.Build(&slots);
+  CHECK(slots.HasActiveAnimations());
+  slots.BeginFrame(1);
+  const auto off = demo.Build(&slots, MotionMode::kDisabled);
+  CHECK(off.diagnostics.dropped_slots == 0 && !slots.HasActiveAnimations());
+  CHECK(off.toggle.visual_position == 0.0f && off.segment.visual_position == 1.0f);
+  CHECK(off.geometry == demo.Build(nullptr).geometry);
+  slots.PruneStale(0);
+  CHECK(slots.Count() == 2);
+  const auto reused = demo.Build(&slots);
+  CHECK(reused.geometry == off.geometry && !slots.HasActiveAnimations() && slots.Count() == 5);
+  return true;
+}
+
+bool MotionDrawingClampsInvalidPositions() {
+  MotionPage demo;
+  auto& slots = demo.storage.state;
+  const auto upper = demo.Build(&slots);
+  demo.checked.Set(false);
+  demo.selected.Set(0);
+  const auto lower = demo.Build(nullptr);
+  auto* toggle = slots.Find(kMotionSwitchId);
+  auto* segment = slots.Find(kMotionSegmentedId);
+  CHECK(toggle != nullptr && segment != nullptr);
+  constexpr float kInfinity = std::numeric_limits<float>::infinity();
+  constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
+  for (float invalid : {kNan, -kInfinity, -10.0f, kInfinity, 10.0f}) {
+    toggle->spring.value = invalid;
+    segment->spring.value = invalid;
+    const auto result = demo.Build(&slots);
+    const auto& expected = invalid > 0.0f ? upper : lower;
+    CHECK(result.geometry[0] == expected.geometry[0] && result.geometry[1] == expected.geometry[1]);
+    CHECK(SameColor(result.track, expected.track) && SameColor(result.thumb, expected.thumb));
+    CHECK(result.diagnostics.dropped_cmds == 0);
+  }
+  return true;
+}
+
 bool CaptionFontAndListItemLineGap() {
   constexpr Glyph kGlyph{'A', 1, 1, 0, -1, 2, 0};
   constexpr uint8_t kPixel = 0x80;
@@ -1470,5 +1702,7 @@ bool RunTests() {
          StudioSliderTones(dark, true) && StudioSliderTones(light, false) &&
          SegmentedControlInteractionAndStyle(dark, true) &&
          SegmentedControlInteractionAndStyle(light, false) &&
-         SegmentedControlBoundariesAndStyleHook() && CaptionFontAndListItemLineGap();
+         SegmentedControlBoundariesAndStyleHook() && MotionScopesRestoreAndSkipDisabledSlots() &&
+         WidgetsAnimateFromFirstFrameAndSettle() && MotionSnapsDuringDragAndWhenDisabled() &&
+         MotionDrawingClampsInvalidPositions() && CaptionFontAndListItemLineGap();
 }
