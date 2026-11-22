@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 
+#include "../shared/demo_icons.h"
 #include "headless_backend.h"
 #include "mooncake_ui/core/gesture.h"
 #include "mooncake_ui/core/observable.h"
@@ -23,9 +24,11 @@ using namespace mcui::kit;
 using namespace mcui::render;
 
 constexpr Rect kScreen{0, 0, 320, 264};
+constexpr WidgetId kScrollId = HashId("settings-scroll");
 constexpr WidgetId kMonitorId = HashId("monitor");
 constexpr WidgetId kLevelId = HashId("level");
 constexpr WidgetId kApplyId = HashId("apply");
+constexpr WidgetId kLastItemId = HashId("limiter");
 constexpr uint32_t kConfirmMs = 480;
 
 class SettingsDemo {
@@ -40,6 +43,7 @@ class SettingsDemo {
     list.Clear();
     Canvas canvas(list, kScreen);
     state_.BeginFrame(++frame_);
+    state_.StepAll(dt_ms);
     auto& next_hits = hits_[1 - active_hits_];
     next_hits.Clear();
     // Build a fresh hit map while dispatching input against the last rendered frame.
@@ -54,17 +58,25 @@ class SettingsDemo {
                     .dt_ms = dt_ms});
     ui.ClearBackground();
     ui.VStack({.padding = 12}, [&] {
-      ui.Label({.text = "Audio settings", .role = TextRole::kTitle});
-      ui.Label({.text = "PLAYBACK CONTROLS", .role = TextRole::kCaption});
-      DrawControls(ui);
-      DrawSignal(ui);
-      const auto apply =
-          ui.Button({.id = kApplyId,
-                     .label = confirmations_ == 0 ? "Hold to apply" : "Settings applied",
-                     .hold_confirm_ms = kConfirmMs});
-      confirmations_ += apply.confirmed;
-      hold_progress_ = apply.hold_progress;
+      ui.ScrollView({.id = kScrollId}, [&] {
+        ui.HStack({.height = 18}, [&] {
+          ui.Icon({.asset = &kDemoSignalIcon, .color_override = Color::FromHex(0x75e3b7),
+                   .use_color_override = true, .height = 18});
+          ui.Label({.text = "Audio settings", .role = TextRole::kTitle});
+        });
+        ui.Label({.text = "PLAYBACK CONTROLS", .role = TextRole::kCaption});
+        DrawControls(ui);
+        DrawSignal(ui);
+        const auto apply =
+            ui.Button({.id = kApplyId,
+                       .label = confirmations_ == 0 ? "Hold to apply" : "Settings applied",
+                       .hold_confirm_ms = kConfirmMs});
+        confirmations_ += apply.confirmed;
+        hold_progress_ = apply.hold_progress;
+        DrawListItems(ui);
+      });
     });
+    diagnostics_ = ui.Diagnostics();
     active_hits_ = 1 - active_hits_;
     state_.PruneStale();
   }
@@ -75,6 +87,7 @@ class SettingsDemo {
   }
 
   bool FocusLevel() { return focus_.SetFocus(kLevelId, hits_[active_hits_]); }
+  void ClearFocus() { focus_.ClearFocus(); }
   void AdvanceSignal() { phase_ += 1.0f; }
 
   std::string Diagnostics(const HeadlessBackend& backend, const FrameStats& frame) const {
@@ -83,6 +96,10 @@ class SettingsDemo {
     result += ",\"level\":" + std::to_string(static_cast<int>(level_.Get()));
     result += ",\"notifications\":" + std::to_string(notifications_);
     result += ",\"hold_progress\":" + std::to_string(hold_progress_);
+    result += ",\"scroll_offset\":" + std::to_string(state_.Find(kScrollId)->scroll.offset);
+    result += ",\"dropped_cmds\":" + std::to_string(diagnostics_.dropped_cmds);
+    result += ",\"dropped_hits\":" + std::to_string(diagnostics_.dropped_hits);
+    result += ",\"dropped_slots\":" + std::to_string(diagnostics_.dropped_slots);
     result += ",\"confirmations\":" + std::to_string(confirmations_) + "}";
     return result;
   }
@@ -140,6 +157,25 @@ class SettingsDemo {
     });
   }
 
+  static void DrawListItems(PageBuilder& ui) {
+    ui.ListItem({.id = HashId("output-device"),
+                 .title = "Output device",
+                 .subtitle = "Built-in audio",
+                 .trailing_text = "Speaker",
+                 .icon = &kDemoSignalIcon,
+                 .show_chevron = true});
+    ui.ListItem({.id = HashId("sample-rate"),
+                 .title = "Sample rate",
+                 .trailing_text = "48 kHz",
+                 .icon = &kDemoSignalIcon});
+    ui.ListItem({.id = HashId("channels"), .title = "Channels", .trailing_text = "Stereo"});
+    ui.ListItem({.id = kLastItemId,
+                 .title = "Limiter",
+                 .subtitle = "Prevents clipping",
+                 .trailing_text = "On",
+                 .show_chevron = true});
+  }
+
   int notifications_ = 0;
   Observable<bool> monitor_{false};
   Observable<float> level_{25.0f};
@@ -156,6 +192,7 @@ class SettingsDemo {
   int confirmations_ = 0;
   float hold_progress_ = 0.0f;
   float phase_ = 0.0f;
+  PageDiagnostics diagnostics_{};
 };
 
 Point At(const Rect& rect, float fraction = 0.5f) {
@@ -216,6 +253,26 @@ bool Interact(SettingsDemo& demo, Render render) {
   return demo.Applied();
 }
 
+template <typename Render>
+bool ExerciseScroll(SettingsDemo& demo, Render render, FrameStats& stats) {
+  if (!demo.Bounds(kLastItemId).Empty()) {
+    return false;
+  }
+  demo.ClearFocus();
+  GestureRecognizer recognizer({kScreen.width, kScreen.height});
+  const auto dispatch = [&](InputEvent input) {
+    GestureEvent gesture;
+    const auto count = recognizer.ProcessPointer(input, &gesture, 1);
+    render(&input, count == 0 ? nullptr : &gesture);
+  };
+  dispatch({InputEventType::kPointerDown, 800, {220, 220}});
+  dispatch({InputEventType::kPointerMove, 920, {220, 95}});
+  dispatch({InputEventType::kPointerMove, 960, {220, 45}});
+  dispatch({InputEventType::kPointerUp, 980, {234, 45}});
+  stats = render(nullptr, nullptr, 1200);
+  return demo.Bounds(kLastItemId).height == 44 && demo.Bounds(kMonitorId).Empty() && demo.Applied();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -230,8 +287,8 @@ int main(int argc, char** argv) {
   HeadlessBackend backend({.width = kScreen.width, .height = kScreen.height});
   SoftwareRasterizer rasterizer;
   std::array<uint16_t, kScreen.Area()> pixels{};
-  std::array<DrawCmd, 64> previous{};
-  std::array<DrawCmd, 64> current{};
+  std::array<DrawCmd, 96> previous{};
+  std::array<DrawCmd, 96> current{};
   Compositor compositor(
       backend, rasterizer,
       {.primary_surface = {pixels.data(), kScreen.width, kScreen.height, kScreen.width},
@@ -259,6 +316,12 @@ int main(int argc, char** argv) {
     std::cerr << "Settings partial refresh or output verification failed\n";
     return 1;
   }
-  std::cout << demo.Diagnostics(backend, after) << '\n';
+  FrameStats scrolled;
+  if (!ExerciseScroll(demo, render, scrolled) ||
+      !SaveFrame(backend, scrolled, demo, directory, "scrolled")) {
+    std::cerr << "Settings scroll or output verification failed\n";
+    return 1;
+  }
+  std::cout << demo.Diagnostics(backend, scrolled) << '\n';
   return 0;
 }

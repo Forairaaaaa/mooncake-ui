@@ -75,6 +75,36 @@ struct CustomCanvasProps {
   int16_t height = 0;
 };
 
+struct IconProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  const render::AlphaMaskAsset* asset = nullptr;
+  render::Color color_override{};
+  bool use_color_override = false;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct ListItemProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  const char* title = "";
+  const char* subtitle = nullptr;
+  const char* trailing_text = nullptr;
+  const render::AlphaMaskAsset* icon = nullptr;
+  bool enabled = true;
+  bool show_chevron = false;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct ScrollbarState {
+  core::Axis axis = core::Axis::kVertical;
+  float offset = 0.0f;
+  float max_offset = 0.0f;
+  int16_t viewport_extent = 0;
+  int16_t content_extent = 0;
+  bool dragging = false;
+};
+
 struct StyleHooks {
   void (*draw_card)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
                     const Theme& theme, void* user_data) = nullptr;
@@ -97,6 +127,14 @@ struct StyleHooks {
                       const SliderProps& props, const core::RangeResult& state, const Theme& theme,
                       void* user_data) = nullptr;
   void* user_data = nullptr;
+  void (*draw_icon)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                    const IconProps& props, const Theme& theme, void* user_data) = nullptr;
+  void (*draw_list_item)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                         const ListItemProps& props, const core::ClickableResult& state,
+                         const Theme& theme, void* user_data) = nullptr;
+  void (*draw_scrollbar)(render::Canvas& canvas, core::WidgetId id, const render::Rect& viewport,
+                         const ScrollbarState& state, const Theme& theme,
+                         void* user_data) = nullptr;
 };
 
 constexpr uint32_t SubDrawId(core::WidgetId widget_id, uint32_t slot) {

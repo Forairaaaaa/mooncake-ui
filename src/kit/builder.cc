@@ -27,17 +27,47 @@ int16_t DefaultSpacing(int16_t requested, int16_t fallback) {
   return requested < 0 ? fallback : requested;
 }
 
-Rect ClipRect(const Rect& inner, int64_t x, int64_t y, int64_t width, int64_t height) {
-  const int64_t left = std::max<int64_t>(inner.x, x);
-  const int64_t top = std::max<int64_t>(inner.y, y);
-  const int64_t right = std::min<int64_t>(inner.x + inner.width, x + width);
-  const int64_t bottom = std::min<int64_t>(inner.y + inner.height, y + height);
-  if (left >= right || top >= bottom || left > std::numeric_limits<int16_t>::max() ||
-      top > std::numeric_limits<int16_t>::max()) {
-    return {};
+int AxisPosition(render::Point point, bool horizontal) {
+  return horizontal ? point.x : point.y;
+}
+
+void UpdateScroll(core::ScrollState& state, const ScrollViewProps& props, const Rect& viewport,
+                  const core::GestureEvent& gesture) {
+  const bool horizontal = props.axis == core::Axis::kHorizontal;
+  const int delta = AxisPosition(gesture.delta, horizontal);
+  switch (gesture.type) {
+    case core::GestureType::kDragStart:
+      if (std::abs(delta) >= std::abs(AxisPosition(gesture.delta, !horizontal)) &&
+          viewport.Contains({gesture.start_pos.x, gesture.start_pos.y, 1, 1})) {
+        state.BeginDrag();
+        state.DragBy(-delta, props.scroll_config);
+      }
+      break;
+    case core::GestureType::kDragMove:
+      state.DragBy(-delta, props.scroll_config);
+      break;
+    case core::GestureType::kDragEnd:
+      if (state.dragging) {
+        const int displacement = AxisPosition(gesture.start_pos, horizontal) -
+                                 AxisPosition(gesture.pos, horizontal);
+        state.EndDrag(gesture.elapsed_ms == 0 ? 0.0f : displacement * 1000.0f / gesture.elapsed_ms);
+      }
+      break;
+    default:
+      break;
   }
-  return {static_cast<int16_t>(left), static_cast<int16_t>(top), static_cast<int16_t>(right - left),
-          static_cast<int16_t>(bottom - top)};
+}
+
+int64_t PixelOffset(float offset) {
+  constexpr double kLimit = static_cast<double>(int64_t{1} << 61);
+  return std::isfinite(offset) ? std::llround(std::clamp<double>(offset, -kLimit, kLimit)) : 0;
+}
+
+int64_t FocusAdjustment(int64_t start, int64_t end, int64_t child_start, int64_t child_end) {
+  if (child_end - child_start > end - start) {
+    return child_start > start ? child_start - start : std::min<int64_t>(0, child_end - end);
+  }
+  return child_start < start ? child_start - start : std::max<int64_t>(0, child_end - end);
 }
 
 float NormalizeProgress(float value) {
@@ -61,21 +91,53 @@ void Draw(const PageContext& context, const Rect& rect, Fn draw, Args&&... args)
 
 }
 
+bool PageBuilder::LayoutRect::Empty() const { return width <= 0 || height <= 0; }
+
+PageBuilder::LayoutRect PageBuilder::LayoutRect::Intersect(const LayoutRect& other) const {
+  const int64_t left = std::max(x, other.x);
+  const int64_t top = std::max(y, other.y);
+  const int64_t right = std::min(x + width, other.x + other.width);
+  const int64_t bottom = std::min(y + height, other.y + other.height);
+  if (left >= right || top >= bottom) {
+    return {};
+  }
+  return {left, top, static_cast<int>(right - left), static_cast<int>(bottom - top)};
+}
+
+Rect PageBuilder::LayoutRect::ToRect() const {
+  constexpr int kMin = std::numeric_limits<int16_t>::min();
+  constexpr int kMax = std::numeric_limits<int16_t>::max();
+  if (Empty() || x < kMin || x > kMax || y < kMin || y > kMax) {
+    return {};
+  }
+  return {static_cast<int16_t>(x), static_cast<int16_t>(y),
+          static_cast<int16_t>(std::min(width, kMax)),
+          static_cast<int16_t>(std::min(height, kMax))};
+}
+
 PageBuilder::PageBuilder(const PageContext& context)
     : context_(context),
       theme_(context.theme == nullptr ? DefaultDarkTheme() : *context.theme),
       styles_(context.styles == nullptr ? StyleHooks{} : *context.styles) {
-  PushLayout(Layout::kVertical, context.viewport, theme_.gap, 0);
+  const Rect& view = context.viewport;
+  PushLayout(Layout::kVertical, {view.x, view.y, view.width, view.height}, theme_.gap, 0);
 }
 
 const PageDiagnostics& PageBuilder::Diagnostics() const { return diagnostics_; }
 
 template <typename Fn, typename... Args>
 void PageBuilder::DrawStyled(const Rect& rect, Fn StyleHooks::* hook, Args&&... args) {
+  if (!IsVisible(rect)) {
+    return;
+  }
   const Fn custom = styles_.*hook;
   const Fn draw = custom == nullptr ? internal::DefaultStyles().*hook : custom;
   void* data = custom == nullptr ? &diagnostics_ : styles_.user_data;
   Draw(context_, rect, draw, std::forward<Args>(args)..., theme_, data);
+}
+
+bool PageBuilder::IsVisible(const Rect& rect) const {
+  return !rect.Empty() && (scroll_ == nullptr || rect.Intersects(scroll_->visible_clip));
 }
 
 bool PageBuilder::PushId(const char* name) { return id_stack_.Push(name); }
@@ -83,6 +145,9 @@ bool PageBuilder::PushId(uint32_t index) { return id_stack_.Push(index); }
 bool PageBuilder::PopId() { return id_stack_.Pop(); }
 
 void PageBuilder::ClearBackground() {
+  if (!IsVisible(context_.viewport)) {
+    return;
+  }
   Draw(context_, context_.viewport, [&](render::Canvas& canvas) {
     diagnostics_.dropped_cmds += !canvas.FillRect(kBackgroundId, context_.viewport, theme_.bg);
   });
@@ -108,7 +173,7 @@ bool PageBuilder::BeginStack(Layout layout, const StackProps& props) {
   if (depth_ == kMaxLayoutDepth) {
     return false;
   }
-  const Rect rect = AllocateRect(props.width, props.height);
+  const LayoutRect rect = AllocateRect(props.width, props.height);
   PushLayout(layout, rect, DefaultSpacing(props.gap, theme_.gap), props.padding);
   return true;
 }
@@ -117,49 +182,163 @@ bool PageBuilder::BeginCard(const CardProps& props) {
   if (depth_ == kMaxLayoutDepth) {
     return false;
   }
-  const Rect rect = AllocateRect(props.width, props.height);
+  const LayoutRect rect = AllocateRect(props.width, props.height);
+  const Rect draw_rect = rect.ToRect();
   const WidgetId id = ResolveId(props.id);
-  DrawStyled(rect, &StyleHooks::draw_card, id, rect);
+  DrawStyled(draw_rect, &StyleHooks::draw_card, id, draw_rect);
   PushLayout(Layout::kVertical, rect, DefaultSpacing(props.gap, theme_.gap),
              DefaultSpacing(props.padding, theme_.padding));
   return true;
 }
 
-void PageBuilder::PushLayout(Layout layout, const Rect& rect, int16_t gap, int16_t padding) {
+bool PageBuilder::BeginScrollView(const ScrollViewProps& props, ScrollFrame& scroll) {
+  if (depth_ == kMaxLayoutDepth) {
+    return false;
+  }
+
+  const LayoutRect placement = AllocateRect(props.width, props.height);
+  scroll.parent = scroll_;
+  scroll.id = ResolveId(props.id);
+  scroll.horizontal = props.axis == core::Axis::kHorizontal;
+  scroll.visible_clip = placement.ToRect().Intersect(
+      scroll_ == nullptr ? context_.viewport : scroll_->visible_clip);
+  if (auto* canvas = context_.canvas) {
+    scroll.visible_clip = scroll.visible_clip.Intersect(canvas->Clip());
+    scroll.clip_guard = canvas->EnterClipScope(scroll.visible_clip);
+    if (!scroll.clip_guard.active) {
+      scroll.visible_clip = {};
+    }
+  }
+
+  if (context_.state_store != nullptr) {
+    scroll.slot = context_.state_store->GetOrCreate(scroll.id);
+    diagnostics_.dropped_slots += scroll.slot == nullptr;
+  }
+  float offset = 0;
+  if (scroll.slot != nullptr) {
+    auto& state = scroll.slot->scroll;
+    scroll.consumes_pointer = state.dragging;
+    if (context_.gesture != nullptr) {
+      UpdateScroll(state, props, scroll.visible_clip, *context_.gesture);
+      scroll.consumes_pointer |= state.dragging;
+    }
+    offset = state.offset;
+  }
+  scroll.consumes_pointer |= scroll.parent != nullptr && scroll.parent->consumes_pointer;
+
+  PushLayout(scroll.horizontal ? Layout::kHorizontal : Layout::kVertical, placement,
+             std::max<int16_t>(0, DefaultSpacing(props.gap, theme_.gap)), props.padding);
+  auto& layout = layouts_[depth_ - 1];
+  scroll.viewport = layout.inner;
+  layout.scrollable = true;
+  layout.cursor -= PixelOffset(offset);
+  scroll.content_origin = layout.cursor;
+  scroll_ = &scroll;
+  return true;
+}
+
+void PageBuilder::EndScrollView(const ScrollViewProps& props, const ScrollFrame& scroll) {
+  const auto& layout = layouts_[depth_ - 1];
+  const int64_t content_extent =
+      layout.has_children ? std::max<int64_t>(0, layout.cursor - scroll.content_origin - layout.gap)
+                          : 0;
+  const int viewport_extent = scroll.horizontal ? scroll.viewport.width : scroll.viewport.height;
+  const float max_offset =
+      static_cast<float>(std::max<int64_t>(0, content_extent - viewport_extent));
+  float offset = 0;
+  bool dragging = false;
+  if (scroll.slot != nullptr) {
+    auto& state = scroll.slot->scroll;
+    state.SetRange(0.0f, max_offset);
+    if (scroll.focused_start < scroll.focused_end && !state.dragging) {
+      const int64_t start = scroll.horizontal ? scroll.viewport.x : scroll.viewport.y;
+      const int64_t end = start + viewport_extent;
+      const float adjustment =
+          FocusAdjustment(start, end, scroll.focused_start, scroll.focused_end);
+      const float current_offset = std::isfinite(state.offset) ? state.offset : 0.0f;
+      state.offset = std::clamp(current_offset + adjustment, 0.0f, max_offset);
+      state.EndDrag(0.0f);
+    }
+    offset = state.offset;
+    dragging = state.dragging;
+  }
+  if (props.show_scrollbar && max_offset > 0.0f) {
+    constexpr int kMaxExtent = std::numeric_limits<int16_t>::max();
+    const ScrollbarState state{
+        props.axis, offset, max_offset,
+        static_cast<int16_t>(std::min(viewport_extent, kMaxExtent)),
+        static_cast<int16_t>(std::min<int64_t>(content_extent, kMaxExtent)), dragging};
+    DrawStyled(scroll.visible_clip, &StyleHooks::draw_scrollbar, scroll.id, scroll.visible_clip,
+               state);
+  }
+  if (auto* canvas = context_.canvas) {
+    canvas->ExitClipScope(scroll.clip_guard);
+  }
+  scroll_ = scroll.parent;
+  --depth_;
+}
+
+void PageBuilder::TrackFocusedChild(const LayoutRect& rect) {
+  if (rect.Empty()) {
+    return;
+  }
+  for (auto* scroll = scroll_; scroll != nullptr; scroll = scroll->parent) {
+    scroll->focused_start = scroll->horizontal ? rect.x : rect.y;
+    scroll->focused_end = scroll->focused_start + (scroll->horizontal ? rect.width : rect.height);
+  }
+}
+
+void PageBuilder::PushLayout(Layout layout, const LayoutRect& rect, int16_t gap, int16_t padding) {
   const int inset = std::max(0, static_cast<int>(padding));
-  const Rect inner = ClipRect(rect, rect.x + inset, rect.y + inset, rect.width - 2 * inset,
-                              rect.height - 2 * inset);
+  const LayoutRect inner{rect.x + inset, rect.y + inset, std::max(0, rect.width - 2 * inset),
+                         std::max(0, rect.height - 2 * inset)};
   layouts_[depth_++] = {layout, inner, layout == Layout::kHorizontal ? inner.x : inner.y, gap};
 }
 
-Rect PageBuilder::AllocateRect(int req_w, int req_h, bool intrinsic_width) {
+PageBuilder::LayoutRect PageBuilder::AllocateRect(int req_w, int req_h, bool intrinsic_width) {
   auto& frame = layouts_[depth_ - 1];
-  const Rect& inner = frame.inner;
-  int64_t x = inner.x;
-  int64_t y = inner.y;
-  int64_t width = req_w > 0 ? req_w : inner.width;
-  int64_t height = req_h > 0 ? req_h : inner.height;
+  const auto& inner = frame.inner;
+  LayoutRect rect{inner.x, inner.y, req_w > 0 ? req_w : inner.width,
+                  req_h > 0 ? req_h : inner.height};
+  if (frame.scrollable) {
+    if (frame.layout == Layout::kHorizontal) {
+      rect.x = frame.cursor;
+      rect.width = std::max(0, req_w);
+      rect.height = std::min(rect.height, inner.height);
+    } else {
+      rect.y = frame.cursor;
+      rect.width = std::min(rect.width, inner.width);
+      rect.height = std::max(0, req_h);
+    }
+    if (!rect.Empty()) {
+      frame.cursor += (frame.layout == Layout::kHorizontal ? rect.width : rect.height) + frame.gap;
+      frame.has_children = true;
+    }
+    return rect;
+  }
   switch (frame.layout) {
     case Layout::kVertical:
-      y = frame.cursor;
+      rect.y = frame.cursor;
       if (req_h <= 0) {
-        height = std::max<int64_t>(0, inner.Bottom() - y);
+        rect.height = static_cast<int>(std::clamp<int64_t>(inner.y + inner.height - rect.y, 0,
+                                                          inner.height));
       }
-      frame.cursor += height + frame.gap;
+      frame.cursor += rect.height + frame.gap;
       break;
     case Layout::kHorizontal:
-      x = frame.cursor;
+      rect.x = frame.cursor;
       if (intrinsic_width) {
-        width = req_w;
+        rect.width = req_w;
       } else if (req_w <= 0) {
-        width = std::max<int64_t>(0, inner.Right() - x);
+        rect.width = static_cast<int>(std::clamp<int64_t>(inner.x + inner.width - rect.x, 0,
+                                                         inner.width));
       }
-      frame.cursor += width + frame.gap;
+      frame.cursor += rect.width + frame.gap;
       break;
     case Layout::kOverlay:
       break;
   }
-  return ClipRect(inner, x, y, width, height);
+  return inner.Intersect(rect);
 }
 
 WidgetId PageBuilder::ResolveId(WidgetId id) {
@@ -177,13 +356,21 @@ bool PageBuilder::AcceptsPointer(WidgetId id, render::Point pos) const {
   return hit == core::kInvalidWidgetId || hit == id;
 }
 
-PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const Rect& rect,
+PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const LayoutRect& rect,
                                                          bool enabled) {
+  Rect hit_rect = rect.ToRect();
+  if (scroll_ != nullptr) {
+    const auto& clip = scroll_->visible_clip;
+    hit_rect = rect.Intersect({clip.x, clip.y, clip.width, clip.height}).ToRect();
+  }
   if (context_.next_hits != nullptr &&
-      !context_.next_hits->Register({id, rect, context_.z_layer, true, enabled})) {
-    ++diagnostics_.dropped_hits;
+      (scroll_ == nullptr || !hit_rect.Empty() || (!rect.Empty() && enabled))) {
+    diagnostics_.dropped_hits +=
+        (scroll_ == nullptr && hit_rect.Empty()) ||
+        !context_.next_hits->Register({id, hit_rect, context_.z_layer, true, enabled});
   }
   Interaction route{
+      .hit_rect = hit_rect,
       .slot = context_.state_store == nullptr ? nullptr : context_.state_store->GetOrCreate(id),
       .input = context_.input,
       .gesture = context_.gesture,
@@ -191,6 +378,24 @@ PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const Rect
   };
   if (context_.state_store != nullptr && route.slot == nullptr) {
     ++diagnostics_.dropped_slots;
+  }
+  if (scroll_ != nullptr && enabled && route.focused) {
+    TrackFocusedChild(rect);
+  }
+  if (scroll_ != nullptr && scroll_->consumes_pointer) {
+    if (route.slot != nullptr && route.slot->press_source == core::PressSource::kPointer) {
+      route.slot->pressed = false;
+      route.slot->press_source = core::PressSource::kNone;
+      route.slot->hold_confirmed = false;
+      route.slot->hold_elapsed_ms = 0;
+    }
+    if (route.input != nullptr &&
+        (route.input->type == core::InputEventType::kPointerDown ||
+         route.input->type == core::InputEventType::kPointerMove ||
+         route.input->type == core::InputEventType::kPointerUp)) {
+      route.input = nullptr;
+    }
+    route.gesture = nullptr;
   }
   if (route.input != nullptr && route.input->type == core::InputEventType::kPointerDown &&
       !AcceptsPointer(id, route.input->pos)) {
@@ -213,7 +418,7 @@ Rect PageBuilder::Label(const LabelProps& props) {
   const int width =
       intrinsic_width ? internal::TextWidth(props.text, props.role, theme_) : props.width;
   const int height = DefaultSize(props.height, internal::TextHeight(props.role, theme_) + 4);
-  const Rect rect = AllocateRect(width, height, intrinsic_width);
+  const Rect rect = AllocateRect(width, height, intrinsic_width).ToRect();
   DrawStyled(rect, &StyleHooks::draw_label, ResolveId(props.id), rect, props);
   return rect;
 }
@@ -221,13 +426,14 @@ Rect PageBuilder::Label(const LabelProps& props) {
 Rect PageBuilder::Divider(const DividerProps& props) {
   const int16_t thickness = props.thickness > 0 ? props.thickness : theme_.divider_thickness;
   const bool horizontal = layouts_[depth_ - 1].layout == Layout::kHorizontal;
-  const Rect rect = horizontal ? AllocateRect(thickness, 0) : AllocateRect(0, thickness);
+  const Rect rect = (horizontal ? AllocateRect(thickness, 0) : AllocateRect(0, thickness)).ToRect();
   DrawStyled(rect, &StyleHooks::draw_divider, ResolveId(props.id), rect);
   return rect;
 }
 
 Rect PageBuilder::ProgressBar(const ProgressBarProps& props) {
-  const Rect rect = AllocateRect(props.width, DefaultSize(props.height, theme_.progress_height));
+  const Rect rect =
+      AllocateRect(props.width, DefaultSize(props.height, theme_.progress_height)).ToRect();
   DrawStyled(rect, &StyleHooks::draw_progress_bar, ResolveId(props.id), rect,
              NormalizeProgress(props.value));
   return rect;
@@ -235,9 +441,25 @@ Rect PageBuilder::ProgressBar(const ProgressBarProps& props) {
 
 Rect PageBuilder::ProgressArc(const ProgressArcProps& props) {
   const int16_t size = props.size > 0 ? props.size : 64;
-  const Rect rect = AllocateRect(size, size);
+  const Rect rect = AllocateRect(size, size).ToRect();
   DrawStyled(rect, &StyleHooks::draw_progress_arc, ResolveId(props.id), rect,
              NormalizeProgress(props.value), props.thickness);
+  return rect;
+}
+
+Rect PageBuilder::Icon(const IconProps& props) {
+  const bool intrinsic_width =
+      props.width == 0 && layouts_[depth_ - 1].layout == Layout::kHorizontal;
+  const int width = DefaultSize(props.width, props.asset == nullptr ? 0 : props.asset->width);
+  const int height = DefaultSize(props.height, props.asset == nullptr ? 0 : props.asset->height);
+  const WidgetId id = ResolveId(props.id);
+  if (width <= 0 || height <= 0) {
+    return {};
+  }
+  const Rect rect = AllocateRect(width, height, intrinsic_width).ToRect();
+  if (props.asset != nullptr && props.asset->data != nullptr) {
+    DrawStyled(rect, &StyleHooks::draw_icon, id, rect, props);
+  }
   return rect;
 }
 
@@ -247,37 +469,59 @@ core::ClickableResult PageBuilder::Button(const ButtonProps& props) {
   const int width = intrinsic_width ? internal::TextWidth(props.label, TextRole::kBody, theme_) +
                                           2 * std::max(0, static_cast<int>(theme_.padding))
                                     : props.width;
-  const Rect rect =
+  const LayoutRect placement =
       AllocateRect(width, DefaultSize(props.height, theme_.button_height), intrinsic_width);
+  const Rect rect = placement.ToRect();
   const WidgetId id = ResolveId(props.id);
-  const auto route = PrepareInteraction(id, rect, props.enabled);
+  const auto route = PrepareInteraction(id, placement, props.enabled);
   const auto state =
-      core::UpdateClickable({id, rect, props.enabled, props.hold_confirm_ms}, route.slot,
+      core::UpdateClickable({id, route.hit_rect, props.enabled, props.hold_confirm_ms}, route.slot,
                             route.input, route.gesture, context_.dt_ms, route.focused);
   DrawStyled(rect, &StyleHooks::draw_button, id, rect, props, state);
   return state;
 }
 
-core::ToggleableResult PageBuilder::Switch(const SwitchProps& props) {
-  const Rect rect = AllocateRect(DefaultSize(props.width, theme_.switch_width),
-                                 DefaultSize(props.height, theme_.switch_height));
+core::ClickableResult PageBuilder::ListItem(const ListItemProps& props) {
+  const bool has_subtitle = props.subtitle != nullptr && props.subtitle[0] != '\0';
+  const int default_height =
+      has_subtitle ? std::max<int>(theme_.button_height + 12,
+                                  internal::TextHeight(TextRole::kBody, theme_) +
+                                      internal::TextHeight(TextRole::kCaption, theme_) + 14)
+                   : theme_.button_height + 4;
+  const LayoutRect placement = AllocateRect(props.width, DefaultSize(props.height, default_height));
+  const Rect rect = placement.ToRect();
   const WidgetId id = ResolveId(props.id);
-  const auto route = PrepareInteraction(id, rect, props.enabled);
-  const auto state =
-      core::UpdateToggleable({id, rect, props.enabled}, route.slot, props.value, route.input,
-                             route.gesture, context_.dt_ms, route.focused);
+  const auto route = PrepareInteraction(id, placement, props.enabled);
+  const auto state = core::UpdateClickable({id, route.hit_rect, props.enabled}, route.slot,
+                                           route.input, route.gesture, context_.dt_ms,
+                                           route.focused);
+  DrawStyled(rect, &StyleHooks::draw_list_item, id, rect, props, state);
+  return state;
+}
+
+core::ToggleableResult PageBuilder::Switch(const SwitchProps& props) {
+  const LayoutRect placement = AllocateRect(DefaultSize(props.width, theme_.switch_width),
+                                            DefaultSize(props.height, theme_.switch_height));
+  const Rect rect = placement.ToRect();
+  const WidgetId id = ResolveId(props.id);
+  const auto route = PrepareInteraction(id, placement, props.enabled);
+  const auto state = core::UpdateToggleable({id, route.hit_rect, props.enabled}, route.slot,
+                                           props.value, route.input, route.gesture, context_.dt_ms,
+                                           route.focused);
   DrawStyled(rect, &StyleHooks::draw_switch, id, rect, props, state);
   return state;
 }
 
 core::RangeResult PageBuilder::Slider(const SliderProps& props) {
   const bool horizontal = props.axis == core::Axis::kHorizontal;
-  const Rect rect = AllocateRect(DefaultSize(props.width, horizontal ? 0 : theme_.slider_height),
-                                 DefaultSize(props.height, horizontal ? theme_.slider_height : 0));
+  const LayoutRect placement =
+      AllocateRect(DefaultSize(props.width, horizontal ? 0 : theme_.slider_height),
+                   DefaultSize(props.height, horizontal ? theme_.slider_height : 0));
+  const Rect rect = placement.ToRect();
   const WidgetId id = ResolveId(props.id);
-  const auto route = PrepareInteraction(id, rect, props.enabled);
+  const auto route = PrepareInteraction(id, placement, props.enabled);
   const auto state = core::UpdateRange(
-      {id, rect, props.min_value, props.max_value, props.step, props.axis, props.enabled},
+      {id, route.hit_rect, props.min_value, props.max_value, props.step, props.axis, props.enabled},
       route.slot, props.value, route.input, route.gesture, route.focused);
   DrawStyled(rect, &StyleHooks::draw_slider, id, rect, props, state);
   return state;

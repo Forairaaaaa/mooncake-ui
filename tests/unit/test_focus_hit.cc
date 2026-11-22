@@ -79,6 +79,29 @@ bool KeyboardAndEncoderNavigateEligibleEntries() {
   return true;
 }
 
+bool EmptyFocusableEntriesParticipateOnlyInNavigation() {
+  std::array<HitEntry, 4> storage{};
+  HitRegistry hits(storage.data(), storage.size());
+  CHECK(hits.Register({1, kBounds, 0, true, true}));
+  CHECK(hits.Register({2, {2, 3, 0, 10}, 9, true, true}));
+  CHECK(hits.Register({3, {}, 9, true, true}));
+  CHECK(!hits.Register({4, {}, 9, false, true}));
+  CHECK(hits.Count() == 3 && hits.HitTest({2, 3}) == 1);
+  CHECK(hits.HitTest({0, 0}) == kInvalidWidgetId);
+
+  FocusManager focus;
+  CHECK(focus.SetFocus(1, hits));
+  CHECK(focus.HandleNavigation({.type = InputEventType::kKeyDown, .key = KeyCode::kDown},
+                               hits) == 2);
+  CHECK(focus.HandleNavigation({.type = InputEventType::kEncoderDelta, .encoder_delta = 1},
+                               hits) == 3);
+  CHECK(focus.Sync(hits) == 3);
+  return true;
 }
 
-bool RunTests() { return HitOrderAndBounds() && KeyboardAndEncoderNavigateEligibleEntries(); }
+}
+
+bool RunTests() {
+  return HitOrderAndBounds() && KeyboardAndEncoderNavigateEligibleEntries() &&
+         EmptyFocusableEntriesParticipateOnlyInNavigation();
+}

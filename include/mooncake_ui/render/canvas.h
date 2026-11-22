@@ -9,6 +9,14 @@
 
 namespace mcui::render {
 
+struct AlphaMaskAsset {
+  const uint8_t* data = nullptr;
+  int16_t width = 0;
+  int16_t height = 0;
+  int16_t stride_bytes = 0;
+  uint8_t bpp = 4;
+};
+
 struct ClipGuard {
   std::size_t saved_depth = 0;
   std::size_t saved_min_depth = 0;
@@ -49,6 +57,8 @@ class Canvas {
             int16_t src_stride, bool opaque = true, const Rect& dirty_hint = {});
   bool AlphaMask(uint32_t id, Point dst, const uint8_t* mask_data, int16_t src_w, int16_t src_h,
                  int16_t src_stride_bytes, uint8_t bpp, Color color, const Rect& dirty_hint = {});
+  bool AlphaMask(uint32_t id, Point dst, const AlphaMaskAsset& asset, Color color,
+                 const Rect& dirty_hint = {});
 
  private:
   struct ClipScope {

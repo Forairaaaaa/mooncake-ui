@@ -9,6 +9,7 @@
 #include <optional>
 
 #include "M5Unified.h"
+#include "demo_icons.h"
 #include "mooncake_ui/kit/builder.h"
 #include "mooncake_ui/render/compositor.h"
 
@@ -21,6 +22,7 @@ using render::Point;
 using render::Rect;
 
 constexpr uint32_t kConfirmMs = 600;
+constexpr auto kScrollId = core::HashId("settings-scroll");
 constexpr auto kOutputId = core::HashId("output");
 constexpr auto kSwitchId = core::HashId("signal-switch");
 constexpr auto kConfirmId = core::HashId("confirm");
@@ -107,20 +109,24 @@ class DemoPage {
 
   void Tick(uint32_t now_ms, uint32_t dt_ms) {
     state_.BeginFrame(++frame_index_);
+    state_.StepAll(dt_ms);
     std::array<core::GestureEvent, 2> events;
     const std::size_t count = gestures_.Tick(now_ms, events.data(), events.size());
     Route(nullptr, count == 0 ? nullptr : &events[count - 1], dt_ms);
   }
 
   void HandlePointer(const InputEvent& input) {
+    if (input.type == InputEventType::kPointerDown) {
+      pointer_mode_ = true;
+      focus_.ClearFocus();
+      adjusting_output_ = false;
+    }
     std::array<core::GestureEvent, 2> events;
     const std::size_t count = gestures_.ProcessPointer(input, events.data(), events.size());
-    const core::GestureEvent* gesture = nullptr;
-    if (count != 0) {
-      const auto target = hits_.HitTest(events[0].start_pos);
-      if (target != core::kInvalidWidgetId && target == hits_.HitTest(events[0].pos)) {
-        gesture = &events[0];
-      }
+    const core::GestureEvent* gesture = count == 0 ? nullptr : &events[0];
+    if (gesture != nullptr && gesture->type == core::GestureType::kTap &&
+        hits_.HitTest(gesture->start_pos) != hits_.HitTest(gesture->pos)) {
+      gesture = nullptr;
     }
     Route(&input, gesture, 0);
   }
@@ -133,6 +139,9 @@ class DemoPage {
     const InputEvent input{.type = pressed ? InputEventType::kKeyDown : InputEventType::kKeyUp,
                            .timestamp_ms = now_ms,
                            .key = key};
+    if (pressed) {
+      pointer_mode_ = false;
+    }
     if (key == KeyCode::kSelect) {
       select_down_ = pressed;
       if (pressed && focus_.Focused() == kOutputId) {
@@ -159,8 +168,8 @@ class DemoPage {
                          .next_hits = &hits_,
                          .focus = &focus_,
                          .theme = &theme_});
-    DrawPage(ui, &telemetry, now_ms);
-    if (focus_.Sync(hits_) == core::kInvalidWidgetId) {
+    DrawPage(ui, telemetry, now_ms);
+    if (focus_.Sync(hits_) == core::kInvalidWidgetId && !pointer_mode_) {
       focus_.MoveNext(hits_);
     }
   }
@@ -175,12 +184,30 @@ class DemoPage {
                          .gesture = gesture,
                          .dt_ms = dt_ms,
                          .theme = &theme_});
-    DrawPage(ui, nullptr, 0);
+    DrawPage(ui, {}, 0);
   }
 
-  void DrawPage(kit::PageBuilder& ui, const Telemetry* telemetry, uint32_t now_ms) {
-    ui.Label(
-        {.text = "Mooncake UI", .role = kit::TextRole::kTitle, .height = layout_.title_height});
+  void DrawPage(kit::PageBuilder& ui, const Telemetry& telemetry, uint32_t now_ms) {
+    ui.ScrollView({.id = kScrollId}, [&] {
+      ui.HStack({.height = layout_.title_height}, [&] {
+        ui.Icon({.asset = &kDemoSignalIcon, .color_override = theme_.accent,
+                 .use_color_override = true, .height = layout_.title_height});
+        ui.Label(
+            {.text = "Mooncake UI", .role = kit::TextRole::kTitle, .height = layout_.title_height});
+      });
+      DrawControls(ui, now_ms);
+      ui.ListItem({.id = core::HashId("signal-info"),
+                   .title = "Signal info",
+                   .trailing_text = signal_.Get() ? "ON" : "OFF",
+                   .icon = &kDemoSignalIcon});
+      ui.ListItem({.id = core::HashId("render-stats"),
+                   .title = "Render stats",
+                   .icon = &kDemoSignalIcon});
+      DrawTelemetry(ui, telemetry);
+    });
+  }
+
+  void DrawControls(kit::PageBuilder& ui, uint32_t now_ms) {
     char output_label[24];
     std::snprintf(output_label, sizeof(output_label), "%s %d%%",
                   adjusting_output_ ? "Adjust" : "Output", static_cast<int>(output_.Get()));
@@ -215,9 +242,6 @@ class DemoPage {
                                     .hold_confirm_ms = kConfirmMs,
                                     .height = layout_.control_height});
     confirmed_ |= confirm.confirmed;
-    if (telemetry != nullptr) {
-      DrawTelemetry(ui, *telemetry);
-    }
   }
 
   static void DrawTelemetry(kit::PageBuilder& ui, const Telemetry& telemetry) {
@@ -239,15 +263,16 @@ class DemoPage {
   kit::Theme theme_ = kit::DefaultDarkTheme();
   core::Observable<float> output_{60.0f};
   core::Observable<bool> signal_{true};
-  std::array<core::WidgetStateSlot, 3> slots_{};
+  std::array<core::WidgetStateSlot, 6> slots_{};
   core::UiStateStore state_{slots_.data(), slots_.size()};
-  std::array<core::HitEntry, 3> entries_{};
+  std::array<core::HitEntry, 5> entries_{};
   core::HitRegistry hits_{entries_.data(), entries_.size()};
   core::FocusManager focus_;
   core::GestureRecognizer gestures_;
   uint32_t frame_index_ = 0;
   bool adjusting_output_ = false;
   bool select_down_ = false;
+  bool pointer_mode_ = false;
   bool confirmed_ = false;
 };
 

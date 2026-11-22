@@ -124,7 +124,7 @@ uint16_t Encode(uint16_t pixel, PixelFormat format) {
 }
 
 template <std::size_t Width>
-bool ChecksIconPixels(const uint8_t* data, int16_t stride, uint8_t bpp, Color color,
+bool ChecksIconPixels(const AlphaMaskAsset& asset, Color color,
                       const uint16_t (&expected)[2][Width], PixelFormat format) {
   constexpr Rect kClip{2, 1, 9, 4};
   constexpr int16_t kStride = 11;
@@ -135,8 +135,11 @@ bool ChecksIconPixels(const uint8_t* data, int16_t stride, uint8_t bpp, Color co
   DisplayList list(&cmd, 1);
   Canvas canvas(list, kView);
   canvas.SetClip(kClip);
-  CHECK(canvas.AlphaMask(1, {2, 2}, data, Width, 2, stride, bpp, color));
-  CHECK(cmd.type == CmdType::kAlphaMask && !cmd.opaque && cmd.payload.alpha_mask.mask_data == data);
+  CHECK(!canvas.AlphaMask(1, {2, 2}, AlphaMaskAsset{}, color));
+  CHECK(list.Count() == 0);
+  CHECK(canvas.AlphaMask(1, {2, 2}, asset, color, kClip));
+  CHECK(cmd.type == CmdType::kAlphaMask && !cmd.opaque &&
+        cmd.payload.alpha_mask.mask_data == asset.data && cmd.dirty_hint.Contains(kClip));
 
   SoftwareRasterizer rasterizer;
   IconClip mask;
@@ -165,9 +168,9 @@ bool BlendsPackedMasksExactly(PixelFormat format) {
   constexpr uint8_t kMask8[]{0, 1, 128, 255, 255, 255, 64, 200, 0, 255};
   constexpr uint16_t kExpected8[2][4]{{0x001f, 0x001f, 0x02bf, 0x057f},
                                       {0x057f, 0x015f, 0x045f, 0x001f}};
-  return ChecksIconPixels(kMask1, 3, 1, kRed, kExpected1, format) &&
-         ChecksIconPixels(kMask4, 4, 4, Color::FromHex(0xffff00), kExpected4, format) &&
-         ChecksIconPixels(kMask8, 5, 8, Color::FromHex(0x00ffff, 173), kExpected8, format);
+  return ChecksIconPixels({kMask1, 9, 2, 3, 1}, kRed, kExpected1, format) &&
+         ChecksIconPixels({kMask4, 5, 2, 4, 4}, Color::FromHex(0xffff00), kExpected4, format) &&
+         ChecksIconPixels({kMask8, 4, 2, 5, 8}, Color::FromHex(0x00ffff, 173), kExpected8, format);
 }
 
 bool RejectsInvalidMasksAndComparesPayloadFields() {

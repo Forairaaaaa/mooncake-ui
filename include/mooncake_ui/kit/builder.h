@@ -33,6 +33,17 @@ struct CardProps {
   int16_t height = 0;
 };
 
+struct ScrollViewProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  core::Axis axis = core::Axis::kVertical;
+  int16_t gap = -1;
+  int16_t padding = 0;
+  int16_t width = 0;
+  int16_t height = 0;
+  bool show_scrollbar = true;
+  core::ScrollConfig scroll_config{};
+};
+
 struct PageContext {
   render::Canvas* canvas = nullptr;
   render::Rect viewport{};
@@ -81,12 +92,17 @@ class PageBuilder {
   template <typename Fn>
   void Card(const CardProps& props, Fn&& body);
 
+  template <typename Fn>
+  void ScrollView(const ScrollViewProps& props, Fn&& body);
+
   render::Rect Label(const LabelProps& props);
   render::Rect Divider(const DividerProps& props = {});
   render::Rect ProgressBar(const ProgressBarProps& props);
   render::Rect ProgressArc(const ProgressArcProps& props);
+  render::Rect Icon(const IconProps& props);
 
   core::ClickableResult Button(const ButtonProps& props);
+  core::ClickableResult ListItem(const ListItemProps& props);
   core::ToggleableResult Switch(const SwitchProps& props);
   core::RangeResult Slider(const SliderProps& props);
 
@@ -96,14 +112,42 @@ class PageBuilder {
  private:
   enum class Layout { kVertical, kHorizontal, kOverlay };
 
+  struct LayoutRect {
+    int64_t x = 0;
+    int64_t y = 0;
+    int width = 0;
+    int height = 0;
+
+    bool Empty() const;
+    LayoutRect Intersect(const LayoutRect& other) const;
+    render::Rect ToRect() const;
+  };
+
   struct LayoutFrame {
     Layout layout;
-    render::Rect inner;
+    LayoutRect inner;
     int64_t cursor;
     int16_t gap;
+    bool scrollable = false;
+    bool has_children = false;
+  };
+
+  struct ScrollFrame {
+    ScrollFrame* parent = nullptr;
+    core::WidgetStateSlot* slot = nullptr;
+    core::WidgetId id = core::kInvalidWidgetId;
+    render::Rect visible_clip{};
+    render::ClipGuard clip_guard{};
+    LayoutRect viewport{};
+    int64_t content_origin = 0;
+    int64_t focused_start = 0;
+    int64_t focused_end = 0;
+    bool horizontal = false;
+    bool consumes_pointer = false;
   };
 
   struct Interaction {
+    render::Rect hit_rect;
     core::WidgetStateSlot* slot;
     const core::InputEvent* input;
     const core::GestureEvent* gesture;
@@ -130,11 +174,15 @@ class PageBuilder {
 
   bool BeginStack(Layout layout, const StackProps& props);
   bool BeginCard(const CardProps& props);
-  void PushLayout(Layout layout, const render::Rect& rect, int16_t gap, int16_t padding);
-  render::Rect AllocateRect(int req_w, int req_h, bool intrinsic_width = false);
+  bool BeginScrollView(const ScrollViewProps& props, ScrollFrame& scroll);
+  void EndScrollView(const ScrollViewProps& props, const ScrollFrame& scroll);
+  void PushLayout(Layout layout, const LayoutRect& rect, int16_t gap, int16_t padding);
+  LayoutRect AllocateRect(int req_w, int req_h, bool intrinsic_width = false);
+  void TrackFocusedChild(const LayoutRect& rect);
+  bool IsVisible(const render::Rect& rect) const;
   core::WidgetId ResolveId(core::WidgetId id);
   bool AcceptsPointer(core::WidgetId id, render::Point pos) const;
-  Interaction PrepareInteraction(core::WidgetId id, const render::Rect& rect, bool enabled);
+  Interaction PrepareInteraction(core::WidgetId id, const LayoutRect& rect, bool enabled);
 
   PageContext context_;
   Theme theme_;
@@ -142,6 +190,7 @@ class PageBuilder {
   PageDiagnostics diagnostics_{};
   LayoutFrame layouts_[kMaxLayoutDepth]{};
   std::size_t depth_ = 0;
+  ScrollFrame* scroll_ = nullptr;
   core::IdStack id_stack_;
   uint32_t auto_seq_ = 0;
 };
@@ -178,11 +227,20 @@ void PageBuilder::Card(const CardProps& props, Fn&& body) {
 }
 
 template <typename Fn>
+void PageBuilder::ScrollView(const ScrollViewProps& props, Fn&& body) {
+  ScrollFrame scroll;
+  if (BeginScrollView(props, scroll)) {
+    std::forward<Fn>(body)();
+    EndScrollView(props, scroll);
+  }
+}
+
+template <typename Fn>
 render::Rect PageBuilder::CustomCanvas(const CustomCanvasProps& props, Fn&& draw_fn) {
-  const render::Rect rect = AllocateRect(props.width, props.height);
+  const render::Rect rect = AllocateRect(props.width, props.height).ToRect();
   const core::WidgetId id = ResolveId(props.id);
   auto* canvas = context_.canvas;
-  if (canvas == nullptr) {
+  if (canvas == nullptr || (scroll_ != nullptr && !IsVisible(rect))) {
     return rect;
   }
   const CanvasScope scope{*canvas, canvas->EnterClipScope(rect)};

@@ -491,6 +491,245 @@ bool PageDrawIdsAreStableAndUnique() {
   return true;
 }
 
+constexpr WidgetId kScrollId = 80;
+constexpr WidgetId kFirstRowId = 81;
+constexpr uint8_t kIconBytes[]{0xff, 0x80};
+constexpr AlphaMaskAsset kIcon{kIconBytes, 3, 1, 2, 4};
+
+bool ScrollViewClipsDrawingAndTouch() {
+  FrameStorage frame;
+  constexpr Rect kViewport{8, 12, 70, 45};
+  constexpr Rect kOuterClip{11, 14, 100, 100};
+  frame.canvas.SetClip(kOuterClip);
+  frame.canvas.SetLayer(9);
+  auto& scroll = frame.state.GetOrCreate(kScrollId)->scroll;
+  scroll.offset = 10.0f;
+  const GestureEvent tap{.type = GestureType::kTap, .pos = {24, 60}};
+  PageBuilder page({.canvas = &frame.canvas,
+                    .viewport = kViewport,
+                    .state_store = &frame.state,
+                    .next_hits = &frame.hits,
+                    .gesture = &tap});
+  bool clicked = false;
+  bool drew_custom = false;
+  page.ScrollView({.id = kScrollId, .gap = 2}, [&] {
+    for (WidgetId i = 0; i < 4; ++i) {
+      clicked |= page.ListItem({.id = kFirstRowId + i, .title = "ROW", .enabled = i != 3,
+                               .height = 20}).clicked;
+    }
+    page.CustomCanvas({.height = 7}, [&](Canvas&, const Rect&, WidgetId) { drew_custom = true; });
+  });
+  CHECK(!clicked && !drew_custom);
+  CHECK(frame.hits.Count() == 3 && frame.hits.FindById(kFirstRowId + 3) == nullptr);
+  CHECK(SameRect(frame.hits.FindById(kFirstRowId)->bounds, {11, 14, 67, 8}));
+  CHECK(SameRect(frame.hits.FindById(kFirstRowId + 2)->bounds, {11, 46, 67, 11}));
+  CHECK(frame.hits.HitTest({24, 55}) == kFirstRowId + 2 &&
+        frame.hits.HitTest(tap.pos) == kInvalidWidgetId);
+  CHECK(frame.state.Find(kFirstRowId + 3) != nullptr && scroll.max_offset == 50.0f);
+  CHECK(frame.list.FindById(SubDrawId(kFirstRowId + 3, 0)) == nullptr);
+  CHECK(frame.list.Count() == 7 && page.Diagnostics().dropped_cmds == 0 &&
+        page.Diagnostics().dropped_hits == 0);
+  for (std::size_t i = 0; i < frame.list.Count(); ++i) {
+    CHECK(Rect({11, 14, 67, 43}).Contains(frame.list.Data()[i].clip));
+  }
+  CHECK(SameRect(frame.canvas.Clip(), kOuterClip) && frame.canvas.Layer() == 9);
+  return true;
+}
+
+bool ScrollViewTracksRealDragThroughDirectionChanges() {
+  FrameStorage frame;
+  constexpr Rect kViewport{0, 0, 100, 50};
+  GestureRecognizer recognizer({100, 100});
+  const auto build = [&](const GestureEvent* gesture = nullptr) {
+    PageBuilder page({.viewport = kViewport, .state_store = &frame.state, .gesture = gesture});
+    page.ScrollView({.id = kScrollId, .gap = 0}, [&] { page.Spacer(140); });
+  };
+  const auto dispatch = [&](InputEvent input) {
+    GestureEvent gesture;
+    const auto count = recognizer.ProcessPointer(input, &gesture, 1);
+    build(count == 0 ? nullptr : &gesture);
+  };
+  build();
+  auto& scroll = frame.state.GetOrCreate(kScrollId)->scroll;
+  CHECK(scroll.max_offset == 90.0f);
+  dispatch({InputEventType::kPointerDown, 0, {20, 40}});
+  dispatch({InputEventType::kPointerMove, 20, {35, 39}});
+  dispatch({InputEventType::kPointerUp, 40, {35, 39}});
+  CHECK(!scroll.dragging && scroll.offset == 0);
+
+  dispatch({InputEventType::kPointerDown, 200, {20, 40}});
+  dispatch({InputEventType::kPointerMove, 220, {20, 25}});
+  CHECK(scroll.dragging && scroll.offset == 15.0f);
+  dispatch({InputEventType::kPointerMove, 250, {40, 23}});
+  CHECK(scroll.dragging && scroll.offset == 17.0f);
+  dispatch({InputEventType::kPointerUp, 300, {60, 23}});
+  CHECK(!scroll.dragging && scroll.offset == 17.0f && scroll.velocity == 170.0f);
+  CHECK(frame.state.StepAll(16) && scroll.offset > 17.0f && scroll.velocity < 170.0f);
+
+  scroll.offset = scroll.max_offset;
+  dispatch({InputEventType::kPointerDown, 400, {20, 35}});
+  dispatch({InputEventType::kPointerMove, 420, {20, 0}});
+  CHECK(scroll.dragging && scroll.offset > scroll.max_offset);
+  dispatch({InputEventType::kPointerUp, 420, {40, 0}});
+  CHECK(!scroll.dragging && scroll.active);
+  CHECK(frame.state.StepAll(3000));
+  CHECK(scroll.offset == scroll.max_offset && !scroll.active);
+  return true;
+}
+
+bool ScrollViewFollowsKeyboardAndEncoder() {
+  FrameStorage frame;
+  FocusManager focus;
+  constexpr Rect kViewport{0, 0, 100, 40};
+  const auto build = [&] {
+    frame.hits.Clear();
+    frame.list.Clear();
+    PageBuilder page({.canvas = &frame.canvas,
+                      .viewport = kViewport,
+                      .state_store = &frame.state,
+                      .next_hits = &frame.hits,
+                      .focus = &focus});
+    page.ScrollView({.id = kScrollId, .gap = 6}, [&] {
+      for (WidgetId id = kFirstRowId; id < kFirstRowId + 3; ++id) {
+        page.ListItem({.id = id, .title = "Row", .height = 36});
+      }
+    });
+  };
+  build();
+  auto& scroll = frame.state.GetOrCreate(kScrollId)->scroll;
+  CHECK(scroll.max_offset == 80.0f && scroll.offset == 0.0f);
+  CHECK(frame.hits.FindById(kFirstRowId + 1)->bounds.Empty());
+  CHECK(focus.SetFocus(kFirstRowId, frame.hits));
+  CHECK(focus.HandleNavigation({.type = InputEventType::kKeyDown, .key = KeyCode::kDown},
+                               frame.hits) == kFirstRowId + 1);
+  build();
+  CHECK(scroll.offset == 38.0f);
+  build();
+  CHECK(SameRect(frame.hits.FindById(kFirstRowId + 1)->bounds, {0, 4, 100, 36}));
+  CHECK(frame.list.FindById(SubDrawId(kFirstRowId + 1, 7)) != nullptr);
+  CHECK(frame.hits.FindById(kFirstRowId + 2)->bounds.Empty());
+
+  CHECK(focus.HandleNavigation({.type = InputEventType::kEncoderDelta, .encoder_delta = 1},
+                               frame.hits) == kFirstRowId + 2);
+  build();
+  CHECK(scroll.offset == 80.0f);
+  build();
+  CHECK(SameRect(frame.hits.FindById(kFirstRowId + 2)->bounds, {0, 4, 100, 36}));
+  return true;
+}
+
+bool HorizontalScrollAndWideLogicalPlacement() {
+  FrameStorage frame;
+  FocusManager focus;
+  constexpr Rect kViewport{10, 10, 42, 20};
+  struct ScrollbarCapture {
+    Rect viewport;
+    ScrollbarState state;
+    int draws;
+  } bar{};
+  const StyleHooks styles{
+      .user_data = &bar,
+      .draw_scrollbar = [](Canvas&, WidgetId, const Rect& viewport, const ScrollbarState& state,
+                           const Theme&, void* data) {
+        auto& capture = *static_cast<ScrollbarCapture*>(data);
+        capture.viewport = viewport;
+        capture.state = state;
+        ++capture.draws;
+      }};
+  const auto build = [&](UiStateStore* store) {
+    frame.hits.Clear();
+    frame.list.Clear();
+    PageBuilder page({.canvas = &frame.canvas,
+                      .viewport = kViewport,
+                      .state_store = store,
+                      .next_hits = &frame.hits,
+                      .focus = &focus,
+                      .styles = &styles});
+    page.ScrollView({.id = kScrollId, .axis = Axis::kHorizontal, .gap = 0}, [&] {
+      page.Button({.id = kFirstRowId, .label = "A", .width = 20, .height = 18});
+      page.Spacer(32767);
+      page.VStack({.width = 20}, [&] {
+        page.ListItem({.id = kFirstRowId + 1, .title = "B", .height = 18});
+      });
+    });
+  };
+  build(nullptr);
+  CHECK(bar.draws == 1 && SameRect(bar.viewport, kViewport) &&
+        bar.state.axis == Axis::kHorizontal && bar.state.offset == 0.0f &&
+        bar.state.max_offset == 32765.0f && bar.state.viewport_extent == 42 &&
+        bar.state.content_extent == 32767);
+  CHECK(frame.hits.FindById(kFirstRowId + 1)->bounds.Empty());
+  CHECK(focus.SetFocus(kFirstRowId + 1, frame.hits));
+  build(&frame.state);
+  CHECK(bar.state.offset == bar.state.max_offset);
+  build(&frame.state);
+  CHECK(SameRect(frame.hits.FindById(kFirstRowId + 1)->bounds, {32, 10, 20, 18}));
+  CHECK(frame.hits.HitTest({42, 18}) == kFirstRowId + 1);
+  return true;
+}
+
+bool IconsAndListItemsUseDefaultsAndHooks() {
+  FrameStorage frame;
+  constexpr auto kTint = Color::FromHex(0x2288dd);
+  constexpr WidgetId kIconId = 100;
+  constexpr WidgetId kRowId = 101;
+  const GestureEvent tap{.type = GestureType::kTap, .pos = {16, 30}};
+  PageBuilder page({.canvas = &frame.canvas,
+                    .viewport = kScreen,
+                    .state_store = &frame.state,
+                    .next_hits = &frame.hits,
+                    .gesture = &tap});
+  Rect icon_rect;
+  Rect next_label;
+  page.HStack({.gap = 2, .height = 8}, [&] {
+    icon_rect = page.Icon({.id = kIconId, .asset = &kIcon, .color_override = kTint,
+                           .use_color_override = true, .height = 5});
+    constexpr AlphaMaskAsset kNullAsset{};
+    page.Icon({.asset = &kNullAsset});
+    next_label = page.Label({.text = "A"});
+  });
+  CHECK(SameRect(icon_rect, {0, 0, 3, 5}) && next_label.x == 5);
+  const auto* icon = frame.list.FindById(SubDrawId(kIconId, 0));
+  CHECK(icon != nullptr && icon->type == CmdType::kAlphaMask && icon->color.b == kTint.b);
+  CHECK(SameRect(icon->bounds, {0, 2, 3, 1}));
+  const ListItemProps row{.id = kRowId, .title = "Main", .subtitle = "Sub", .trailing_text = "On",
+                          .icon = &kIcon, .show_chevron = true};
+  CHECK(page.ListItem(row).clicked);
+  CHECK(frame.hits.FindById(kRowId)->bounds.height == 44);
+  const CmdType row_types[] = {CmdType::kRoundRect, CmdType::kAlphaMask, CmdType::kText,
+                              CmdType::kText, CmdType::kText, CmdType::kLine, CmdType::kLine};
+  for (uint32_t i = 0; i < std::size(row_types); ++i) {
+    const auto* command = frame.list.FindById(SubDrawId(kRowId, i));
+    CHECK(command != nullptr && command->type == row_types[i]);
+  }
+  CHECK(page.Diagnostics().dropped_cmds == 0);
+  DisplayList empty_list(nullptr, 0);
+  Canvas empty_canvas(empty_list, kScreen);
+  PageBuilder empty_page({.canvas = &empty_canvas, .viewport = kScreen, .gesture = &tap});
+  auto disabled = row;
+  disabled.enabled = false;
+  CHECK(!empty_page.ListItem(disabled).clicked && empty_page.Diagnostics().dropped_cmds == 7);
+
+  int hook_calls = 0;
+  const StyleHooks hooks{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                         nullptr, &hook_calls};
+  CHECK(hooks.draw_icon == nullptr && hooks.user_data == &hook_calls);
+  auto custom = hooks;
+  custom.draw_icon = [](Canvas&, WidgetId, const Rect&, const IconProps&, const Theme&,
+                        void* data) {
+    ++*static_cast<int*>(data);
+  };
+  custom.draw_list_item = [](Canvas&, WidgetId, const Rect&, const ListItemProps&,
+                             const ClickableResult&, const Theme&, void* data) {
+    ++*static_cast<int*>(data);
+  };
+  PageBuilder custom_page({.canvas = &frame.canvas, .viewport = kScreen, .styles = &custom});
+  custom_page.Icon({.asset = &kIcon});
+  custom_page.ListItem(row);
+  CHECK(hook_calls == 2);
+  return true;
+}
+
 }
 
 bool RunTests() {
@@ -498,5 +737,8 @@ bool RunTests() {
          SwitchAndSliderBindings() && OcclusionAndPointerRelease() &&
          StyleOverrideKeepsInteraction() && OnlyTopSliderHandlesOverlappingGestures() &&
          CountsEachDroppedCommandHitAndSlot() && CustomCanvasScopes() &&
-         PageDrawIdsAreStableAndUnique();
+         PageDrawIdsAreStableAndUnique() && ScrollViewClipsDrawingAndTouch() &&
+         ScrollViewTracksRealDragThroughDirectionChanges() &&
+         ScrollViewFollowsKeyboardAndEncoder() && HorizontalScrollAndWideLogicalPlacement() &&
+         IconsAndListItemsUseDefaultsAndHooks();
 }

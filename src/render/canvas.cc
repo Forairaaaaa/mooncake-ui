@@ -220,4 +220,11 @@ bool Canvas::AlphaMask(uint32_t id, Point dst, const uint8_t* mask_data, int16_t
   return list_.Push(cmd);
 }
 
+bool Canvas::AlphaMask(uint32_t id, Point dst, const AlphaMaskAsset& asset, Color color,
+                       const Rect& dirty_hint) {
+  return asset.data != nullptr &&
+         AlphaMask(id, dst, asset.data, asset.width, asset.height, asset.stride_bytes, asset.bpp,
+                   color, dirty_hint);
+}
+
 }
