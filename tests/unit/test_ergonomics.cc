@@ -375,6 +375,40 @@ bool RecordsSubSurfaceAndNineSliceAtomically() {
   return true;
 }
 
+bool MaskedZeroOpacityNineSliceRecordsNothing() {
+  constexpr Rect view{0, 0, 20, 20};
+  constexpr Rect source_rect{0, 0, 3, 3};
+  constexpr NineSliceInsets insets{1, 1, 1, 1};
+  constexpr uint32_t white = 0xffffffffu;
+  std::array<uint32_t, source_rect.Area()> source_pixels;
+  source_pixels.fill(white);
+  const SurfaceView source = SurfaceView::FromArgb8888(source_pixels.data(), 3, 3, 3);
+  std::array<uint8_t, 8 * 8> coverage;
+  coverage.fill(255);
+  const AlphaMaskDesc mask{SurfaceView::FromAlpha8(coverage.data(), 8, 8, 8), {6, 6}};
+  std::array<uint32_t, view.Area()> pixels;
+  const Surface target = Surface::FromArgb8888(pixels.data(), view.width, view.height, view.width);
+  DrawCmd commands[9]{};
+  DisplayList list(commands, std::size(commands));
+  Canvas canvas(list, view);
+  SoftwareRasterizer rasterizer;
+  CHECK(canvas.SetAlphaMask(&mask));
+  for (BlendMode blend : {BlendMode::kSrcOver, BlendMode::kSrc}) {
+    pixels.fill(white);
+    const std::size_t before = list.Count();
+    CHECK(canvas.BlitNineSlice(1, source, source_rect, insets, view, SampleMode::kBilinear,
+                               0, blend, 0));
+    CHECK(list.Count() == before);
+    CHECK(RenderToSurface(rasterizer, target, list, {}, false) == RenderStatus::kOk);
+    CHECK(std::count(pixels.begin(), pixels.end(), white) == 400);
+  }
+  CHECK(canvas.PushTransform(Matrix2D::Scale(0, 1)));
+  CHECK(!canvas.BlitNineSlice(1, source, source_rect, insets, view, SampleMode::kBilinear,
+                             0, BlendMode::kSrc, 0));
+  CHECK(list.Count() == 0);
+  return true;
+}
+
 bool ClampsBilinearSamplesWithinEachCell() {
   const uint32_t pixels[4]{0x80400000u, 0x80004000u, 0x80000040u, 0x80404040u};
   const auto source = SurfaceView::FromArgb8888(pixels, 2, 2, 2);
@@ -503,6 +537,6 @@ bool RunTests() {
   return ChecksSizesAlignmentAndDomains() && UsesFixedArenaWithTransactionalCopies() &&
          PreservesObjectsAcrossEachAllocationFailure() && PublishesSurfaceVersionOnlyOnSuccess() &&
          GeneratesStableIdsAndDiagnosesPushes() && RecordsSubSurfaceAndNineSliceAtomically() &&
-         ClampsBilinearSamplesWithinEachCell() &&
+         MaskedZeroOpacityNineSliceRecordsNothing() && ClampsBilinearSamplesWithinEachCell() &&
          MatchesIndependentFullFrameWithZeroFrameAllocations();
 }

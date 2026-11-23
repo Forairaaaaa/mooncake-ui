@@ -70,7 +70,7 @@ class Media {
             CodecStatus::kOk) {
       return false;
     }
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
     PathBuilder builder(verbs_.data(), verbs_.size(), points_.data(), points_.size());
     if (!font_.BuildGlyphPath('A', 106, builder, {234, 85})) {
       return false;
@@ -103,7 +103,7 @@ class Media {
     ok &= canvas.TextTtf(4, {16, 66}, type_changed ? "20 px \xc2\xb7 AV" : "18 px \xc2\xb7 AV",
                          font_, type_changed ? 20 : 18, kTitle);
     ok &= canvas.FillRect(5, {16, 98, 288, 1}, kBorder);
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
     ok &= canvas.FillPath(6, letter_, Paint::Linear(&gradient_));
 #endif
     constexpr const char* kFormats[] = {"QOI", "PNG", "JPEG"};
@@ -141,7 +141,7 @@ class Media {
 #endif
   TtfFont font_;
   std::array<uint32_t, kImageWidth * kImageHeight> images_[3]{};
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
   std::array<PathVerb, 128> verbs_{};
   std::array<PointF, 128> points_{};
   PathView letter_{};
@@ -158,7 +158,7 @@ struct Renderer {
   TtfGlyphSlot slots[80]{};
   uint8_t atlas[80 * 30 * 32]{};
   alignas(std::max_align_t) uint8_t scratch[24 * 1024];
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
   alignas(std::max_align_t) uint8_t vector_scratch[48 * 1024];
 #endif
   TtfGlyphCache cache{slots, std::size(slots), atlas, sizeof(atlas), 30, 32};
@@ -167,7 +167,7 @@ struct Renderer {
 
   Renderer() {
     rasterizer.SetTtfCache(&cache, {scratch, sizeof(scratch)});
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
     rasterizer.SetVectorScratch({vector_scratch, sizeof(vector_scratch)});
 #endif
   }

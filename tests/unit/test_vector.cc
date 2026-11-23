@@ -1,10 +1,11 @@
 #include "mooncake_ui/render/draw_cmd.h"
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -698,6 +699,50 @@ bool AppliesMaskAndRejectsAliases() {
   return true;
 }
 
+bool RejectsAliasesWithBorrowedVectorInputs() {
+  VectorFixture f;
+  PathVerb verbs[]{PathVerb::kMoveTo, PathVerb::kLineTo, PathVerb::kLineTo, PathVerb::kClose};
+  PointF points[]{{1, 1}, {9, 1}, {9, 9}};
+  const PathView path{verbs, points, std::size(verbs), std::size(points)};
+  LinearGradient linear{.p1 = {9, 0}, .stops = {{0, kRed}, {1, kBlue}}, .stop_count = 2};
+  RadialGradient radial{.radius = 9, .stops = {{0, kRed}, {1, kBlue}}, .stop_count = 2};
+  ConicGradient conic{.stops = {{0, kRed}, {1, kBlue}}, .stop_count = 2};
+  uint8_t pattern_pixel = 255;
+  SurfacePattern pattern{.surface = SurfaceView::FromAlpha8(&pattern_pixel, 1, 1, 1)};
+  StrokePattern stroke{.dashes = {3, 2}, .dash_count = 2};
+
+  const auto rejects_overlap = [&](auto& resource) {
+    std::array<std::byte, sizeof(resource)> before;
+    std::memcpy(before.data(), &resource, before.size());
+    uint8_t* last_byte = reinterpret_cast<uint8_t*>(&resource) + before.size() - 1;
+    const Surface aliased = Surface::FromAlpha8(last_byte, 1, 1, 1);
+    CHECK(f.Render(aliased, kWhite) == RenderStatus::kInvalidConfig);
+    CHECK(std::memcmp(&resource, before.data(), before.size()) == 0);
+#if MCUI_RENDER_EFFECTS
+    CHECK(f.canvas.CustomPixelPass(2, kView, [](const PixelPassContext&) {
+      return RenderStatus::kOk;
+    }));
+    uint8_t pixel = 123;
+    const Surface target = Surface::FromAlpha8(&pixel, 1, 1, 1);
+    CHECK(RenderToSurface(f.rasterizer, target, f.list, kWhite, true, nullptr,
+                          {&resource, sizeof(resource)}) == RenderStatus::kInvalidConfig);
+    CHECK(pixel == 123 && std::memcmp(&resource, before.data(), before.size()) == 0);
+    CHECK(f.list.Count() == 2);
+#endif
+    f.list.Clear();
+    return true;
+  };
+  CHECK(f.canvas.FillPath(1, path, kSolid) && rejects_overlap(verbs));
+  CHECK(f.canvas.FillPath(1, path, kSolid) && rejects_overlap(points));
+  CHECK(f.canvas.FillPath(1, path, Paint::Linear(&linear)) && rejects_overlap(linear));
+  CHECK(f.canvas.FillPath(1, path, Paint::Radial(&radial)) && rejects_overlap(radial));
+  CHECK(f.canvas.FillPath(1, path, Paint::Conic(&conic)) && rejects_overlap(conic));
+  CHECK(f.canvas.FillPath(1, path, Paint::Pattern(&pattern)) && rejects_overlap(pattern));
+  CHECK(f.canvas.FillPath(1, path, Paint::Pattern(&pattern)) && rejects_overlap(pattern_pixel));
+  CHECK(f.canvas.StrokePath(1, path, kSolid, {.pattern = &stroke}) && rejects_overlap(stroke));
+  return true;
+}
+
 bool RejectsInvalidRecordingAndSkipsInvisiblePaths() {
   VectorFixture f;
   PathBuffer path;
@@ -827,6 +872,35 @@ bool DiffsNewPaintsWithoutReadingHistoricalResources() {
   return true;
 }
 
+bool SignedZeroInConicGradientKeepsFrameIdle() {
+  VectorFixture f;
+  PathBuffer path;
+  CHECK(path.builder.AddRect(4, 4, 20, 20));
+  ConicGradient gradient{.center = {14, 14}, .start_angle_rad = +0.0f,
+                         .stops = {{0, kRed}, {1, kBlue}}, .stop_count = 2};
+  DrawCmd history[1]{};
+  uint16_t pixels[kView.Area()]{};
+  HeadlessBackend backend({.width = kView.width, .height = kView.height});
+  Compositor compositor(backend, f.rasterizer,
+                        {.primary_surface = {pixels, kView.width, kView.height, kView.width},
+                         .prev_cmd_storage = history,
+                         .prev_cmd_capacity = std::size(history)});
+  ArgbImage positive{}, negative{};
+  CHECK(f.canvas.FillPath(1, path.View(), Paint::Conic(&gradient)));
+  CHECK(f.Render(ArgbTarget(positive)) == RenderStatus::kOk && At(positive, 5, 5) != 0);
+  CHECK(compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+  const DrawCmd first = f.commands[0];
+
+  gradient.start_angle_rad = -0.0f;
+  f.list.Clear();
+  CHECK(f.canvas.FillPath(1, path.View(), Paint::Conic(&gradient)));
+  CHECK(f.Render(ArgbTarget(negative)) == RenderStatus::kOk && positive == negative);
+  CHECK(DrawCmdContentEquals(first, f.commands[0]));
+  const auto idle = compositor.RenderFrame(f.list);
+  CHECK(idle.status == RenderStatus::kIdle && idle.dirty_rect_count == 0 && idle.dirty_pixels == 0);
+  return true;
+}
+
 bool MaskPremultipliesBeforeScaling() {
   VectorFixture f;
   PathBuffer path;
@@ -842,7 +916,7 @@ bool MaskPremultipliesBeforeScaling() {
         At(pixels, 5, 3) == 0x800f0000 && At(pixels, 6, 3) == 0);
 
   constexpr BlendMode modes[] = {BlendMode::kSrc,
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
                                  BlendMode::kDstIn, BlendMode::kSrcIn,
 #endif
   };
@@ -853,7 +927,7 @@ bool MaskPremultipliesBeforeScaling() {
     CHECK(f.Render(ArgbTarget(pixels), kWhite) == RenderStatus::kOk);
     CHECK(At(pixels, 2, 3) == 0 && At(pixels, 3, 3) == 0 && At(pixels, 6, 3) == 0 &&
           At(pixels, 18, 3) == 0xffffffff);
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
     CHECK(At(pixels, 4, 3) == (mode == BlendMode::kDstIn ? 0x40404040 : 0x40080000));
 #else
     CHECK(At(pixels, 4, 3) == 0x40080000);
@@ -1131,9 +1205,11 @@ bool RunTests() {
          StrokesCapsJoinsAndDegeneracies() && CutsPatternInLocalSpace() && CapsPatternIntervals() &&
          SamplesGradientsAndDithers() && SamplesConicGradient() && TilesPatternInLocalSpace() &&
          CompositesIntoFourFormats() && AppliesMaskAndRejectsAliases() &&
+         RejectsAliasesWithBorrowedVectorInputs() &&
          RejectsInvalidRecordingAndSkipsInvisiblePaths() &&
          DiffsOldAndNewBoundsWithoutReadingHistoricalResources() &&
-         DiffsNewPaintsWithoutReadingHistoricalResources() && MaskPremultipliesBeforeScaling() &&
+         DiffsNewPaintsWithoutReadingHistoricalResources() &&
+         SignedZeroInConicGradientKeepsFrameIdle() && MaskPremultipliesBeforeScaling() &&
          PaintAddressesDoNotAffectDiff() && MatchesDirectAndTiledFrames() &&
          MatchesConicAcrossTargetFormats() && MeasuresExactPatternScratch() &&
          VerticalClipKeepsSpanningEdgesWithinScratch() && ExhaustionHasNoOutputSideEffects();

@@ -795,7 +795,8 @@ bool AlphaMaskBlendAndAliases() {
     canvas.SetClip({0, 0, 5, 1});
     CHECK(canvas.BlitSurface(2, SurfaceView::FromArgb8888(src, 6, 1, 6), {}, 0, blend));
     CHECK(commands[1].alpha_mask == &mask);
-    CHECK(commands[1].bounds.width == (blend == BlendMode::kSrc ? 6 : 3));
+    CHECK(commands[1].bounds.width == 6);
+    CHECK(commands[1].clip.width == (blend == BlendMode::kSrc ? 5 : 3));
     CHECK(RenderToSurface(rasterizer, target, list) == RenderStatus::kOk);
     const std::array<uint32_t, 6> replacement{0, 0, 0x40400000, 0x80800000, 0, 0xff0000ff};
     const std::array<uint32_t, 6> over{0xff0000ff, 0xff0000ff, 0xff4000bf,
@@ -820,6 +821,51 @@ bool AlphaMaskBlendAndAliases() {
   CHECK(canvas.SetAlphaMask(&descriptor) && canvas.FillRect(1, view, kWhite));
   CHECK(RenderToSurface(rasterizer, desc_as_target, list) == RenderStatus::kInvalidConfig);
   CHECK(descriptor.mask.data == coverage);
+  return true;
+}
+
+bool MaskedRoundRectMatchesIndependentlyMaskedPixels() {
+  constexpr Rect view{0, 0, 20, 20};
+  constexpr Rect mask_rect{6, 6, 8, 8};
+  constexpr Color transparent = Color::FromHex(0, 0);
+  std::array<uint8_t, mask_rect.Area()> coverage;
+  coverage.fill(255);
+  const AlphaMaskDesc mask{
+      SurfaceView::FromAlpha8(coverage.data(), mask_rect.width, mask_rect.height, mask_rect.width),
+      {mask_rect.x, mask_rect.y}};
+  uint32_t reference[view.Area()]{}, masked[view.Area()]{};
+  DrawCmd reference_cmd{}, masked_cmd{};
+  DisplayList reference_list(&reference_cmd, 1), masked_list(&masked_cmd, 1);
+  Canvas reference_canvas(reference_list, view), masked_canvas(masked_list, view);
+  SoftwareRasterizer rasterizer;
+  CHECK(reference_canvas.RoundRect(1, view, 4, kWhite));
+  CHECK(RenderToSurface(
+            rasterizer, Surface::FromArgb8888(reference, view.width, view.height, view.width),
+            reference_list, transparent) == RenderStatus::kOk);
+  for (int y = 0; y < view.height; ++y) {
+    for (int x = 0; x < view.width; ++x) {
+      const uint8_t alpha = x >= mask_rect.x && x < mask_rect.Right() && y >= mask_rect.y &&
+                                    y < mask_rect.Bottom()
+                                ? coverage[(y - mask_rect.y) * mask_rect.width + x - mask_rect.x]
+                                : 0;
+      uint32_t& pixel = reference[y * view.width + x];
+      uint32_t scaled = 0;
+      for (int shift = 0; shift < 32; shift += 8) {
+        const uint32_t channel = (pixel >> shift) & 0xffu;
+        scaled |= ((channel * alpha + 127) / 255) << shift;
+      }
+      pixel = scaled;
+    }
+  }
+  const auto visible = [](uint32_t pixel) { return pixel != 0; };
+  CHECK(std::count_if(std::begin(reference), std::end(reference), visible) == 64);
+  CHECK(masked_canvas.SetAlphaMask(&mask) && masked_canvas.RoundRect(1, view, 4, kWhite));
+  CHECK(RenderToSurface(
+            rasterizer, Surface::FromArgb8888(masked, view.width, view.height, view.width),
+            masked_list, transparent) == RenderStatus::kOk);
+  CHECK(masked[6 * view.width + 6] == 0xffffffffu);
+  CHECK(std::count_if(std::begin(masked), std::end(masked), visible) == 64);
+  CHECK(std::memcmp(reference, masked, sizeof(reference)) == 0);
   return true;
 }
 
@@ -983,6 +1029,7 @@ bool RunTests() {
          RejectsOverlappingBuffersByByteRange() && OffscreenRejectsAliasesBeforeClearing() &&
          OffscreenClearCoversPixelsOutsideTheReplayMask() &&
          RotatedBlitDoesNotCullItsBackground() && ClipScopeRestoresTransformAndQuality() &&
-         AlphaMaskBlendAndAliases() && AlphaMaskHistoryAndOcclusion() &&
+         MaskedRoundRectMatchesIndependentlyMaskedPixels() && AlphaMaskBlendAndAliases() &&
+         AlphaMaskHistoryAndOcclusion() &&
          MovingMaskMatchesIndependentReference() && BitmapLayoutWrapsAndSplitsUtf8();
 }

@@ -1,6 +1,6 @@
 #include "mooncake_ui/render/codecs.h"
 
-#if defined(MCUI_RENDER_CODEC_JPEG)
+#if MCUI_RENDER_CODEC_JPEG
 
 #include <algorithm>
 #include <memory>

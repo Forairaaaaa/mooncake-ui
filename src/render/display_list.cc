@@ -18,7 +18,7 @@ constexpr bool Equal(Color a, Color b) {
   return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
 }
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 bool EqualPaint(const Paint& a, const Paint& b) {
   if (a.type != b.type || !Equal(a.color, b.color)) {
     return false;
@@ -62,7 +62,7 @@ bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
       a.alpha_mask_hash != b.alpha_mask_hash) {
     return false;
   }
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   if (a.type == CmdType::kCustomPass) {
     return b.type == a.type && a.z_layer == b.z_layer && a.content_version == b.content_version &&
            Equal(a.bounds, b.bounds) && Equal(a.clip, b.clip) &&
@@ -107,7 +107,7 @@ bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
              left.text_len == right.text_len && left.font == right.font &&
              std::memcmp(left.text, right.text, length) == 0;
     }
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
     case CmdType::kTtfText: {
       const auto& left = a.payload.ttf_text;
       const auto& right = b.payload.ttf_text;
@@ -144,12 +144,12 @@ bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
              lhs.a == rhs.a && lhs.b == rhs.b && lhs.c == rhs.c && lhs.d == rhs.d &&
              lhs.tx == rhs.tx && lhs.ty == rhs.ty;
     }
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
     case CmdType::kFillPath:
     case CmdType::kStrokePath:
       return EqualVector(a, b);
 #endif
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
     case CmdType::kCustomPass:
       break;
 #endif

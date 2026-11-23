@@ -36,7 +36,7 @@ struct BitmapWidth {
   int Width() const { return width; }
 };
 
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
 struct TtfWidth {
   detail::TtfGlyphRun run;
 
@@ -59,7 +59,7 @@ std::size_t NewlineBytes(const char* text, std::size_t size, std::size_t offset)
 
 template <class Width>
 void AddCodepoint(Width& width, const char* text, std::size_t size, std::size_t& cursor) {
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
   if constexpr (std::is_same_v<Width, TtfWidth>) {
     const auto first = static_cast<uint8_t>(text[cursor]);
     const auto codepoint = DecodeUtf8Next(text, size, cursor);
@@ -319,7 +319,7 @@ bool DrawBitmapTextLayout(Canvas& canvas, DrawIdGen& id_gen, uint32_t item_key, 
   return ok;
 }
 
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
 TextLayoutResult LayoutTtfText(const char* utf8, std::size_t length, const TtfFont& font,
                                float size_px, const TextLayoutOptions& options,
                                TextLayoutLine* out_lines, std::size_t line_capacity) {

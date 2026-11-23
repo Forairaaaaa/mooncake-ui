@@ -76,7 +76,11 @@ bool DrawsBefore(const DrawCmd& a, std::size_t a_index, const DrawCmd& b, std::s
   return a.z_layer == b.z_layer ? a_index < b_index : a.z_layer < b.z_layer;
 }
 
-#if defined(MCUI_RENDER_EFFECTS)
+Rect DirtyBounds(const DrawCmd& cmd) {
+  return cmd.alpha_mask == nullptr ? cmd.bounds : cmd.bounds.Intersect(cmd.clip);
+}
+
+#if MCUI_RENDER_EFFECTS
 Rect PassOutputAffectedBy(const DrawCmd& pass, const Rect& change) {
   const Rect bounds = pass.bounds.Intersect(pass.clip);
   if (bounds.Empty() || change.Empty()) {
@@ -129,13 +133,13 @@ void PropagatePassChanges(const DisplayList& curr, const RectBuffer& rects,
 bool UsesCompleteBounds(CmdType type) {
   switch (type) {
     case CmdType::kBlitSurface:
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
     case CmdType::kTtfText:
 #endif
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
     case CmdType::kCustomPass:
 #endif
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
     case CmdType::kFillPath:
     case CmdType::kStrokePath:
 #endif
@@ -153,15 +157,17 @@ void AddOrderChanges(const DisplayList& prev, const DisplayList& curr, const Add
     if (old_i < 0) {
       continue;
     }
+    const Rect a_bounds = DirtyBounds(a);
     for (std::size_t j = i + 1; j < curr.Count(); ++j) {
       const DrawCmd& b = curr.Data()[j];
-      Rect intersection = a.bounds.Intersect(b.bounds);
-#if defined(MCUI_RENDER_EFFECTS)
+      const Rect b_bounds = DirtyBounds(b);
+      Rect intersection = a_bounds.Intersect(b_bounds);
+#if MCUI_RENDER_EFFECTS
       if (a.type == CmdType::kCustomPass) {
-        intersection = intersection.Union(PassOutputAffectedBy(a, b.bounds));
+        intersection = intersection.Union(PassOutputAffectedBy(a, b_bounds));
       }
       if (b.type == CmdType::kCustomPass) {
-        intersection = intersection.Union(PassOutputAffectedBy(b, a.bounds));
+        intersection = intersection.Union(PassOutputAffectedBy(b, a_bounds));
       }
 #endif
       if (intersection.Empty()) {
@@ -185,7 +191,7 @@ void AddChanges(const DisplayList& prev, const DisplayList& curr, const AddRect&
                                   ? static_cast<int32_t>(i)
                                   : prev.FindIndexById(cmd.id);
     if (old_index < 0) {
-      add(cmd.bounds);
+      add(DirtyBounds(cmd));
       continue;
     }
 
@@ -196,8 +202,8 @@ void AddChanges(const DisplayList& prev, const DisplayList& curr, const AddRect&
           old.content_version != cmd.content_version || old.blend_mode != cmd.blend_mode ||
           old.dither != cmd.dither || old.alpha_mask_hash != cmd.alpha_mask_hash ||
           (old.alpha_mask != nullptr) != (cmd.alpha_mask != nullptr)) {
-        add(old.bounds);
-        add(cmd.bounds);
+        add(DirtyBounds(old));
+        add(DirtyBounds(cmd));
       } else {
         add(cmd.dirty_hint);
       }
@@ -207,7 +213,7 @@ void AddChanges(const DisplayList& prev, const DisplayList& curr, const AddRect&
   for (std::size_t i = 0; i < prev.Count(); ++i) {
     const DrawCmd& cmd = prev.Data()[i];
     if ((i >= curr.Count() || curr.Data()[i].id != cmd.id) && curr.FindById(cmd.id) == nullptr) {
-      add(cmd.bounds);
+      add(DirtyBounds(cmd));
     }
   }
 
@@ -263,7 +269,7 @@ DirtyResult DirtyTracker::Compute(const DisplayList& prev, const DisplayList& cu
   manual_count_ = 0;
   AddChanges(prev, curr, add);
 
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   PropagatePassChanges(curr, rects, count, add);
 #endif
 

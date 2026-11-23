@@ -1,6 +1,6 @@
 #include "mooncake_ui/render/ttf.h"
 
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
 
 #include <algorithm>
 #include <bit>
@@ -764,7 +764,7 @@ int Kerning(Bytes kern, Bytes gpos, int left, int right) {
   return adjustment;
 }
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 OutlinePoint Midpoint(OutlinePoint a, OutlinePoint b) {
   return {(a.x + b.x) >> 1, (a.y + b.y) >> 1, true};
 }
@@ -1057,7 +1057,7 @@ int16_t TtfFont::MeasureTextWidth(const char* utf8, float size_px) const {
   return NarrowMetric(std::max(0.0, width * scale));
 }
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 bool TtfFont::BuildGlyphPath(uint32_t codepoint, float size_px, PathBuilder& out,
                              PointF origin) const {
   if (!Valid() || !std::isfinite(size_px) || size_px <= 0 || !std::isfinite(origin.x) ||

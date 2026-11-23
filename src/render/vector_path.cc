@@ -1,6 +1,6 @@
 #include "mooncake_ui/render/vector.h"
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 
 #include <algorithm>
 #include <array>
@@ -10,6 +10,7 @@
 #include <limits>
 #include <new>
 #include <numbers>
+#include <type_traits>
 #include <utility>
 
 #include "mooncake_ui/render/canvas.h"
@@ -405,6 +406,11 @@ class PaintHash {
  public:
   template <typename T>
   void Add(T value) {
+    if constexpr (std::is_same_v<T, float>) {
+      if (value == 0.0f) {
+        value = 0.0f;
+      }
+    }
     for (uint8_t byte : std::bit_cast<std::array<uint8_t, sizeof(T)>>(value)) {
       value_ = (value_ ^ byte) * 1099511628211ULL;
     }

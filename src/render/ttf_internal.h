@@ -1,6 +1,6 @@
 #pragma once
 
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
 
 #include <span>
 

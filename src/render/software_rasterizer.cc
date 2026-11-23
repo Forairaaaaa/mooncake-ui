@@ -10,7 +10,7 @@
 
 #include "mooncake_ui/render/font.h"
 
-#if defined(MCUI_RENDER_VECTOR) || defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_VECTOR || MCUI_RENDER_TTF
 #include "mooncake_ui/render/display_list.h"
 #endif
 
@@ -18,7 +18,7 @@
 #include "ttf_internal.h"
 
 namespace mcui::render {
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
 namespace detail {
 Color BlendEffects(Color src, Color dst, BlendMode blend);
 }
@@ -153,7 +153,7 @@ void StorePixel(uint8_t* address, Pixel value) {
   std::memcpy(address, &value, sizeof(value));
 }
 
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
 constexpr bool BlendsZeroCoverage(BlendMode blend) {
   return blend == BlendMode::kDstIn || blend == BlendMode::kSrcIn;
 }
@@ -195,7 +195,7 @@ void PutEffectsPixel(uint8_t* address, PixelFormat format, BlendMode blend, bool
 
 void PutPremulPixel(uint8_t* address, PixelFormat format, BlendMode blend, bool dither, int x,
                     int y, PremulPixel src) {
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   if (blend > BlendMode::kSrc) {
     PutEffectsPixel(address, format, blend, dither, x, y, src);
     return;
@@ -236,7 +236,7 @@ void PutPremulPixel(uint8_t* address, PixelFormat format, BlendMode blend, bool 
 }
 
 bool ClearsZeroMask(BlendMode blend) {
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   if (BlendsZeroCoverage(blend)) {
     return true;
   }
@@ -345,7 +345,7 @@ struct RasterArea {
         PutPremul(address, x, y, PremulPixel::FromPacked(color.ToPremulArgb8888()));
         return;
       }
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
       if (blend > BlendMode::kSrc) {
         PutEffectsPixel(address, target.format, blend, dither, x, y,
                         PremulPixel::FromPacked(color.ToPremulArgb8888()));
@@ -754,7 +754,7 @@ void DrawTranslatedSurface(const SurfacePaint& paint, const Matrix2D& translatio
   const int tx = static_cast<int>(translation.tx);
   const int ty = static_cast<int>(translation.ty);
   const bool copy_rgb565 = paint.area.alpha_mask == nullptr && BytesPerPixel(src.format) == 2 &&
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
                            paint.cmd.blend_mode <= BlendMode::kSrc &&
 #endif
                            BytesPerPixel(paint.area.target.format) == 2 && !paint.cmd.dither &&
@@ -811,7 +811,7 @@ void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
                      : ReadTexel(src, static_cast<int>(p.x), static_cast<int>(p.y));
         paint.Put(pixels, x - first, x, y, sample);
       }
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
       else if (!clamp && BlendsZeroCoverage(cmd.blend_mode)) {
         paint.Put(pixels, x - first, x, y, {});
       }
@@ -820,7 +820,7 @@ void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
   });
 }
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 constexpr float kFullTurnRad = 2.0f * std::numbers::pi_v<float>;
 
 float Spread(float value, SpreadMode mode) {
@@ -1093,7 +1093,7 @@ struct VectorPaintRows {
   const DrawCmd& cmd;
   const VectorShader& shader;
 
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   int next_y = area.clip.y;
 
   void ClearZeroCoverage(int left, int top, int right, int bottom) const {
@@ -1106,7 +1106,7 @@ struct VectorPaintRows {
 #endif
 
   void PaintRow(int left, int right, int y, const float* coverage) {
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
     const bool keep_zero = BlendsZeroCoverage(area.blend);
     if (keep_zero) {
       ClearZeroCoverage(area.clip.x, next_y, area.clip.Right(), y);
@@ -1142,7 +1142,7 @@ struct VectorPaintRows {
 
 }
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 void SoftwareRasterizer::SetVectorScratch(VectorScratch scratch) {
   vector_scratch_ = scratch;
   last_vector_scratch_peak_bytes_ = 0;
@@ -1157,15 +1157,15 @@ std::size_t SoftwareRasterizer::LastVectorScratchPeakBytes() const {
 }
 #endif
 
-#if defined(MCUI_RENDER_VECTOR) || defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_VECTOR || MCUI_RENDER_TTF
 RenderStatus SoftwareRasterizer::PrepareFrame(const DisplayList& list, const Rect& viewport) {
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
   last_vector_scratch_peak_bytes_ = 0;
 #endif
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
   last_ttf_scratch_peak_bytes_ = 0;
 #endif
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
   for (std::size_t i = 0; i < list.Count(); ++i) {
     const DrawCmd& cmd = list.Data()[i];
     if ((cmd.type != CmdType::kFillPath && cmd.type != CmdType::kStrokePath) ||
@@ -1177,7 +1177,7 @@ RenderStatus SoftwareRasterizer::PrepareFrame(const DisplayList& list, const Rec
     }
   }
 #endif
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
   bool cache_started = false;
   for (std::size_t i = 0; i < list.Count(); ++i) {
     const DrawCmd& cmd = list.Data()[i];
@@ -1201,7 +1201,7 @@ RenderStatus SoftwareRasterizer::PrepareFrame(const DisplayList& list, const Rec
 }
 #endif
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 void SoftwareRasterizer::DrawVector(const Surface& target, Point origin, const Rect& clip,
                                     const DrawCmd& cmd, const IMaskSpanProvider* mask) {
   if (!target.Valid()) {
@@ -1212,7 +1212,7 @@ void SoftwareRasterizer::DrawVector(const Surface& target, Point origin, const R
       clip.Intersect(cmd.clip).Intersect({origin.x, origin.y, target.width, target.height});
   VectorShader shader(cmd);
   bool skip_transparent = true;
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   skip_transparent = !BlendsZeroCoverage(cmd.blend_mode);
 #endif
   const bool replaces_covered = cmd.alpha_mask != nullptr && cmd.blend_mode == BlendMode::kSrc;
@@ -1227,7 +1227,7 @@ void SoftwareRasterizer::DrawVector(const Surface& target, Point origin, const R
       cmd, visible, &paint, [](void* context, int left, int right, int y, const float* coverage) {
         static_cast<VectorPaintRows*>(context)->PaintRow(left, right, y, coverage);
       });
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   if (!skip_transparent) {
     paint.ClearZeroCoverage(visible.x, paint.next_y, visible.Right(), visible.Bottom());
   }
@@ -1235,7 +1235,7 @@ void SoftwareRasterizer::DrawVector(const Surface& target, Point origin, const R
 }
 #endif
 
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
 void SoftwareRasterizer::DrawTtfText(const Surface& target, Point origin, const Rect& clip,
                                      const DrawCmd& cmd, const IMaskSpanProvider* mask) {
   if (ttf_cache_ == nullptr || !ttf_cache_->Valid()) {
@@ -1248,7 +1248,7 @@ void SoftwareRasterizer::DrawTtfText(const Surface& target, Point origin, const 
   }
   const RasterArea<false> area{
       target, origin, clip.Intersect(cmd.clip), mask, cmd.blend_mode, cmd.dither, cmd.alpha_mask};
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   const bool paint_zero_coverage = BlendsZeroCoverage(cmd.blend_mode);
 #else
   constexpr bool paint_zero_coverage = false;
@@ -1303,13 +1303,13 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
   const RasterArea<false> area{
       target, target_origin, clip, mask, cmd.blend_mode, cmd.dither, cmd.alpha_mask};
   area.ClearZeroMask();
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
   if (cmd.type == CmdType::kTtfText) {
     DrawTtfText(target, target_origin, clip, cmd, mask);
     return;
   }
 #endif
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
   if (cmd.type == CmdType::kFillPath || cmd.type == CmdType::kStrokePath) {
     DrawVector(target, target_origin, clip, cmd, mask);
     return;
@@ -1373,16 +1373,16 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
           DrawBlitSurface(area, cmd);
         }
         break;
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
       case CmdType::kTtfText:
         break;
 #endif
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
       case CmdType::kFillPath:
       case CmdType::kStrokePath:
         break;
 #endif
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
       case CmdType::kCustomPass:
         break;
 #endif

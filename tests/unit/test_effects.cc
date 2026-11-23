@@ -775,7 +775,7 @@ bool DropShadowMatchesDirectAndStrip() {
   return true;
 }
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 bool VectorUsesExtensions() {
   const PathVerb verbs[] = {PathVerb::kMoveTo, PathVerb::kLineTo, PathVerb::kLineTo,
                             PathVerb::kClose};
@@ -818,7 +818,7 @@ bool RunTests() {
                     OffscreenSpatialPassPreservesOriginalSeed() &&
                     GeneralMaskBlendsAndRejectsEffectsAliases() &&
                     DropShadowHonorsOffsetsAndWorkspace() && DropShadowMatchesDirectAndStrip();
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
   return core && VectorUsesExtensions();
 #else
   return core;

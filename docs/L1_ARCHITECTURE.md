@@ -13,7 +13,7 @@
 * **目标硬件聚焦现代彩色 MCU**：面向 ESP32 / ESP32-S3 / ESP32-P4 / RP2350 / STM32H7 等彩色屏平台（RGB565 / 预乘 ARGB8888 / Alpha8，配合内部 SRAM 双条带异步 DMA 与可选 PSRAM），不为 1-bit 单色屏做妥协性裁剪。
 
 ### 五项全局工程原则
-1. **热路径零隐式堆，初始化与托管便利层显式分域**：每帧录制、`PrepareFrame`、逐条带回放、光栅与 GIF 播放热路径严格 0 隐式堆分配；核心静态库（`libmcui_render.a` / `libmcui_core.a` / `libmcui_kit.a`）在全部 128 种开关组合下维持 0 隐式堆符号；初始化、资产加载与托管便利层（`FrameArena`、`OwnedSurface`、`OwnedPath`、`GifPlayer`）经外部注入的 `IAllocator` 分域分配（默认 `StdHeapAllocator` 以独立 header-only 提供）。
+1. **热路径零隐式堆，初始化与托管便利层显式分域**：每帧录制、`PrepareFrame`、逐条带回放、光栅与 GIF 播放热路径严格 0 隐式堆分配；核心静态库（`libmcui_render.a` / `libmcui_core.a` / `libmcui_kit.a`）在全部 128 种开关组合下维持 0 隐式堆分配符号（`malloc`/`calloc`/`realloc`/`free`/`operator new` 均为 0；编译器为虚析构基类自动生成的 deleting destructor 可能保留未调用的 `operator delete` 引用）；初始化、资产加载与托管便利层（`FrameArena`、`OwnedSurface`、`OwnedPath`、`GifPlayer`）经外部注入的 `IAllocator` 分域分配（默认 `StdHeapAllocator` 以独立 header-only 提供）。
 2. **稳定 ID 与值哈希 Diff，杜绝指针解引用与假阳性重绘**：提供作用域稳定整数哈希 `DrawIdGen` 与托管资源自动版本号；`DisplayList::TryPush` 精确区分 `kFull` 与 `kDuplicateId`；`DrawCmdContentEquals` 与 `EqualPaint` 均按值哈希（`paint_hash`、`alpha_mask_hash`、`text_hash`）与存在性比对，绝不解引用上一帧描述符指针，描述符换地址但内容不变仍返回 `RenderStatus::kIdle`。
 3. **克制不变量注释**：遵循 `AGENTS.md` §3.1，非 `examples/` 代码禁止废话注释、TODO 与废弃代码，仅允许在非显而易见的数学约定、生命周期边界或硬件同步点旁写 1–2 句可验证不变量说明。
 4. **7 开关独立物理裁剪 + 宽松许可白名单**：7 个可选模块均在 CMake、ESP-IDF `Kconfig` 与 PlatformIO（`library.json` + `tools/pio_build.py`）中物理排除未启用源文件，关闭时零符号残留；随库分发的第三方源码逐文件审计并登记于 `third_party/THIRD_PARTY_LICENSES.md`，严格限定在 MIT / Apache-2.0 / BSD / Zlib / Public Domain 白名单内。
@@ -90,13 +90,13 @@
 
 ### 3.3 `DisplayList`、确定性脏区与 `Compositor` 调度
 * **`DisplayList::TryPush`**：精确区分 `PushStatus::kOk`、`kFull` 与 `kDuplicateId`。
-* **`DirtyTracker`**：支持同下标同 ID 的 O(N) 稳定帧快路径；内容变更、蒙版哈希/存在性变更或 `kCustomPass` 变更均触发完整新旧包围盒脏区及双向滤镜传播。
+* **`DirtyTracker`**：支持同下标同 ID 的 O(N) 稳定帧快路径；当普通图元携带非空 `dirty_hint` 且仅局部内容变更时可采用 `dirty_hint`；当 `dirty_hint` 为空、命令类型为矢量/TTF/后处理（`UsesCompleteBounds`），或 `content_version`/`blend_mode`/`dither`/`alpha_mask` 变更时强制触发完整新旧包围盒脏区及双向滤镜传播。
 * **`Compositor` 帧前预检**：历史表溢出（`curr.Count() > prev_cmd_capacity`）、`PrepareFrame` 矢量/TTF scratch 耗尽或 Effects 块预检失败均在**首个 `BeginFrame`/`Present` 前**返回 `RenderStatus::kScratchExhausted`（0 硬件调用、0 半帧污染）。
 * **遮挡剔除与异步条带**：`Covers()` 仅在不透明、`kSrcOver`/`kSrc`、无 `Alpha8` 蒙版且完全覆盖脏区时生效；`kPartialStrip` 对窄脏区紧密打包，直达单次 `pushImageDMA` 并按底层缓冲首地址同步。
 
 ### 3.4 通用 `Alpha8` 蒙版、变换栈、九宫格与多行排版
 * **Core 通用 `Alpha8` 蒙版（`AlphaMaskDesc`、`Canvas::SetAlphaMask`）**：
-  * 描述符归属调用方/`FrameArena`，挂载于 `DrawCmd` 顶层（`alpha_mask` + 64 位 `alpha_mask_hash`），随 `ClipGuard` 自动保存恢复。
+  * 描述符归属调用方/`FrameArena`，挂载于 `DrawCmd` 顶层（`alpha_mask` + 64 位 `alpha_mask_hash`）；`ClipGuard` 为轻量状态快照，须与 `canvas.ExitClipScope(guard)` 显式成对调用以恢复裁剪、变换与蒙版状态。
   * 适用于全部常规图元、贴图、TTF 与矢量路径；`Canvas::Clear` 始终忽略蒙版；蒙版激活时自动关闭 `Covers()` 与 `DrawTranslatedSurface` 的 RGB565 直拷快路径。
   * 统一像素语义：先得预乘源 `S_raw`，再按蒙版覆盖度 `m`（界外为 `0`）缩放得 `S = Scale(S_raw, m)`；`kSrcOver`（及 `kAdd`/`kMultiply`/`kScreen`）界外不改 `dst` 且录制期与蒙版矩形求交；`kSrc`/`kDstIn`/`kSrcIn` 不与蒙版矩形求交，界外或 `m == 0` 处精确清零目标。
 * **2D 仿射变换与原子九宫格**：8 层 `Matrix2D` 变换栈；`BlitSubSurface` 与原子 `BlitNineSlice`（整组槽位/ID/矩阵预检、目标小于 insets 之和按比例折算、格内双线性 `EdgeMode::kClamp` 消除透明接缝暗线）。

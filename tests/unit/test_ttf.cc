@@ -348,7 +348,7 @@ bool MovingMaskMatchesTtfCompositors() {
   return true;
 }
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 bool ExportsGlyphPath() {
   TtfFont font;
   CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 1));
@@ -376,7 +376,7 @@ bool RunTests() {
   return LoadsAndMeasuresFonts() && MatchesDirectAndStrip() && SrcLeavesUncoveredPixels() &&
          PreflightFailureAndRetry() && LruAndHistoricalViews() &&
          LayoutUsesSizedRunsAndPinsEllipsis() && MovingMaskMatchesTtfCompositors()
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
          && ExportsGlyphPath()
 #endif
       ;

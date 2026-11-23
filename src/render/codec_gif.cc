@@ -1,6 +1,6 @@
 #include "mooncake_ui/render/codecs.h"
 
-#if defined(MCUI_RENDER_CODEC_GIF)
+#if MCUI_RENDER_CODEC_GIF
 
 #include <algorithm>
 #include <cstring>

@@ -1,6 +1,6 @@
 #include "mooncake_ui/render/effects.h"
 
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
 
 #include <algorithm>
 #include <cmath>

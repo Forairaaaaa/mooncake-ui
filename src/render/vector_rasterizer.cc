@@ -1,6 +1,6 @@
 #include "mooncake_ui/render/software_rasterizer.h"
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 
 #include <algorithm>
 #include <cmath>

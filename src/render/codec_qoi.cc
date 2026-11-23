@@ -1,6 +1,6 @@
 #include "mooncake_ui/render/codecs.h"
 
-#if defined(MCUI_RENDER_CODEC_QOI)
+#if MCUI_RENDER_CODEC_QOI
 
 #include <cstdint>
 #include <cstring>

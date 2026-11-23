@@ -6,7 +6,7 @@
 #include <limits>
 
 #include "mooncake_ui/render/font.h"
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
 #include "mooncake_ui/render/ttf.h"
 #endif
 
@@ -64,14 +64,14 @@ bool Covers(const DrawCmd& cmd, const Rect& area) {
     case CmdType::kLine:
     case CmdType::kArc:
     case CmdType::kText:
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
     case CmdType::kTtfText:
 #endif
     case CmdType::kAlphaMask:
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
     case CmdType::kCustomPass:
 #endif
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
     case CmdType::kFillPath:
     case CmdType::kStrokePath:
 #endif
@@ -125,7 +125,7 @@ void Replay(IRasterizer& rasterizer, const DisplayList& list, const DrawPlan& pl
     const std::size_t first = layer == plan.first_layer ? plan.first_index : 0;
     for (std::size_t i = first; i < list.Count(); ++i) {
       const DrawCmd& cmd = list.Data()[i];
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
       if (cmd.type == CmdType::kCustomPass) {
         continue;
       }
@@ -157,6 +157,27 @@ ByteRange RawBytes(const void* data, std::size_t size) {
              : ByteRange{};
 }
 
+#if MCUI_RENDER_VECTOR
+bool ShaderOverlaps(const Paint& paint, ByteRange bytes) {
+  switch (paint.type) {
+    case PaintType::kLinearGradient:
+      return bytes.Overlaps(RawBytes(paint.shader.linear, sizeof(LinearGradient)));
+    case PaintType::kRadialGradient:
+      return bytes.Overlaps(RawBytes(paint.shader.radial, sizeof(RadialGradient)));
+    case PaintType::kConicGradient:
+      return bytes.Overlaps(RawBytes(paint.shader.conic, sizeof(ConicGradient)));
+    case PaintType::kPattern: {
+      const SurfacePattern* pattern = paint.shader.pattern;
+      return pattern != nullptr && (bytes.Overlaps(RawBytes(pattern, sizeof(SurfacePattern))) ||
+                                    bytes.Overlaps(pattern->surface.ByteSpan()));
+    }
+    case PaintType::kSolid:
+      return false;
+  }
+  return false;
+}
+#endif
+
 ByteRange SourceBytes(const DrawCmd& cmd) {
   switch (cmd.type) {
     case CmdType::kBlit: {
@@ -175,20 +196,11 @@ ByteRange SourceBytes(const DrawCmd& cmd) {
     }
     case CmdType::kBlitSurface:
       return cmd.payload.blit_surface.src.ByteSpan();
-#if defined(MCUI_RENDER_VECTOR)
-    case CmdType::kFillPath:
-    case CmdType::kStrokePath: {
-      const auto& paint = cmd.payload.vector_path.paint;
-      return paint.type == PaintType::kPattern && paint.shader.pattern != nullptr
-                 ? paint.shader.pattern->surface.ByteSpan()
-                 : ByteRange{};
-    }
-#endif
     case CmdType::kText: {
       const BitmapFont* font = cmd.payload.text.font;
       return font == nullptr ? ByteRange{} : RawBytes(font->bitmap_data, font->bitmap_size);
     }
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
     case CmdType::kTtfText: {
       const auto* font = cmd.payload.ttf_text.font;
       return font == nullptr ? ByteRange{} : RawBytes(font->Data(), font->DataSize());
@@ -198,7 +210,11 @@ ByteRange SourceBytes(const DrawCmd& cmd) {
     case CmdType::kRoundRect:
     case CmdType::kLine:
     case CmdType::kArc:
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_VECTOR
+    case CmdType::kFillPath:
+    case CmdType::kStrokePath:
+#endif
+#if MCUI_RENDER_EFFECTS
     case CmdType::kCustomPass:
 #endif
       return {};
@@ -212,7 +228,18 @@ bool SourceOverlaps(const DrawCmd& cmd, ByteRange bytes) {
        bytes.Overlaps(cmd.alpha_mask->mask.ByteSpan()))) {
     return true;
   }
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_VECTOR
+  if (cmd.type == CmdType::kFillPath || cmd.type == CmdType::kStrokePath) {
+    const auto& vector = cmd.payload.vector_path;
+    const auto& path = vector.path;
+    return bytes.Overlaps(RawBytes(path.verbs, path.verb_count * sizeof(PathVerb))) ||
+           bytes.Overlaps(RawBytes(path.points, path.point_count * sizeof(PointF))) ||
+           ShaderOverlaps(vector.paint, bytes) ||
+           (cmd.type == CmdType::kStrokePath &&
+            bytes.Overlaps(RawBytes(vector.stroke.pattern, sizeof(StrokePattern))));
+  }
+#endif
+#if MCUI_RENDER_TTF
   if (cmd.type == CmdType::kTtfText) {
     const auto& text = cmd.payload.ttf_text;
     if (bytes.Overlaps(RawBytes(text.font, sizeof(TtfFont))) ||
@@ -278,7 +305,7 @@ void RenderTiles(IDisplayBackend& backend, IRasterizer& rasterizer, const Displa
   }
 }
 
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
 Point TopLeft(const Rect& rect) { return {rect.x, rect.y}; }
 
 Rect ExpandWithin(const Rect& rect, int radius, const Rect& bounds) {
@@ -755,14 +782,14 @@ Compositor::Compositor(IDisplayBackend& backend, IRasterizer& rasterizer,
 void Compositor::Invalidate(const Rect& rect) { dirty_tracker_.Invalidate(rect); }
 void Compositor::InvalidateAll() { dirty_tracker_.InvalidateAll(); }
 
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
 std::size_t Compositor::LastEffectsScratchPeakBytes() const {
   return last_effects_scratch_peak_bytes_;
 }
 #endif
 
 FrameStats Compositor::RenderFrame(const DisplayList& curr) {
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   last_effects_scratch_peak_bytes_ = 0;
 #endif
   if (config_.prev_cmd_storage != nullptr && curr.Count() > config_.prev_cmd_capacity) {
@@ -783,7 +810,7 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
       return {.status = status};
     }
   }
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   EffectsPlan effects(curr, screen, caps.format, caps.mask, dirty.rects, dirty.count);
   const auto& primary = config_.primary_surface;
   const Size limit{static_cast<int16_t>(primary.width - primary.width % alignment.width),
@@ -809,7 +836,7 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
     stats.full_frame = dirty.full_frame;
 
     backend_.BeginFrame(dirty.union_rect);
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
     if (effects.active()) {
       for (std::size_t i = 0; i < dirty.count; ++i) {
         stats.dirty_pixels += dirty.rects[i].Area();
@@ -854,7 +881,7 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
 RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
                              const DisplayList& list, Color clear_color, bool clear,
                              const IMaskSpanProvider* mask) {
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   return RenderToSurface(rasterizer, target, list, clear_color, clear, mask, {});
 }
 
@@ -873,7 +900,7 @@ RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
     }
   }
   const Rect bounds{0, 0, target.width, target.height};
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   if (effects_scratch.Valid()) {
     const ByteRange scratch = EffectsRange(effects_scratch);
     if (scratch.Empty() || target_bytes.Overlaps(scratch)) {
@@ -885,7 +912,7 @@ RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
   if (status != RenderStatus::kOk) {
     return status;
   }
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   EffectsPlan effects(list, bounds, target.format, mask, &bounds, 1);
   const RenderStatus effect_status =
       effects.Prepare({bounds.width, bounds.height}, {1, 1}, effects_scratch, !clear, target_bytes);

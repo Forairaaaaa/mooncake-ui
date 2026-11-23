@@ -260,7 +260,7 @@ bool JpegReadStream() {
 }
 #endif
 
-#if defined(MCUI_RENDER_CODEC_QOI) || defined(MCUI_RENDER_CODEC_PNG)
+#if MCUI_RENDER_CODEC_QOI || MCUI_RENDER_CODEC_PNG
 constexpr Color kFirst{210, 101, 17, 128};
 
 template <typename Decode, typename Stream>
@@ -294,7 +294,7 @@ bool CheckLosslessOutputs(Decode decode, Stream stream) {
 }
 #endif
 
-#if defined(MCUI_RENDER_CODEC_QOI)
+#if MCUI_RENDER_CODEC_QOI
 bool Qoi() {
   ImageInfo info;
   CHECK(ProbeQoi(kTestQoiRgb, sizeof(kTestQoiRgb), info) == CodecStatus::kOk && info.channels == 3);
@@ -331,7 +331,7 @@ bool Qoi() {
 }
 #endif
 
-#if defined(MCUI_RENDER_CODEC_PNG)
+#if MCUI_RENDER_CODEC_PNG
 uint32_t Crc(const uint8_t* data, std::size_t count) {
   uint32_t crc = UINT32_MAX;
   for (std::size_t i = 0; i < count; ++i) {
@@ -382,7 +382,7 @@ bool Png() {
 }
 #endif
 
-#if defined(MCUI_RENDER_CODEC_JPEG)
+#if MCUI_RENDER_CODEC_JPEG
 bool Jpeg() {
   uint8_t storage[8 * 1024]{};
   constexpr int kWidth = 35;
@@ -759,17 +759,17 @@ bool RunTests() {
   if (!MemoryStream()) {
     return false;
   }
-#if defined(MCUI_RENDER_CODEC_QOI)
+#if MCUI_RENDER_CODEC_QOI
   if (!Qoi()) {
     return false;
   }
 #endif
-#if defined(MCUI_RENDER_CODEC_PNG)
+#if MCUI_RENDER_CODEC_PNG
   if (!Png() || !PngReadStream()) {
     return false;
   }
 #endif
-#if defined(MCUI_RENDER_CODEC_JPEG)
+#if MCUI_RENDER_CODEC_JPEG
   if (!Jpeg() || !JpegReadStream()) {
     return false;
   }

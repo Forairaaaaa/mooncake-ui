@@ -11,7 +11,7 @@
 #include "ttf_internal.h"
 
 namespace mcui::render {
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 namespace detail {
 bool HashStrokePattern(const StrokePattern& pattern, uint64_t& value);
 }
@@ -20,7 +20,7 @@ bool HashStrokePattern(const StrokePattern& pattern, uint64_t& value);
 namespace {
 
 constexpr bool ValidBlend(BlendMode blend) {
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   return blend <= BlendMode::kSrcIn;
 #else
   return blend <= BlendMode::kSrc;
@@ -182,12 +182,12 @@ void Canvas::BindAlphaMask(DrawCmd& cmd) const {
   cmd.alpha_mask = alpha_mask_;
   cmd.alpha_mask_hash = hash;
   if (cmd.blend_mode == BlendMode::kSrcOver
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
       || cmd.blend_mode == BlendMode::kAdd || cmd.blend_mode == BlendMode::kMultiply ||
           cmd.blend_mode == BlendMode::kScreen
 #endif
   ) {
-    cmd.bounds = cmd.bounds.Intersect({origin.x, origin.y, mask.width, mask.height});
+    cmd.clip = cmd.clip.Intersect({origin.x, origin.y, mask.width, mask.height});
   }
 }
 
@@ -312,7 +312,7 @@ bool Canvas::Text(uint32_t id, Point origin, const char* str, const BitmapFont& 
   return !bounds.Empty() && PushCommand(cmd);
 }
 
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
 bool Canvas::TextTtf(uint32_t id, Point origin, const char* utf8, const TtfFont& font,
                      float size_px, Color color, uint32_t content_version, BlendMode blend,
                      bool dither, const Rect& dirty_hint) {
@@ -465,7 +465,7 @@ bool Canvas::BlitNineSlice(uint32_t id_base, const SurfaceView& src, const Rect&
     if (!combined.Invert(inverse)) {
       return false;
     }
-    if (opacity == 0 && alpha_mask_ == nullptr) {
+    if (opacity == 0) {
       continue;
     }
     DrawCmd cmd = MakeCommand(id_base + cell, CmdType::kBlitSurface, {}, Color::FromHex(0xffffff),
@@ -476,7 +476,7 @@ bool Canvas::BlitNineSlice(uint32_t id_base, const SurfaceView& src, const Rect&
     SetSurfaceGeometry(cmd, SubSurfaceView(src, cell_src), combined, sample, opacity,
                        EdgeMode::kClamp);
     BindAlphaMask(cmd);
-    if (!cmd.bounds.Intersect(Clip()).Empty()) {
+    if (!cmd.bounds.Intersect(cmd.clip).Empty()) {
       commands[visible_count++] = cmd;
     }
   }
@@ -521,7 +521,7 @@ bool Canvas::AlphaMaskTransform(uint32_t id, const SurfaceView& alpha8_src,
                             EdgeMode::kTransparent);
 }
 
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
 bool Canvas::CustomPixelPass(uint32_t id, const Rect& rect, PixelPassFn fn, const void* user_data,
                             uint16_t read_radius, uint32_t content_version,
                             const Rect& dirty_hint) {
@@ -547,7 +547,7 @@ bool Canvas::CustomPixelPass(uint32_t id, const Rect& rect, PixelPassFn fn, cons
 }
 #endif
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 namespace {
 
 Rect VectorBounds(RectF bounds, const Matrix2D& matrix, float outset, Rect clip) {
@@ -634,7 +634,7 @@ bool Canvas::PushPathCommand(DrawCmd cmd, const PathView& path, const Paint& pai
   }
   Matrix2D inverse;
   bool skip_transparent = true;
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   skip_transparent = cmd.blend_mode != BlendMode::kDstIn && cmd.blend_mode != BlendMode::kSrcIn;
 #endif
   if ((opacity == 0 && skip_transparent &&
@@ -652,7 +652,7 @@ bool Canvas::PushPathCommand(DrawCmd cmd, const PathView& path, const Paint& pai
   cmd.bounds =
       VectorBounds(path.ComputeBounds(), transform, outset, ClipBounds().Intersect(cmd.clip));
   BindAlphaMask(cmd);
-  if (cmd.bounds.Empty()) {
+  if (cmd.bounds.Intersect(cmd.clip).Empty()) {
     return true;
   }
   std::construct_at(&cmd.payload.vector_path,
@@ -665,7 +665,7 @@ bool Canvas::PushPathCommand(DrawCmd cmd, const PathView& path, const Paint& pai
 bool Canvas::PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src,
                                 const Matrix2D& local_transform, SampleMode sample,
                                 uint8_t opacity, EdgeMode edge_mode) {
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   if (!ValidBlend(cmd.blend_mode)) {
     return false;
   }
