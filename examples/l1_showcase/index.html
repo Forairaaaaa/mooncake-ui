@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>L1 showcase · mooncake-ui</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font: 15px/1.5 system-ui, sans-serif;
+    background: #101010;
+    color: #e8e8e8;
+    --surface: #181818;
+    --raised: #282828;
+    --quiet: #aaa;
+    --rule: #383838;
+    --accent: #aac7b0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { max-width: 1112px; padding: 48px 32px; margin: auto; }
+  header { display: flex; gap: 24px; align-items: end; justify-content: space-between;
+           flex-wrap: wrap; margin-bottom: 24px; }
+  h1 { margin: 0; font-weight: 560; font-size: clamp(1.7rem, 4vw, 2.4rem); }
+  header p, #details { margin: 2px 0 0; color: var(--quiet); font-variant-numeric: tabular-nums; }
+  #grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(245px, 290px);
+          gap: 20px; align-items: start; }
+  #stage { display: grid; align-items: center; justify-items: center; min-height: 420px;
+           padding: 24px; background: var(--surface); border-radius: 12px; }
+  #display { position: relative; width: min(100%, var(--viewport-width, 466px));
+             aspect-ratio: var(--viewport-ratio, 4 / 3); }
+  #display canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #display.round canvas { clip-path: circle(closest-side); }
+  aside { background: var(--surface); padding: 20px; border-radius: 12px; }
+  fieldset { border: 0; padding: 0; margin: 0 0 20px; min-width: 0; }
+  legend, label { display: block; color: var(--quiet); margin-bottom: 5px; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .row > label { min-width: 0; flex: 1; }
+  select, input[type=number], button { width: 100%; min-height: 38px; padding: 6px 10px;
+    border: 1px solid var(--rule); border-radius: 7px; background: var(--raised);
+    color: inherit; font: inherit; }
+  select { margin-bottom: 8px; }
+  button { cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--quiet); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .primary { background: var(--accent); color: #101010; border-color: transparent; }
+  .tools { margin: 10px 0; }
+  .check { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
+  #status { min-height: 1.5em; margin: 10px 0 0; color: var(--quiet); }
+  #status[data-error=true] { color: #ec9b94; }
+  @media (max-width: 700px) {
+    main { padding: 24px 16px; }
+    #grid { grid-template-columns: minmax(0, 1fr); }
+    #stage { min-height: 0; padding: 14px; }
+  }
+</style>
+<main>
+  <header>
+    <div>
+      <h1>L1 showcase</h1>
+      <p>mooncake-ui rendering workbench</p>
+    </div>
+    <p id="details"></p>
+  </header>
+  <div id="grid">
+    <section id="stage" aria-label="Page preview">
+      <div id="display">
+        <canvas id="frame" aria-label="Showcase artwork"></canvas>
+        <canvas id="overlay" aria-hidden="true"></canvas>
+      </div>
+    </section>
+    <aside aria-label="Showcase controls">
+      <fieldset>
+        <label for="scene">Scene</label>
+        <select id="scene">
+          <option>Meridian</option>
+          <option>The Overprint</option>
+          <option>Chicago</option>
+        </select>
+        <div class="row">
+          <button id="pause" type="button" aria-pressed="false">Pause</button>
+          <button id="step" type="button" disabled>Step</button>
+        </div>
+        <label class="check"><input id="dirty" type="checkbox"> Show dirty regions</label>
+      </fieldset>
+      <form id="resize">
+        <fieldset>
+          <label for="preset">Viewport</label>
+          <select id="preset">
+            <option value="320,240,0">320 × 240 Rect</option>
+            <option value="240,240,1">240 × 240 Round</option>
+            <option value="466,466,1">466 × 466 Round (Stopwatch)</option>
+            <option value="320,240,1">320 × 240 Round</option>
+            <option value="240,320,1">240 × 320 Round</option>
+            <option value="custom">Custom</option>
+          </select>
+          <div class="row">
+            <label>Width <input id="width" type="number" min="160" max="1024" step="2" value="320" required></label>
+            <label>Height <input id="height" type="number" min="160" max="1024" step="2" value="240" required></label>
+          </div>
+          <label for="mask">Mask</label>
+          <select id="mask"><option value="0">Rectangle</option><option value="1">Round</option></select>
+          <button type="submit">Apply viewport</button>
+        </fieldset>
+      </form>
+      <label for="mode">Measurement mode</label>
+      <select id="mode"><option value="0">Correctness</option><option value="1">Performance</option></select>
+      <button type="button" class="primary" id="run">Measure three pages</button>
+      <p id="metrics" hidden></p>
+      <button type="button" class="tools" id="download" disabled>Download report</button>
+      <p id="status" role="status">Loading renderer…</p>
+    </aside>
+  </div>
+</main>
+<script type="module">
+  import loadModule from "./l1_showcase_wasm.js";
+
+  const $ = id => document.getElementById(id);
+  const frame = $("frame");
+  const overlay = $("overlay");
+  const graphics = frame.getContext("2d");
+  const regions = overlay.getContext("2d");
+  let paused = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let rebuilding = false;
+  let report = "";
+  let timestamp = 0;
+  let width;
+  let height;
+  let app;
+  let module;
+  const status = (message, error = false) => {
+    $("status").textContent = message;
+    $("status").dataset.error = error;
+  };
+
+  function syncPause() {
+    $("pause").textContent = paused ? "Resume" : "Pause";
+    $("pause").setAttribute("aria-pressed", paused);
+    $("step").disabled = !paused;
+  }
+
+  function paint(dirty = true) {
+    if (!width || !height) return;
+    const rgba = module._showcase_rgba(app);
+    const length = module._showcase_rgba_bytes(app);
+    const bytes = new Uint8ClampedArray(module.HEAPU8.buffer, rgba, length);
+    graphics.putImageData(new ImageData(bytes, width, height), 0, 0);
+    regions.clearRect(0, 0, width, height);
+    if (dirty && $("dirty").checked) {
+      const rects = new Int16Array(module.HEAPU8.buffer, module._showcase_dirty(app),
+                                   module._showcase_dirty_count(app) * 4);
+      regions.strokeStyle = "#ef9b94";
+      regions.lineWidth = 1;
+      for (let i = 0; i < rects.length; i += 4) {
+        regions.strokeRect(rects[i] + 0.5, rects[i + 1] + 0.5, rects[i + 2] - 1, rects[i + 3] - 1);
+      }
+    }
+  }
+
+  function geometry() {
+    width = module._showcase_width(app);
+    height = module._showcase_height(app);
+    const round = module._showcase_round(app);
+    for (const c of [frame, overlay]) {
+      c.width = width;
+      c.height = height;
+    }
+    $("display").style.setProperty("--viewport-width", Math.min(560, width, 560 * width / height) + "px");
+    $("display").style.setProperty("--viewport-ratio", width + " / " + height);
+    $("display").classList.toggle("round", Boolean(round));
+    $("width").value = width;
+    $("height").value = height;
+    $("mask").value = round;
+    const preset = [width, height, round].join(",");
+    $("preset").value = Array.from($("preset").options).some(o => o.value === preset) ? preset : "custom";
+    $("details").textContent = width + " × " + height + " · " +
+      module._showcase_visible(app).toLocaleString("en") + " visible pixels · " +
+      (module._showcase_live_bytes(app) / 1024).toFixed(1) + " KiB viewport";
+  }
+
+  function resize(w, h, round, inject = false) {
+    rebuilding = true;
+    const result = module._showcase_resize(app, w, h, round, inject ? 1 : 0);
+    geometry();
+    paint();
+    rebuilding = false;
+    status(result ? "Viewport ready" : width ? "Viewport unavailable. Previous size restored."
+                                             : "Viewport allocation failed.", !result);
+    if (result) {
+      report = "";
+      $("download").disabled = true;
+      $("metrics").hidden = true;
+    }
+    return Boolean(result);
+  }
+
+  function step() {
+    const result = module._showcase_step(app);
+    if (result < 0) {
+      paused = true;
+      syncPause();
+      status("Scene rendering failed.", true);
+    } else {
+      paint(result !== 0);
+    }
+    return result;
+  }
+
+  function animate(now) {
+    if (!paused && !rebuilding && now - timestamp >= 120) {
+      timestamp = now;
+      step();
+    }
+    requestAnimationFrame(animate);
+  }
+
+  $("preset").addEventListener("change", () => {
+    if ($("preset").value === "custom") return;
+    const [w, h, round] = $("preset").value.split(",").map(Number);
+    resize(w, h, round);
+  });
+  for (const id of ["width", "height", "mask"]) {
+    $(id).addEventListener("input", () => { $("preset").value = "custom"; });
+  }
+  $("resize").addEventListener("submit", event => {
+    event.preventDefault();
+    resize(Number($("width").value), Number($("height").value), Number($("mask").value));
+  });
+  $("scene").addEventListener("change", () => {
+    const changed = module._showcase_select(app, $("scene").selectedIndex);
+    syncPause();
+    if (changed) {
+      paint();
+      status("");
+    } else {
+      status("Scene could not be loaded.", true);
+    }
+  });
+  $("dirty").addEventListener("change", () => paint());
+  $("pause").addEventListener("click", () => { paused = !paused; syncPause(); });
+  $("step").addEventListener("click", step);
+  $("run").addEventListener("click", () => {
+    rebuilding = true;
+    status("Measuring three pages…");
+    requestAnimationFrame(() => setTimeout(() => {
+      const ok = module._showcase_run(app, Number($("mode").value));
+      const text = module._showcase_report(app);
+      report = text ? module.UTF8ToString(text) : "";
+      $("download").disabled = !report;
+      $("metrics").hidden = !report;
+      if (report) {
+        const pages = JSON.parse(report).scenes;
+        const slowest = Math.max(...pages.map(s => s.timing_us.total_p95));
+        const peak = Math.max(...pages.map(s => s.peaks.strip_peak_board_bytes));
+        $("metrics").textContent =
+          (slowest / 1000).toFixed(1) + " ms p95 · " + (peak / 1024).toFixed(1) + " KiB peak strip";
+      }
+      syncPause();
+      paint();
+      rebuilding = false;
+      status(ok ? "Measurement complete." : "A measurement check failed. Download the report.", !ok);
+    }, 0));
+  });
+  $("download").addEventListener("click", () => {
+    const url = URL.createObjectURL(new Blob([report], {type: "application/json"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "showcase_report.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 500);
+  });
+
+  try {
+    module = await loadModule();
+    app = module._showcase_create();
+    if (!app || !resize(320, 240, 0)) throw new Error("Renderer initialization failed.");
+    syncPause();
+    window.__mcuiShowcase = {
+      resize,
+      step,
+      state: () => ({width, height, round: Boolean(module._showcase_round(app)), paused,
+                     visible: module._showcase_visible(app), liveBytes: module._showcase_live_bytes(app)}),
+    };
+    requestAnimationFrame(animate);
+  } catch (error) {
+    status(error.message, true);
+    for (const el of document.querySelectorAll("button,select,input")) el.disabled = true;
+  }
+</script>
+</html>

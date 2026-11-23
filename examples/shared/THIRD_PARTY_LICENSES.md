@@ -145,3 +145,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## L1 showcase assets
+
+- The showcase reuses the embedded Inter Tight TTF described above. Its `showcase_ttf.h`
+  embeds a second subset from the same source and license. FontTools 4.60.2 instantiates weight
+  650 and retains the scene lettering and the degree sign.
+- The vector outlines, half-tone tile, and procedural paper grain are original repository assets
+  covered by the repository’s MIT license.
