@@ -1,12 +1,12 @@
 #pragma once
 
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
 
 #include <cstddef>
 #include <cstdint>
 
 #include "mooncake_ui/render/types.h"
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 #include "mooncake_ui/render/vector.h"
 #endif
 
@@ -61,7 +61,7 @@ class TtfFont {
   TtfMetrics Metrics(float size_px) const;
   int16_t MeasureTextWidth(const char* utf8, float size_px) const;
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
   bool BuildGlyphPath(uint32_t codepoint, float size_px, PathBuilder& out,
                       PointF origin = {}) const;
 #endif

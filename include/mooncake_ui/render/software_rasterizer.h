@@ -2,7 +2,7 @@
 
 #include "mooncake_ui/render/rasterizer.h"
 
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
 #include "mooncake_ui/render/ttf.h"
 #endif
 
@@ -10,16 +10,16 @@ namespace mcui::render {
 
 class SoftwareRasterizer : public IRasterizer {
  public:
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
   void SetVectorScratch(VectorScratch scratch);
   std::size_t VectorScratchCapacityBytes() const;
   std::size_t LastVectorScratchPeakBytes() const;
 #endif
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
   void SetTtfCache(TtfGlyphCache* cache, TtfScratch scratch);
   std::size_t LastTtfScratchPeakBytes() const;
 #endif
-#if defined(MCUI_RENDER_VECTOR) || defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_VECTOR || MCUI_RENDER_TTF
   RenderStatus PrepareFrame(const DisplayList& list, const Rect& viewport) override;
 #endif
   void FillRectRaw(const Surface& target, const Point& target_origin, const Rect& clip_screen,
@@ -27,7 +27,7 @@ class SoftwareRasterizer : public IRasterizer {
   void Draw(const Surface& target, const Point& target_origin, const Rect& clip_screen,
             const DrawCmd& cmd, const IMaskSpanProvider* mask) override;
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
  private:
   using CoverageRow = void (*)(void*, int, int, int, const float*);
 
@@ -40,7 +40,7 @@ class SoftwareRasterizer : public IRasterizer {
   std::size_t last_vector_scratch_peak_bytes_ = 0;
 #endif
 
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
  private:
   bool PrepareTtfText(const DrawCmd& cmd);
   void DrawTtfText(const Surface& target, Point origin, const Rect& clip, const DrawCmd& cmd,

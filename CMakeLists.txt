@@ -7,6 +7,7 @@ set(mcui_render_modules
   MCUI_RENDER_CODEC_QOI
   MCUI_RENDER_CODEC_PNG
   MCUI_RENDER_CODEC_JPEG
+  MCUI_RENDER_CODEC_GIF
 )
 
 set(mcui_vector_srcs
@@ -37,6 +38,9 @@ function(mcui_media_sources prefix out_sources)
   if(${prefix}MCUI_RENDER_CODEC_JPEG)
     list(APPEND sources src/render/codec_jpeg.cc)
   endif()
+  if(${prefix}MCUI_RENDER_CODEC_GIF)
+    list(APPEND sources src/render/codec_gif.cc)
+  endif()
   set(${out_sources} ${sources} PARENT_SCOPE)
 endfunction()
 
@@ -49,6 +53,9 @@ function(mcui_media_settings target prefix)
   endif()
   if(${prefix}MCUI_RENDER_CODEC_JPEG)
     target_include_directories(${target} SYSTEM PRIVATE third_party/jpegdec)
+  endif()
+  if(${prefix}MCUI_RENDER_CODEC_GIF)
+    target_include_directories(${target} SYSTEM PRIVATE third_party/animatedgif)
   endif()
   if(${prefix}MCUI_RENDER_TTF)
     target_include_directories(${target} SYSTEM PRIVATE third_party/stb)
@@ -287,9 +294,10 @@ if(PROJECT_IS_TOP_LEVEL)
       mcui_compile_settings(test_ttf)
       add_test(NAME test_ttf COMMAND test_ttf)
     endif()
-    if(MCUI_RENDER_CODEC_QOI OR MCUI_RENDER_CODEC_PNG OR MCUI_RENDER_CODEC_JPEG)
+    if(MCUI_RENDER_CODEC_QOI OR MCUI_RENDER_CODEC_PNG OR MCUI_RENDER_CODEC_JPEG OR
+       MCUI_RENDER_CODEC_GIF)
       add_executable(test_codecs tests/unit/test_main.cc tests/unit/test_codecs.cc)
-      target_link_libraries(test_codecs PRIVATE mcui::render)
+      target_link_libraries(test_codecs PRIVATE mcui_headless)
       mcui_compile_settings(test_codecs)
       add_test(NAME test_codecs COMMAND test_codecs)
     endif()

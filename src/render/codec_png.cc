@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <memory>
+#include <span>
 #include <utility>
 
 #include "codec_internal.h"
+#include "codec_stream.h"
 
 extern "C" {
 #include <inflate.h>
@@ -101,6 +103,29 @@ CodecStatus ParseIhdr(const PngChunk& chunk, PngInfo& info) {
   return CodecStatus::kOk;
 }
 
+CodecStatus ReadPalette(const PngChunk& chunk, PngInfo& info, bool has_idat) {
+  if (chunk.type == kPlte) {
+    if (has_idat || info.palette != nullptr || info.alpha != nullptr || chunk.size == 0 ||
+        chunk.size > 768 || chunk.size % 3 != 0 || info.type == 0 || info.type == 4 ||
+        (info.type == 3 && chunk.size / 3 > (1u << info.bit_depth))) {
+      return CodecStatus::kInvalidData;
+    }
+    info.palette = chunk.data;
+    info.palette_count = chunk.size / 3;
+    return CodecStatus::kOk;
+  }
+  if (has_idat || info.alpha != nullptr ||
+      !((info.type == 3 && chunk.size > 0 && chunk.size <= info.palette_count) ||
+        (info.type == 0 && chunk.size == 2) || (info.type == 2 && chunk.size == 6))) {
+    return CodecStatus::kInvalidData;
+  }
+  info.alpha = chunk.data;
+  info.alpha_count = chunk.size;
+  ++info.image.channels;
+  info.image.native_format = PixelFormat::kArgb8888;
+  return CodecStatus::kOk;
+}
+
 CodecStatus ReadPng(const uint8_t* data, std::size_t size, PngInfo& info) {
   PngChunk chunk{};
   if (detail::BufferRange(data, size).Empty() || size < sizeof(kSignature) ||
@@ -119,24 +144,10 @@ CodecStatus ReadPng(const uint8_t* data, std::size_t size, PngInfo& info) {
     after_idat |= has_idat && chunk.type != kIdat;
     switch (chunk.type) {
       case kPlte:
-        if (has_idat || info.palette != nullptr || info.alpha != nullptr || chunk.size == 0 ||
-            chunk.size > 768 || chunk.size % 3 != 0 || info.type == 0 || info.type == 4 ||
-            (info.type == 3 && chunk.size / 3 > (1u << info.bit_depth))) {
-          return CodecStatus::kInvalidData;
-        }
-        info.palette = chunk.data;
-        info.palette_count = chunk.size / 3;
-        break;
       case kTrns:
-        if (has_idat || info.alpha != nullptr ||
-            !((info.type == 3 && chunk.size > 0 && chunk.size <= info.palette_count) ||
-              (info.type == 0 && chunk.size == 2) || (info.type == 2 && chunk.size == 6))) {
-          return CodecStatus::kInvalidData;
+        if (const auto status = ReadPalette(chunk, info, has_idat); status != CodecStatus::kOk) {
+          return status;
         }
-        info.alpha = chunk.data;
-        info.alpha_count = chunk.size;
-        ++info.image.channels;
-        info.image.native_format = PixelFormat::kArgb8888;
         break;
       case kIdat:
         if (after_idat || (info.type == 3 && info.palette == nullptr)) {
@@ -161,8 +172,10 @@ CodecStatus ReadPng(const uint8_t* data, std::size_t size, PngInfo& info) {
 }
 
 struct PngState {
-  z_stream stream{};
-  inflate_state inflater{};
+  PngState() : stream{}, inflater{} {}
+
+  z_stream stream;
+  inflate_state inflater;
   uint8_t window[kWindowBytes];
 };
 
@@ -238,82 +251,238 @@ bool DecodeRow(const PngInfo& info, PngOutput output, uint8_t* dst, const uint8_
   return true;
 }
 
-CodecStatus DecodePng(const uint8_t* data, const PngInfo& info, PngState& state, PngOutput output) {
-  auto& stream = state.stream;
-  const auto row_size = static_cast<unsigned>(info.pitch + 1);
-  auto* current = reinterpret_cast<uint8_t*>(&state + 1);
-  auto* previous = current + row_size;
-  auto* output_row = previous + row_size;
-  std::memset(previous, 0, row_size);
-  stream.state = reinterpret_cast<struct internal_state*>(&state.inflater);
-  state.inflater.window = state.window;
-  stream.zalloc = [](voidpf, uInt, uInt) -> voidpf { return nullptr; };
-  stream.zfree = [](voidpf, voidpf) {};
-  if (inflateInit(&stream) != Z_OK) {
-    return CodecStatus::kInvalidData;
+class PngRows {
+ public:
+  PngRows(PngState& state, uint8_t* rows, const PngInfo& info, PngOutput output)
+      : stream_(state.stream),
+        info_(info),
+        output_(output),
+        row_size_(info.pitch + 1),
+        current_(rows),
+        previous_(rows + row_size_),
+        output_row_(previous_ + row_size_) {
+    std::memset(previous_, 0, row_size_);
+    stream_.state = reinterpret_cast<struct internal_state*>(&state.inflater);
+    state.inflater.window = state.window;
+    stream_.zalloc = [](voidpf, uInt, uInt) -> voidpf { return nullptr; };
+    stream_.zfree = [](voidpf, voidpf) {};
+    initialized_ = inflateInit(&stream_) == Z_OK;
+    stream_.next_out = current_;
+    stream_.avail_out = row_size_;
   }
-  stream.next_out = current;
-  stream.avail_out = row_size;
-  int16_t y = 0;
-  bool finished = false;
+
+  bool Finished() const { return finished_; }
+  bool Cancelled() const { return cancelled_; }
+
+  bool Feed(std::span<const uint8_t> payload) {
+    if (payload.empty()) {
+      return true;
+    }
+    if (!initialized_ || finished_) {
+      return false;
+    }
+    stream_.next_in = const_cast<uint8_t*>(payload.data());
+    stream_.avail_in = static_cast<unsigned>(payload.size());
+    for (;;) {
+      const unsigned before = stream_.avail_in;
+      const int result = inflate(&stream_, Z_NO_FLUSH, 1);
+      if (result != Z_OK && result != Z_STREAM_END && result != Z_BUF_ERROR) {
+        return false;
+      }
+      if (stream_.avail_out == 0) {
+        if (!EmitRow()) {
+          return false;
+        }
+        if (cancelled_) {
+          return true;
+        }
+      } else if (result != Z_STREAM_END && (result == Z_BUF_ERROR || before == stream_.avail_in)) {
+        return stream_.avail_in == 0;
+      }
+      if (result == Z_STREAM_END) {
+        finished_ = y_ == info_.image.height && stream_.avail_in == 0;
+        return finished_;
+      }
+    }
+  }
+
+ private:
+  bool EmitRow() {
+    if (y_ == info_.image.height || current_[0] >= PNG_FILTER_COUNT) {
+      return false;
+    }
+    DeFilter(current_, previous_, info_.image.width, info_.pitch);
+    auto* dst = output_.target != nullptr     ? output_.target->RowBytes(y_)
+                : output_.callback != nullptr ? output_row_
+                                              : nullptr;
+    if (!DecodeRow(info_, output_, dst, current_ + 1, y_)) {
+      return false;
+    }
+    cancelled_ = output_.callback != nullptr &&
+                 !output_.callback(y_, dst, info_.image.width, output_.format, output_.user_data);
+    ++y_;
+    std::swap(current_, previous_);
+    stream_.next_out = current_;
+    stream_.avail_out = y_ == info_.image.height ? 1 : row_size_;
+    return true;
+  }
+
+  z_stream& stream_;
+  const PngInfo& info_;
+  PngOutput output_;
+  unsigned row_size_;
+  uint8_t* current_;
+  uint8_t* previous_;
+  uint8_t* output_row_;
+  int16_t y_ = 0;
+  bool initialized_ = false;
+  bool cancelled_ = false;
+  bool finished_ = false;
+};
+
+CodecStatus DecodePng(const uint8_t* data, const PngInfo& info, PngState& state, PngOutput output) {
+  PngRows rows(state, reinterpret_cast<uint8_t*>(&state + 1), info, output);
   for (const uint8_t* chunk = data + 33;;) {
     const uint32_t count = detail::ReadBig32(chunk);
     const uint32_t type = detail::ReadBig32(chunk + 4);
     const auto* payload = chunk + 8;
     chunk += count + 12;
     if (type == kIend) {
-      return finished ? CodecStatus::kOk : CodecStatus::kInvalidData;
+      return rows.Finished() ? CodecStatus::kOk : CodecStatus::kInvalidData;
     }
-    if (type != kIdat || count == 0) {
-      continue;
-    }
-    if (finished) {
+    if (type == kIdat && !rows.Feed({payload, count})) {
       return CodecStatus::kInvalidData;
     }
-    stream.next_in = const_cast<uint8_t*>(payload);
-    stream.avail_in = count;
-    for (;;) {
-      const unsigned before = stream.avail_in;
-      const int result = inflate(&stream, Z_NO_FLUSH, 1);
-      if (result != Z_OK && result != Z_STREAM_END && result != Z_BUF_ERROR) {
-        return CodecStatus::kInvalidData;
-      }
-      if (stream.avail_out == 0) {
-        if (y == info.image.height || current[0] >= PNG_FILTER_COUNT) {
-          return CodecStatus::kInvalidData;
-        }
-        DeFilter(current, previous, info.image.width, info.pitch);
-        auto* dst = output.target != nullptr     ? output.target->RowBytes(y)
-                    : output.callback != nullptr ? output_row
-                                                 : nullptr;
-        if (!DecodeRow(info, output, dst, current + 1, y)) {
-          return CodecStatus::kInvalidData;
-        }
-        if (output.callback != nullptr &&
-            !output.callback(y, dst, info.image.width, output.format, output.user_data)) {
-          return CodecStatus::kOk;
-        }
-        ++y;
-        std::swap(current, previous);
-        stream.next_out = current;
-        stream.avail_out = y == info.image.height ? 1 : row_size;
-      } else if (result == Z_BUF_ERROR || before == stream.avail_in) {
-        if (result != Z_STREAM_END && stream.avail_in != 0) {
-          return CodecStatus::kInvalidData;
-        }
-        if (result != Z_STREAM_END) {
-          break;
-        }
-      }
-      if (result == Z_STREAM_END) {
-        if (y != info.image.height || stream.avail_in != 0) {
-          return CodecStatus::kInvalidData;
-        }
-        finished = true;
-        break;
-      }
+    if (rows.Cancelled()) {
+      return CodecStatus::kOk;
     }
   }
+}
+
+struct PngStreamState {
+  explicit PngStreamState(ReadStream stream) : reader(stream) {}
+
+  PngState png{};
+  detail::BufferedStreamReader reader;
+  uint8_t palette[768];
+  uint8_t alpha[256];
+};
+
+bool CheckStreamCrc(detail::BufferedStreamReader& reader, unsigned long crc) {
+  uint8_t expected[4];
+  return reader.Read(expected) && detail::ReadBig32(expected) == crc;
+}
+
+CodecStatus DecodePngChunks(PngStreamState& state, PngRows& rows, PngInfo& info) {
+  auto& reader = state.reader;
+  bool has_idat = false;
+  bool after_idat = false;
+  for (;;) {
+    uint8_t header[8];
+    if (!reader.Read(header)) {
+      return reader.Error();
+    }
+    auto remaining = detail::ReadBig32(header);
+    const auto type = detail::ReadBig32(header + 4);
+    if (remaining > 0x7fffffff) {
+      return CodecStatus::kInvalidData;
+    }
+    after_idat |= has_idat && type != kIdat;
+    auto crc = crc32(0, header + 4, 4);
+    if (type == kPlte || type == kTrns) {
+      const auto capacity = type == kPlte ? sizeof(state.palette) : sizeof(state.alpha);
+      auto* data = type == kPlte ? state.palette : state.alpha;
+      if (remaining > capacity) {
+        return CodecStatus::kInvalidData;
+      }
+      if (!reader.Read({data, remaining})) {
+        return reader.Error();
+      }
+      crc = crc32(crc, data, remaining);
+      const auto status = ReadPalette({type, data, remaining}, info, has_idat);
+      if (status != CodecStatus::kOk) {
+        return status;
+      }
+    } else {
+      if (type == kIdat) {
+        if (after_idat || (info.type == 3 && info.palette == nullptr)) {
+          return CodecStatus::kInvalidData;
+        }
+        has_idat = true;
+      } else if (type == kIhdr || (type == kIend && (!rows.Finished() || remaining != 0))) {
+        return CodecStatus::kInvalidData;
+      }
+      while (remaining != 0) {
+        const auto payload = reader.Take(remaining);
+        if (payload.empty()) {
+          return reader.Error();
+        }
+        crc = crc32(crc, payload.data(), static_cast<unsigned>(payload.size()));
+        if (type == kIdat) {
+          if (!rows.Feed(payload)) {
+            return CodecStatus::kInvalidData;
+          }
+          if (rows.Cancelled()) {
+            return CodecStatus::kOk;
+          }
+        }
+        remaining -= static_cast<uint32_t>(payload.size());
+      }
+    }
+    if (!CheckStreamCrc(reader, crc)) {
+      return reader.Error();
+    }
+    if (type == kIend) {
+      return reader.ReadByte() < 0 && reader.AtEof() ? CodecStatus::kOk : reader.Error();
+    }
+    if (type != kIdat && type != kPlte && type != kTrns && (type & 0x20000000) == 0) {
+      return CodecStatus::kUnsupportedFormat;
+    }
+  }
+}
+
+CodecStatus DecodePngStreamImage(ReadStream stream, CodecScratch scratch, PngOutput output,
+                                 ImageInfo* out_info = nullptr) {
+  if (!stream.Valid()) {
+    return CodecStatus::kInvalidConfig;
+  }
+  const auto capacity = scratch.size_bytes;
+  if (!scratch.Valid() || capacity < sizeof(PngStreamState) + alignof(PngStreamState) - 1) {
+    return CodecStatus::kScratchExhausted;
+  }
+  const auto range = detail::BufferRange(scratch.data, capacity);
+  if (range.Empty() || (output.target != nullptr && range.Overlaps(output.target->ByteSpan()))) {
+    return CodecStatus::kInvalidConfig;
+  }
+  auto* aligned =
+      std::align(alignof(PngStreamState), sizeof(PngStreamState), scratch.data, scratch.size_bytes);
+  auto& state = *std::construct_at(static_cast<PngStreamState*>(aligned), stream);
+  uint8_t header[29];
+  if (!state.reader.Read(header)) {
+    return state.reader.Error();
+  }
+  if (std::memcmp(header, kSignature, sizeof(kSignature)) != 0 ||
+      detail::ReadBig32(header + 8) != 13 ||
+      !CheckStreamCrc(state.reader, crc32(0, header + 12, 17))) {
+    return state.reader.Error();
+  }
+  PngInfo info;
+  const auto status = ParseIhdr({detail::ReadBig32(header + 12), header + 16, 13}, info);
+  if (status != CodecStatus::kOk) {
+    return status;
+  }
+  if (capacity < PngStreamDecoderScratchBytes(info.image.width)) {
+    return CodecStatus::kScratchExhausted;
+  }
+  if (output.target != nullptr && !detail::MatchesTarget(*output.target, info.image, {})) {
+    return CodecStatus::kInvalidConfig;
+  }
+  PngRows rows(state.png, reinterpret_cast<uint8_t*>(&state + 1), info, output);
+  const auto result = DecodePngChunks(state, rows, info);
+  if (result == CodecStatus::kOk && out_info != nullptr) {
+    *out_info = info.image;
+  }
+  return result;
 }
 
 CodecStatus DecodePngImage(const uint8_t* data, std::size_t size, CodecScratch scratch,
@@ -375,6 +544,33 @@ CodecStatus DecodePngStream(const uint8_t* data, std::size_t size, PixelFormat r
       {.format = row_format, .callback = cb, .user_data = user_data, .dither = dither});
 }
 
+std::size_t PngStreamDecoderScratchBytes(int16_t max_width) {
+  if (max_width < 0) {
+    return 0;
+  }
+  const auto width = static_cast<std::size_t>(max_width == 0 ? kDefaultWidth : max_width);
+  return alignof(PngStreamState) - 1 + sizeof(PngStreamState) + width * 12 + 2;
+}
+
+CodecStatus ProbePng(ReadStream stream, ImageInfo& out_info, CodecScratch scratch) {
+  return DecodePngStreamImage(stream, scratch, {}, &out_info);
+}
+
+CodecStatus DecodePngToSurface(ReadStream stream, const Surface& target, CodecScratch scratch,
+                               bool dither) {
+  return DecodePngStreamImage(stream, scratch,
+                              {.target = &target, .format = target.format, .dither = dither});
+}
+
+CodecStatus DecodePngStream(ReadStream stream, PixelFormat row_format, CodecScratch scratch,
+                            DecodeRowCallback cb, void* user_data, bool dither) {
+  if (cb == nullptr || !detail::IsCodecFormat(row_format)) {
+    return CodecStatus::kInvalidConfig;
+  }
+  return DecodePngStreamImage(
+      stream, scratch,
+      {.format = row_format, .callback = cb, .user_data = user_data, .dither = dither});
+}
 }
 
 #endif

@@ -2,9 +2,17 @@
 #include <array>
 #include <cstring>
 #include <iostream>
+#include <utility>
 
 #include "media_test_assets.h"
 #include "mooncake_ui/render/codecs.h"
+
+#if MCUI_RENDER_CODEC_GIF
+#include "headless_backend.h"
+#include "mooncake_ui/render/canvas.h"
+#include "mooncake_ui/render/software_rasterizer.h"
+#include "mooncake_ui/render/std_allocator.h"
+#endif
 
 namespace {
 
@@ -40,6 +48,217 @@ struct Rows {
     return ++self.next < self.limit;
   }
 };
+
+struct Input {
+  const uint8_t* data;
+  std::size_t size;
+  std::size_t chunk;
+  std::size_t pos = 0;
+  std::size_t fault = SIZE_MAX;
+  bool overread = false;
+  bool forbidden = false;
+  bool read_after_cancel = false;
+  int seeks = 0;
+
+  static int32_t Read(void* user, uint8_t* dst, std::size_t max_bytes) {
+    auto& self = *static_cast<Input*>(user);
+    if (self.forbidden) {
+      self.read_after_cancel = true;
+      return -1;
+    }
+    if (self.pos >= self.fault) {
+      return self.overread ? static_cast<int32_t>(max_bytes + 1) : -1;
+    }
+    const auto count =
+        std::min({self.size - self.pos, self.chunk, max_bytes, self.fault - self.pos});
+    std::memcpy(dst, self.data + self.pos, count);
+    self.pos += count;
+    return static_cast<int32_t>(count);
+  }
+
+  static bool Seek(void* user, std::size_t offset) {
+    auto& self = *static_cast<Input*>(user);
+    ++self.seeks;
+    if (offset > self.size) {
+      return false;
+    }
+    self.pos = offset;
+    return true;
+  }
+
+  ReadStream Stream(bool seekable = false) { return {Read, seekable ? Seek : nullptr, this}; }
+};
+
+bool MemoryStream() {
+  constexpr uint8_t kData[] = {1, 3, 7};
+  MemoryReadStream memory{kData, sizeof(kData)};
+  auto stream = memory.AsStream(false);
+  CHECK(stream.Valid() && !stream.Seekable());
+  uint8_t output[3];
+  CHECK(stream.read(stream.user_data, output, 1) == 1 && output[0] == 1);
+  CHECK(stream.read(stream.user_data, output, 3) == 2 && output[0] == 3 && output[1] == 7);
+  CHECK(stream.read(stream.user_data, output, 3) == 0);
+  stream = memory.AsStream();
+  CHECK(stream.Seekable() && stream.seek(stream.user_data, 0));
+  CHECK(!stream.seek(stream.user_data, 4) && memory.pos == 0);
+  CHECK(stream.read(stream.user_data, output, 3) == 3 &&
+        std::memcmp(output, kData, sizeof(kData)) == 0);
+  CHECK(stream.read(stream.user_data, nullptr, 1) == -1);
+  memory.data = nullptr;
+  CHECK(stream.read(stream.user_data, output, 3) == -1);
+  return true;
+}
+
+#if MCUI_RENDER_CODEC_JPEG || MCUI_RENDER_CODEC_PNG
+struct CancelRow {
+  static bool Stop(int16_t, const uint8_t*, int16_t, PixelFormat, void* user) {
+    static_cast<Input*>(user)->forbidden = true;
+    return false;
+  }
+};
+
+template <class Probe>
+bool StreamErrors(const uint8_t* bytes, std::size_t length, Probe probe) {
+  for (const auto cut : {length / 2, length - 2, length - 1}) {
+    Input truncated{bytes, cut, 3};
+    CHECK(probe(truncated.Stream()) == CodecStatus::kInvalidData);
+    for (const bool overread : {false, true}) {
+      Input broken{.data = bytes, .size = length, .chunk = 3, .fault = cut, .overread = overread};
+      CHECK(probe(broken.Stream(true)) == CodecStatus::kIoError);
+      CHECK(broken.seeks == 0);
+    }
+  }
+  return true;
+}
+#endif
+
+#if MCUI_RENDER_CODEC_PNG
+bool PngReadStream() {
+  uint8_t memory[64 * 1024];
+  const CodecScratch scratch{memory + 1, PngStreamDecoderScratchBytes(4)};
+  const CodecScratch old{memory + 1, PngDecoderScratchBytes(4)};
+  for (const std::size_t chunk : {1, 3, 256}) {
+    for (const auto format : kFormats) {
+      Input input{kTestPngRgba, sizeof(kTestPngRgba), chunk};
+      ImageInfo info;
+      CHECK(ProbePng(input.Stream(), info, scratch) == CodecStatus::kOk);
+      CHECK(info.width == 4 && info.height == 3 && info.channels == 4);
+      alignas(uint32_t) uint8_t pixels[48]{};
+      alignas(uint32_t) uint8_t expected[48]{};
+      const auto target = Surface::FromBytes(pixels, 4, 3, 16, format);
+      const auto reference = Surface::FromBytes(expected, 4, 3, 16, format);
+      CHECK(DecodePngToSurface(kTestPngRgba, sizeof(kTestPngRgba), reference, old, true) ==
+            CodecStatus::kOk);
+      input.pos = 0;
+      CHECK(DecodePngToSurface(input.Stream(true), target, scratch, true) == CodecStatus::kOk);
+      CHECK(input.seeks == 0 && std::memcmp(pixels, expected, sizeof(pixels)) == 0);
+      input.pos = 0;
+      std::memset(pixels, 0, sizeof(pixels));
+      Rows rows{.output = target, .limit = 4};
+      CHECK(DecodePngStream(input.Stream(), format, scratch, Rows::Capture, &rows, true) ==
+            CodecStatus::kOk);
+      CHECK(rows.valid && rows.next == 3 && std::memcmp(pixels, expected, sizeof(pixels)) == 0);
+    }
+  }
+  for (const std::size_t chunk : {1, 3}) {
+    uint32_t streamed[12]{};
+    uint32_t expected[12]{};
+    const auto target = Surface::FromArgb8888(streamed, 4, 3, 4);
+    const auto reference = Surface::FromArgb8888(expected, 4, 3, 4);
+    Input indexed{kTestPngIndexed, sizeof(kTestPngIndexed), chunk};
+    CHECK(DecodePngToSurface(kTestPngIndexed, sizeof(kTestPngIndexed), reference, old) ==
+          CodecStatus::kOk);
+    CHECK(DecodePngToSurface(indexed.Stream(), target, scratch) == CodecStatus::kOk);
+    CHECK(std::memcmp(streamed, expected, sizeof(streamed)) == 0);
+    CHECK(streamed[0] == Color{210, 101, 17, 128}.ToPremulArgb8888() && streamed[2] == 0);
+  }
+  ImageInfo info;
+  CHECK(StreamErrors(kTestPngRgba, sizeof(kTestPngRgba),
+                     [&](ReadStream stream) { return ProbePng(stream, info, scratch); }));
+  auto invalid = std::to_array(kTestPngRgba);
+  invalid.back() ^= 1;
+  Input corrupt{invalid.data(), invalid.size(), 3};
+  CHECK(ProbePng(corrupt.Stream(), info, scratch) == CodecStatus::kInvalidData);
+  Input input{kTestPngRgba, sizeof(kTestPngRgba), 1};
+  CHECK(ProbePng(input.Stream(), info, {scratch.data, scratch.size_bytes - 1}) ==
+        CodecStatus::kScratchExhausted);
+  input.pos = 0;
+  CHECK(DecodePngStream(input.Stream(), PixelFormat::kArgb8888, scratch, CancelRow::Stop, &input) ==
+        CodecStatus::kOk);
+  CHECK(input.forbidden && !input.read_after_cancel && input.pos < input.size);
+  return true;
+}
+#endif
+
+#if MCUI_RENDER_CODEC_JPEG
+bool JpegReadStream() {
+  constexpr int kWidth = 35;
+  constexpr int kHeight = 19;
+  uint8_t memory[16 * 1024];
+  const CodecScratch old{memory + 1, JpegDecoderScratchBytes(kWidth)};
+  for (const auto scale :
+       {JpegScale::kFull, JpegScale::kHalf, JpegScale::kQuarter, JpegScale::kEighth}) {
+    const int divisor = 1 << static_cast<int>(scale);
+    const int16_t width = (kWidth + divisor - 1) / divisor;
+    const int16_t height = (kHeight + divisor - 1) / divisor;
+    const CodecScratch scratch{memory + 1, JpegStreamDecoderScratchBytes(width)};
+    for (const std::size_t chunk : {1, 3, 256}) {
+      for (const auto format : kFormats) {
+        Input input{kTestJpeg, sizeof(kTestJpeg), chunk};
+        ImageInfo info;
+        CHECK(ProbeJpeg(input.Stream(), info, scratch, scale) == CodecStatus::kOk);
+        CHECK(info.width == width && info.height == height && info.channels == 3);
+        alignas(uint32_t) uint8_t pixels[kWidth * kHeight * 4]{};
+        alignas(uint32_t) uint8_t expected[sizeof(pixels)]{};
+        const auto stride = width * BytesPerPixel(format);
+        const auto target = Surface::FromBytes(pixels, width, height, stride, format);
+        const auto reference = Surface::FromBytes(expected, width, height, stride, format);
+        CHECK(DecodeJpegToSurface(kTestJpeg, sizeof(kTestJpeg), reference, old, scale) ==
+              CodecStatus::kOk);
+        input.pos = 0;
+        CHECK(DecodeJpegToSurface(input.Stream(true), target, scratch, scale) == CodecStatus::kOk);
+        CHECK(input.seeks == 0 && std::memcmp(pixels, expected, sizeof(pixels)) == 0);
+        input.pos = 0;
+        std::memset(pixels, 0, sizeof(pixels));
+        Rows rows{.output = target, .limit = height + 1};
+        CHECK(DecodeJpegStream(input.Stream(), format, scratch, Rows::Capture, &rows, scale) ==
+              CodecStatus::kOk);
+        CHECK(rows.valid && rows.next == height &&
+              std::memcmp(pixels, expected, sizeof(pixels)) == 0);
+      }
+    }
+  }
+  const CodecScratch scratch{memory + 1, JpegStreamDecoderScratchBytes(kWidth)};
+  ImageInfo info;
+  CHECK(StreamErrors(kTestJpeg, sizeof(kTestJpeg),
+                     [&](ReadStream stream) { return ProbeJpeg(stream, info, scratch); }));
+  CHECK(StreamErrors(kTestJpegProgressive, sizeof(kTestJpegProgressive), [&](ReadStream stream) {
+    return ProbeJpeg(stream, info, scratch, JpegScale::kEighth);
+  }));
+  for (const std::size_t chunk : {1, 3}) {
+    uint32_t pixels[9]{};
+    uint32_t expected[9]{};
+    auto target = Surface::FromArgb8888(pixels, 3, 3, 3);
+    Input progressive{kTestJpegProgressive, sizeof(kTestJpegProgressive), chunk};
+    CHECK(ProbeJpeg(progressive.Stream(), info, scratch) == CodecStatus::kUnsupportedFormat);
+    progressive.pos = 0;
+    CHECK(DecodeJpegToSurface(progressive.Stream(), target, scratch, JpegScale::kEighth) ==
+          CodecStatus::kOk);
+    CHECK(DecodeJpegToSurface(kTestJpegProgressive, sizeof(kTestJpegProgressive),
+                              Surface::FromArgb8888(expected, 3, 3, 3), old,
+                              JpegScale::kEighth) == CodecStatus::kOk);
+    CHECK(std::memcmp(pixels, expected, sizeof(pixels)) == 0);
+  }
+  Input input{kTestJpeg, sizeof(kTestJpeg), 1};
+  CHECK(ProbeJpeg(input.Stream(), info, {scratch.data, scratch.size_bytes - 1}) ==
+        CodecStatus::kScratchExhausted);
+  input.pos = 0;
+  CHECK(DecodeJpegStream(input.Stream(), PixelFormat::kArgb8888, scratch, CancelRow::Stop,
+                         &input) == CodecStatus::kOk);
+  CHECK(input.forbidden && !input.read_after_cancel && input.pos < input.size);
+  return true;
+}
+#endif
 
 #if defined(MCUI_RENDER_CODEC_QOI) || defined(MCUI_RENDER_CODEC_PNG)
 constexpr Color kFirst{210, 101, 17, 128};
@@ -231,21 +450,332 @@ bool Jpeg() {
 }
 #endif
 
+#if MCUI_RENDER_CODEC_GIF
+constexpr int16_t kGifWidth = 6;
+constexpr int16_t kGifHeight = 8;
+constexpr int kGifPixels = kGifWidth * kGifHeight;
+constexpr Color kGifColors[] = {
+    {40, 80, 160, 128}, {210, 101, 17}, {80, 30, 190}, {15, 200, 118}, {204, 207, 153},
+    {11, 44, 99},       {123, 83, 44},  {56, 155, 91}, {198, 60, 116},
+};
+
+uint16_t GifReference565(Color color, int x, int y, bool dither) {
+  constexpr int kBayer[] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+  const int bias = dither ? kBayer[(y % 4) * 4 + x % 4] : 0;
+  const auto r = std::min(255, color.r + bias / 2);
+  const auto g = std::min(255, color.g + bias / 4);
+  const auto b = std::min(255, color.b + bias / 2);
+  return static_cast<uint16_t>((r / 8 * 2048) + (g / 4 * 32) + b / 8);
+}
+
+bool GifFrames() {
+  constexpr uint32_t kDelay[] = {0, 90, 655350, 20, 110};
+  constexpr uint8_t kDisposal[] = {0, 2, 3, 3, 1};
+  constexpr int kStride = 28;
+  constexpr int kBackupBytes = kGifPixels * (4 + 1);
+  CHECK(GifDecoderScratchBytes(-1) == 0);
+  CHECK(GifDecoderScratchBytes() == GifDecoderScratchBytes(320));
+  CHECK(GifDecoderScratchBytes(321) > GifDecoderScratchBytes());
+  CHECK(GifCanvasBytes(0, 8, PixelFormat::kRgb565) == 0);
+  CHECK(GifCanvasBytes(4, 8, PixelFormat::kAlpha8) == 0);
+  CHECK(GifCanvasBytes(4, 8, PixelFormat::kRgb565, 3) == 0);
+  CHECK(GifCanvasBytes(4, 8, PixelFormat::kRgb565, -1) == 0);
+  CHECK(GifCanvasBytes(6, 8, PixelFormat::kArgb8888, 32) == 256);
+  CHECK(GifDisposalBackupBytes(6, 8, PixelFormat::kArgb8888, 32) == 256 + kGifPixels);
+  CHECK(GifPlayerTotalBytes(6, 8, PixelFormat::kArgb8888, true, 32) ==
+        GifDecoderScratchBytes(6) + 512 + kGifPixels);
+  CHECK(GifPlayerTotalBytes(6, -8, PixelFormat::kArgb8888, true) == 0);
+#if SIZE_MAX == UINT32_MAX
+  CHECK(GifDisposalBackupBytes(32767, 32767, PixelFormat::kArgb8888) == 0);
+#endif
+  uint8_t scratch_storage[24 * 1024];
+  uint8_t backup[kBackupBytes];
+  const CodecScratch scratch{scratch_storage + 1, GifDecoderScratchBytes(kGifWidth)};
+  CHECK(scratch.size_bytes < sizeof(scratch_storage));
+  for (const auto format : kFormats) {
+    for (const std::size_t chunk : {1, 3, 256}) {
+      alignas(uint32_t) uint8_t canvas[kStride * kGifHeight];
+      std::memset(canvas, 0xa5, sizeof(canvas));
+      const auto surface = Surface::FromBytes(canvas, kGifWidth, kGifHeight, kStride, format);
+      const auto required = GifDisposalBackupBytes(kGifWidth, kGifHeight, format);
+      Input input{kTestGif, sizeof(kTestGif), chunk};
+      GifDecoder decoder;
+      GifInfo info;
+      CHECK(decoder.Open(input.Stream(chunk == 256), scratch, info) == CodecStatus::kOk);
+      CHECK(decoder.IsOpen() && !decoder.IsFailed());
+      CHECK(input.pos == 25 && info.width == kGifWidth && info.height == kGifHeight);
+      CHECK(info.has_global_palette && info.has_background_color &&
+            info.background_color.ToPremulArgb8888() == kGifColors[1].ToPremulArgb8888());
+      CHECK(decoder.BindCanvas(surface, {nullptr, required}) == CodecStatus::kInvalidConfig);
+      CHECK(decoder.BindCanvas(surface, {backup, required - 1}) == CodecStatus::kScratchExhausted);
+      CHECK(decoder.BindCanvas(surface, {canvas, required}) == CodecStatus::kInvalidConfig);
+      CHECK(decoder.BindCanvas(surface, scratch) == CodecStatus::kInvalidConfig);
+      CHECK(decoder.BindCanvas(surface, {backup, required}, true, kGifColors[0]) ==
+            CodecStatus::kOk);
+      GifFrameInfo frame;
+      for (std::size_t i = 0; i < std::size(kTestGifFrameReferences); ++i) {
+        CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kFrameReady);
+        CHECK(frame.frame_index == i && decoder.DecodedFrameCount() == i + 1);
+        CHECK(frame.delay_ms == kDelay[i] && frame.disposal_method == kDisposal[i]);
+        CHECK(frame.interlaced == (i == 0 || i == 3));
+        CHECK(frame.has_transparency == (i == 1 || i == 3));
+        if (i == 4) {
+          CHECK(frame.frame_rect.x == 4 && frame.frame_rect.y == 6 && frame.frame_rect.width == 2 &&
+                frame.frame_rect.height == 2);
+          CHECK(frame.dirty_rect.Area() == kGifPixels);
+        }
+        for (int y = 0; y < kGifHeight; ++y) {
+          for (int x = 0; x < kGifWidth; ++x) {
+            const auto color = kGifColors[kTestGifFrameReferences[i][y * kGifWidth + x]];
+            if (format == PixelFormat::kArgb8888) {
+              CHECK(surface.RowArgb8888(y)[x] == color.ToPremulArgb8888());
+            } else {
+              const auto word = GifReference565(color, x, y, true);
+              const auto swapped = static_cast<uint16_t>((word >> 8) | (word << 8));
+              CHECK(surface.RowPtr(y)[x] == (format == PixelFormat::kRgb565 ? word : swapped));
+            }
+          }
+          CHECK(canvas[y * kStride + kStride - 1] == 0xa5);
+        }
+      }
+      CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kEndOfStream);
+      CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kEndOfStream && input.seeks == 0);
+    }
+  }
+  return true;
+}
+
+bool GifErrors() {
+  uint8_t storage[24 * 1024];
+  const CodecScratch scratch{storage + 1, GifDecoderScratchBytes(kGifWidth)};
+  std::array<uint32_t, kGifPixels> canvas{};
+  uint8_t backup[kGifPixels * 5];
+  const Surface surface = Surface::FromArgb8888(canvas.data(), kGifWidth, kGifHeight, kGifWidth);
+  GifDecoder decoder;
+  GifInfo info;
+  for (const auto cut : {0, 6, 12, 24}) {
+    Input truncated{kTestGif, static_cast<std::size_t>(cut), 1};
+    CHECK(decoder.Open(truncated.Stream(), scratch, info) == CodecStatus::kInvalidData);
+    Input broken{.data = kTestGif,
+                 .size = sizeof(kTestGif),
+                 .chunk = 3,
+                 .fault = static_cast<std::size_t>(cut),
+                 .overread = true};
+    CHECK(decoder.Open(broken.Stream(), scratch, info) == CodecStatus::kIoError);
+  }
+  auto bytes = std::to_array(kTestGif);
+  Input input{bytes.data(), bytes.size(), 1};
+  bytes[6] = 0;
+  CHECK(decoder.Open(input.Stream(), scratch, info) == CodecStatus::kInvalidData);
+  bytes[7] = 128;
+  input.pos = 0;
+  CHECK(decoder.Open(input.Stream(), scratch, info) == CodecStatus::kUnsupportedFormat);
+  bytes[6] = kGifWidth;
+  bytes[7] = 0;
+  input.pos = 0;
+  CHECK(decoder.Open(input.Stream(), {scratch.data, scratch.size_bytes - 1}, info) ==
+        CodecStatus::kScratchExhausted);
+  bytes[25] = 0x3b;
+  input.pos = 0;
+  CHECK(decoder.Open(input.Stream(), scratch, info) == CodecStatus::kOk);
+  CHECK(decoder.BindCanvas(surface) == CodecStatus::kOk);
+  GifFrameInfo frame;
+  CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kEndOfStream);
+
+  bytes = std::to_array(kTestGif);
+  input.pos = 0;
+  CHECK(decoder.Open(input.Stream(), scratch, info) == CodecStatus::kOk);
+  CHECK(decoder.BindCanvas(surface) == CodecStatus::kOk);
+  CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kFrameReady);
+  CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kFrameReady);
+  const auto second = canvas;
+  CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kUnsupportedFormat);
+  CHECK(canvas == second && decoder.IsFailed());
+  CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kInvalidConfig);
+  CHECK(decoder.Rewind() == CodecStatus::kInvalidConfig && decoder.IsFailed());
+
+  bytes[kTestGifFirstDisposal3Control] = 4 << 2;
+  input.pos = 0;
+  CHECK(decoder.Open(input.Stream(), scratch, info) == CodecStatus::kOk);
+  CHECK(decoder.BindCanvas(surface, {backup, sizeof(backup)}) == CodecStatus::kOk);
+  CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kFrameReady);
+  CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kFrameReady);
+  CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kUnsupportedFormat);
+  CHECK(decoder.IsFailed() && canvas == second);
+
+  bytes[kTestGifFirstDisposal3Control] = 0;
+  input.pos = 0;
+  input.size = kTestGifFirstDisposal3Terminator;
+  CHECK(decoder.Open(input.Stream(), scratch, info) == CodecStatus::kOk);
+  CHECK(decoder.BindCanvas(surface) == CodecStatus::kOk);
+  CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kFrameReady);
+  CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kFrameReady);
+  CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kInvalidData);
+  CHECK(decoder.IsFailed() && decoder.DecodeNextFrame(frame) == GifStepStatus::kInvalidConfig);
+
+  for (const auto expected : {GifStepStatus::kInvalidData, GifStepStatus::kIoError}) {
+    Input fault{kTestGif, sizeof(kTestGif), 3};
+    if (expected == GifStepStatus::kInvalidData) {
+      fault.size = kTestGifSecondDisposal3Terminator;
+    } else {
+      fault.fault = kTestGifSecondDisposal3Terminator;
+    }
+    CHECK(decoder.Open(fault.Stream(true), scratch, info) == CodecStatus::kOk);
+    CHECK(GifDisposalBackupBytes(kGifWidth, kGifHeight, PixelFormat::kArgb8888) == sizeof(backup));
+    CHECK(decoder.BindCanvas(surface, {backup, sizeof(backup)}) == CodecStatus::kOk);
+    for (int i = 0; i < 3; ++i) {
+      CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kFrameReady);
+    }
+    const auto before = canvas;
+    uint8_t snapshot[sizeof(canvas)];
+    std::memcpy(snapshot, backup, sizeof(snapshot));
+    CHECK(decoder.DecodeNextFrame(frame) == expected && frame.frame_index == 2);
+    CHECK(decoder.IsFailed() && decoder.DecodedFrameCount() == 3 && canvas == before);
+    CHECK(std::memcmp(snapshot, backup, sizeof(snapshot)) == 0);
+    CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kInvalidConfig && fault.seeks == 0);
+    CHECK(decoder.Rewind() == CodecStatus::kOk && fault.seeks == 1 && !decoder.IsFailed());
+    CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kFrameReady && frame.frame_index == 0);
+  }
+  return true;
+}
+
+class GifCountingAllocator final : public IAllocator {
+ public:
+  void* Allocate(const AllocRequest& request) override {
+    if (++attempts == fail_at) {
+      return nullptr;
+    }
+    void* result = heap.Allocate(request);
+    live += result != nullptr;
+    return result;
+  }
+
+  void Deallocate(void* ptr, const AllocRequest& request) override {
+    --live;
+    heap.Deallocate(ptr, request);
+  }
+
+  StdHeapAllocator heap;
+  int attempts = 0;
+  int fail_at = 0;
+  int live = 0;
+};
+
+bool GifPlayerAndCompositor() {
+  using mcui::backend::HeadlessBackend;
+  GifCountingAllocator allocator;
+  Input input{kTestGif, sizeof(kTestGif), 3};
+  const GifPlayerOptions options{.format = PixelFormat::kRgb565,
+                                 .enable_disposal_backup = true,
+                                 .clear_color = kGifColors[0],
+                                 .row_align_bytes = 32};
+  GifPlayer player;
+  CHECK(player.Open(allocator, input.Stream(true), options) == CodecStatus::kOk);
+  CHECK(player.Valid() && allocator.attempts == 3 && allocator.live == 3 && input.seeks == 0);
+  const auto* first_view = player.View().data;
+  const auto first_version = player.Version();
+
+  std::array<uint8_t, sizeof(kTestGif)> wide_bytes = std::to_array(kTestGif);
+  wide_bytes[6] = 74;
+  wide_bytes[7] = 1;
+  for (int nth = 1; nth <= 4; ++nth) {
+    Input candidate{wide_bytes.data(), wide_bytes.size(), 1};
+    allocator.fail_at = allocator.attempts + nth;
+    CHECK(player.Open(allocator, candidate.Stream(), options) == CodecStatus::kScratchExhausted);
+    CHECK(allocator.live == 3 && input.pos == 25 && player.Valid());
+    CHECK(player.View().data == first_view && player.Version() == first_version);
+  }
+  CHECK(player.Open(allocator, input.Stream(), options) == CodecStatus::kInvalidConfig);
+  CHECK(input.pos == 25 && player.Valid() && player.View().data == first_view);
+  const int attempts = allocator.attempts;
+  constexpr Rect kScreen{0, 0, 320, 40};
+  constexpr Color kBackground{24, 48, 80};
+  HeadlessBackend direct({.width = kScreen.width, .height = kScreen.height});
+  HeadlessBackend strip({.width = kScreen.width, .height = kScreen.height});
+  SoftwareRasterizer raster;
+  uint16_t direct_pixels[kScreen.Area()]{};
+  uint16_t strip_pixels[2][320 * 16]{};
+  DrawCmd histories[2][4];
+  Compositor direct_comp(direct, raster,
+                         {.mode = RenderMode::kDirectBuffer,
+                          .primary_surface = {direct_pixels, 320, 40, 320},
+                          .prev_cmd_storage = histories[0],
+                          .prev_cmd_capacity = 4});
+  Compositor strip_comp(strip, raster,
+                        {.mode = RenderMode::kPartialStrip,
+                         .primary_surface = {strip_pixels[0], 320, 16, 320},
+                         .secondary_surface = {strip_pixels[1], 320, 16, 320},
+                         .prev_cmd_storage = histories[1],
+                         .prev_cmd_capacity = 4});
+  DrawCmd commands[4];
+  DisplayList list(commands, std::size(commands));
+  uint32_t version = first_version;
+  for (std::size_t i = 0; i < std::size(kTestGifFrameReferences); ++i) {
+    GifFrameInfo frame;
+    CHECK(player.Step(&frame) == GifStepStatus::kFrameReady);
+    CHECK(player.Version() == ++version && frame.frame_index == i);
+    CHECK(player.LastFrame().frame_index == i && player.View().data == first_view);
+    const Point origin{static_cast<int16_t>(39 + i % 2), 13};
+    list.Clear();
+    Canvas canvas(list, kScreen);
+    CHECK(canvas.Clear(1, kBackground));
+    CHECK(canvas.BlitSurface(2, player.View(), origin, version));
+    const auto direct_stats = direct_comp.RenderFrame(list);
+    const auto strip_stats = strip_comp.RenderFrame(list);
+    CHECK(direct_stats.status == RenderStatus::kOk && strip_stats.status == RenderStatus::kOk);
+    std::array<uint16_t, kScreen.Area()> reference;
+    reference.fill(kBackground.ToRgb565());
+    for (int y = 0; y < kGifHeight; ++y) {
+      for (int x = 0; x < kGifWidth; ++x) {
+        const auto color = kGifColors[kTestGifFrameReferences[i][y * kGifWidth + x]];
+        reference[(origin.y + y) * kScreen.width + origin.x + x] = color.ToRgb565();
+      }
+    }
+    CHECK(std::equal(reference.begin(), reference.end(), direct.Framebuffer()));
+    CHECK(std::equal(reference.begin(), reference.end(), strip.Framebuffer()));
+  }
+  CHECK(player.Step() == GifStepStatus::kEndOfStream && player.Version() == version);
+  CHECK(player.Rewind() == CodecStatus::kOk && input.seeks == 1 && player.Version() == version);
+  CHECK(player.Step() == GifStepStatus::kFrameReady && player.Version() == ++version);
+  CHECK(allocator.attempts == attempts && player.LastFrame().frame_index == 0);
+  CHECK(allocator.live == 3);
+
+  GifPlayer moved(std::move(player));
+  CHECK(!player.Valid() && moved.Valid() && moved.Version() == version && allocator.live == 3);
+  Input wide{wide_bytes.data(), wide_bytes.size(), 1};
+  CHECK(moved.Open(allocator, wide.Stream(), options) == CodecStatus::kOk);
+  CHECK(moved.Info().width == 330 && moved.View().stride_bytes == 672 && allocator.live == 3);
+  CHECK(wide.pos == 25 && wide.seeks == 0);
+  CHECK(moved.Rewind() == CodecStatus::kInvalidConfig && moved.Valid());
+  CHECK(moved.Step() == GifStepStatus::kFrameReady && moved.LastFrame().frame_index == 0);
+  moved.Close();
+  CHECK(!moved.Valid() && allocator.live == 0);
+  return true;
+}
+#endif
 }
 
 bool RunTests() {
+  if (!MemoryStream()) {
+    return false;
+  }
 #if defined(MCUI_RENDER_CODEC_QOI)
   if (!Qoi()) {
     return false;
   }
 #endif
 #if defined(MCUI_RENDER_CODEC_PNG)
-  if (!Png()) {
+  if (!Png() || !PngReadStream()) {
     return false;
   }
 #endif
 #if defined(MCUI_RENDER_CODEC_JPEG)
-  if (!Jpeg()) {
+  if (!Jpeg() || !JpegReadStream()) {
+    return false;
+  }
+#endif
+#if MCUI_RENDER_CODEC_GIF
+  if (!GifFrames() || !GifErrors() || !GifPlayerAndCompositor()) {
     return false;
   }
 #endif

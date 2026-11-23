@@ -35,7 +35,7 @@ struct CompositorConfig {
   std::size_t prev_cmd_capacity = 0;
   Color clear_color = Color::FromHex(0x000000);
   DirtyConfig dirty_config{};
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   EffectsScratch effects_scratch{};
 #endif
 };
@@ -47,7 +47,7 @@ class Compositor {
   void Invalidate(const Rect& rect);
   void InvalidateAll();
   FrameStats RenderFrame(const DisplayList& curr);
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   std::size_t LastEffectsScratchPeakBytes() const;
 #endif
 
@@ -57,7 +57,7 @@ class Compositor {
   CompositorConfig config_;
   DirtyTracker dirty_tracker_;
   DisplayList prev_;
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   std::size_t last_effects_scratch_peak_bytes_ = 0;
 #endif
 };
@@ -65,7 +65,7 @@ class Compositor {
 RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
                              const DisplayList& list, Color clear_color = Color::FromHex(0, 0),
                              bool clear = true, const IMaskSpanProvider* mask = nullptr);
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
 RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
                              const DisplayList& list, Color clear_color, bool clear,
                              const IMaskSpanProvider* mask, EffectsScratch effects_scratch);

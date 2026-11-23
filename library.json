@@ -13,8 +13,21 @@
   ],
   "build": {
     "includeDir": "include",
-    "srcDir": "src",
-    "srcFilter": ["+<render/>", "+<core/>", "+<kit/>"],
+    "srcDir": ".",
+    "srcFilter": [
+      "+<src/render/>",
+      "+<src/core/>",
+      "+<src/kit/>",
+      "-<src/render/vector_path.cc>",
+      "-<src/render/vector_rasterizer.cc>",
+      "-<src/render/effects.cc>",
+      "-<src/render/ttf_font.cc>",
+      "-<src/render/codec_qoi.cc>",
+      "-<src/render/codec_png.cc>",
+      "-<src/render/codec_jpeg.cc>",
+      "-<src/render/codec_gif.cc>"
+    ],
+    "extraScript": "tools/pio_build.py",
     "flags": [
       "-Iinclude",
       "-Ibackends/m5gfx"

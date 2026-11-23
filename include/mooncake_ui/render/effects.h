@@ -1,6 +1,6 @@
 #pragma once
 
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
 
 #include <cstddef>
 #include <cstdint>

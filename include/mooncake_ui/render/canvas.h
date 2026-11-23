@@ -29,7 +29,7 @@ struct ClipGuard {
   std::size_t saved_min_transform_depth = 0;
   Matrix2D saved_transform{};
   QualityHint saved_quality = QualityHint::kSmooth;
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
   SurfaceView saved_alpha_mask{};
   Point saved_alpha_mask_origin{};
   uint32_t saved_alpha_mask_version = 0;
@@ -70,7 +70,7 @@ class Canvas {
             const Rect& dirty_hint = {});
   bool Text(uint32_t id, Point origin, const char* str, const BitmapFont& font, Color color,
             const Rect& dirty_hint = {});
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
   bool TextTtf(uint32_t id, Point origin, const char* utf8, const TtfFont& font, float size_px,
                Color color, uint32_t content_version = 0, BlendMode blend = BlendMode::kSrcOver,
                bool dither = false, const Rect& dirty_hint = {});
@@ -103,13 +103,13 @@ class Canvas {
                           BlendMode blend = BlendMode::kSrcOver, bool dither = false,
                           const Rect& dirty_hint = {});
 
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   bool CustomPixelPass(uint32_t id, const Rect& rect, PixelPassFn fn,
                        const void* user_data = nullptr, uint16_t read_radius = 0,
                        uint32_t content_version = 0, const Rect& dirty_hint = {});
 #endif
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
   bool SetAlphaMask(const SurfaceView& alpha8_mask, Point origin = {}, uint32_t mask_version = 0);
   void ClearAlphaMask();
   bool FillPath(uint32_t id, const PathView& path, const Paint& paint,
@@ -137,7 +137,7 @@ class Canvas {
                           SampleMode sample, uint8_t opacity, EdgeMode edge_mode);
   void SetSurfaceGeometry(DrawCmd& cmd, const SurfaceView& src, const Matrix2D& combined,
                           SampleMode sample, uint8_t opacity, EdgeMode edge_mode) const;
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
   static bool HashVectorPaint(const Paint& paint, uint64_t& hash);
   bool PushPathCommand(DrawCmd cmd, const PathView& path, const Paint& paint,
                        const StrokeStyle& stroke, FillRule fill_rule,
@@ -156,7 +156,7 @@ class Canvas {
   std::size_t transform_depth_ = 0;
   std::size_t min_transform_depth_ = 0;
   QualityHint quality_ = QualityHint::kSmooth;
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
   SurfaceView alpha_mask_{};
   Point alpha_mask_origin_{};
   uint32_t alpha_mask_version_ = 0;

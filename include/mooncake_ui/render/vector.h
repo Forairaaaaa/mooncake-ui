@@ -1,6 +1,6 @@
 #pragma once
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 
 #include <cstddef>
 #include <cstdint>

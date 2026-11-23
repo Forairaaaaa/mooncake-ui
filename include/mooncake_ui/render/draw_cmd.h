@@ -7,18 +7,18 @@
 #include "mooncake_ui/render/surface.h"
 #include "mooncake_ui/render/types.h"
 
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
 #include "mooncake_ui/render/effects.h"
 #endif
 
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
 #include "mooncake_ui/render/vector.h"
 #endif
 
 namespace mcui::render {
 
 struct BitmapFont;
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
 class TtfFont;
 #endif
 
@@ -31,14 +31,14 @@ enum class CmdType : uint8_t {
   kBlit = 5,
   kAlphaMask = 6,
   kBlitSurface = 7,
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
   kFillPath = 8,
   kStrokePath = 9,
 #endif
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
   kCustomPass = 10,
 #endif
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
   kTtfText = 11,
 #endif
 };
@@ -77,7 +77,7 @@ struct DrawCmd {
       char text[24];
       const BitmapFont* font = nullptr;
     } text;
-#if defined(MCUI_RENDER_TTF)
+#if MCUI_RENDER_TTF
     struct {
       const TtfFont* font;
       const char* utf8;
@@ -111,7 +111,7 @@ struct DrawCmd {
       uint8_t opacity;
       EdgeMode edge_mode = EdgeMode::kTransparent;
     } blit_surface;
-#if defined(MCUI_RENDER_VECTOR)
+#if MCUI_RENDER_VECTOR
     struct {
       PathView path;
       Paint paint;
@@ -125,7 +125,7 @@ struct DrawCmd {
       uint8_t opacity;
     } vector_path;
 #endif
-#if defined(MCUI_RENDER_EFFECTS)
+#if MCUI_RENDER_EFFECTS
     struct {
       PixelPassFn fn;
       const void* user_data;

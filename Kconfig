@@ -33,4 +33,8 @@ config MCUI_RENDER_CODEC_JPEG
     bool "Enable L1 JPEG image codec"
     default n
 
+config MCUI_RENDER_CODEC_GIF
+    bool "Enable L1 GIF image codec"
+    default n
+
 endmenu
