@@ -1,168 +1,150 @@
-# mooncake-ui L1 渲染层框架架构设计文档（v2 定稿蓝图）
+# mooncake-ui L1 渲染层架构设计文档（v1.4 基线）
 
-* **文档状态**：`Approved Blueprint (Rev 2)`（已吸收跨模型架构评审全部 P0/P1 裁决）
+* **文档状态**：`Current Baseline (v1.4)`（已合并原 L1 v2 蓝图与 v1.x 增强提案，完整反映 Spec 13–20 全部已验收实现）
 * **目标模块**：`mcui::render`（L1 渲染引擎层）
-* **关联基线**：`docs/ARCHITECTURE.md`（v0.6 已验收基线）、`AGENTS.md`
+* **关联文档**：`docs/ARCHITECTURE.md`（v1.4 全局三层架构）、`AGENTS.md`（编码与合规红线）、`docs/DESIGN_SYSTEM.md`（Balanced Studio 审美规范）、`docs/specs/archive/13..20-*.md`（历史阶段 Spec 归档）
 
----
+## 1. 战略定位与五项核心原则
 
-## 1. 战略定位与设计边界
+`mcui::render`（L1）是 `mooncake-ui` 的**核心渲染基座**，定位为一套**独立完备、AI 友好、正交可组合的嵌入式 2D 图形渲染引擎**：
 
-### 1.1 核心定位
-L1（`mcui::render`）是 `mooncake-ui` 的**最核心基座**，目标是成为一套**独立完备、AI 友好、正交可组合的 2D 嵌入式图形渲染引擎**：
-* **独立交付绝大多数应用**：即使完全不引入 L2/L3，开发者或 AI 仅凭 L1 就能高效构建 Splash Screen、仪表盘、矢量动效、毛玻璃浮层、粒子系统、照片/图表查看器与创意交互界面；L2/L3 只是架设在 L1 之上的便捷交互与控件堆砌。
-* **提供“工具与原语”，不做写死的“半成品特效”**：不把毛玻璃、辉光、阴影、形变写死成特化控件，而是提供**正交的底层渲染能力**（变换、矢量、着色、混合、离屏目标、像素后处理），让 AI 根据具体画面目标和帧率预算自由组合。
+* **独立交付**：不引入 L2/L3 时，仅凭 L1 即可构建仪表盘、启动动画、矢量动效、毛玻璃浮层、多行文本卡片、照片/动图查看器与高频自定义界面。
+* **提供正交原语而非写死半成品**：通过变换、矢量、着色、混合、通用蒙版、离屏目标与后处理滤镜的正交组合，满足不同硬件与帧率预算。
+* **目标硬件聚焦现代彩色 MCU**：面向 ESP32 / ESP32-S3 / ESP32-P4 / RP2350 / STM32H7 等彩色屏平台（RGB565 / 预乘 ARGB8888 / Alpha8，配合内部 SRAM 双条带异步 DMA 与可选 PSRAM），不为 1-bit 单色屏做妥协性裁剪。
 
-### 1.2 目标硬件与明确非目标
-* **主战场锁定现代彩色 MCU**：ESP32 / ESP32-S3 / ESP32-P4 / RP2350 / STM32H7 等具备充裕 Flash（4–16 MB）、内部 SRAM（含双条带异步 DMA）及可选 PSRAM 的彩色屏幕平台（RGB565 / 预乘 ARGB8888 / Alpha8）。
-* **明确非目标（主动舍弃的包袱）**：
-  * **不再为 1-bit 单色屏（如 SSD1306）或极低 RAM 8/16 位 MCU 做妥协性裁剪**——优先把彩色屏的画质、表达力、易用性与性能做到极致。
-  * **严守许可白名单与零隐式分配**：第三方轮子必须按**实际编入的源码文件头**逐一审计，严格限定在 **MIT / Apache-2.0 / BSD / Zlib / Public Domain** 白名单内（绝不以仓库首页标签代替文件级审计；例如含 FTL 文件的原版 PlutoVG 不纳入默认分发）。所有可选模块均支持 CMake / ESP-IDF Kconfig / PlatformIO 真正排除源文件，按需裁剪。
+### 五项全局工程原则
+1. **热路径零隐式堆，初始化与托管便利层显式分域**：每帧录制、`PrepareFrame`、逐条带回放、光栅与 GIF 播放热路径严格 0 隐式堆分配；核心静态库（`libmcui_render.a` / `libmcui_core.a` / `libmcui_kit.a`）在全部 128 种开关组合下维持 0 隐式堆符号；初始化、资产加载与托管便利层（`FrameArena`、`OwnedSurface`、`OwnedPath`、`GifPlayer`）经外部注入的 `IAllocator` 分域分配（默认 `StdHeapAllocator` 以独立 header-only 提供）。
+2. **稳定 ID 与值哈希 Diff，杜绝指针解引用与假阳性重绘**：提供作用域稳定整数哈希 `DrawIdGen` 与托管资源自动版本号；`DisplayList::TryPush` 精确区分 `kFull` 与 `kDuplicateId`；`DrawCmdContentEquals` 与 `EqualPaint` 均按值哈希（`paint_hash`、`alpha_mask_hash`、`text_hash`）与存在性比对，绝不解引用上一帧描述符指针，描述符换地址但内容不变仍返回 `RenderStatus::kIdle`。
+3. **克制不变量注释**：遵循 `AGENTS.md` §3.1，非 `examples/` 代码禁止废话注释、TODO 与废弃代码，仅允许在非显而易见的数学约定、生命周期边界或硬件同步点旁写 1–2 句可验证不变量说明。
+4. **7 开关独立物理裁剪 + 宽松许可白名单**：7 个可选模块均在 CMake、ESP-IDF `Kconfig` 与 PlatformIO（`library.json` + `tools/pio_build.py`）中物理排除未启用源文件，关闭时零符号残留；随库分发的第三方源码逐文件审计并登记于 `third_party/THIRD_PARTY_LICENSES.md`，严格限定在 MIT / Apache-2.0 / BSD / Zlib / Public Domain 白名单内。
+5. **硬件 2D / SIMD 务实演进**：现有 `IRasterizer` 支持同步 SIMD 或条件分派，暂不提前引入未经实机端到端收益验证的公共异步加速接口。
 
----
+## 2. 六维正交渲染管线与数据流
 
-## 2. 架构总览：六维正交渲染管线
-
-借鉴 [Skia 2D 管线模型](https://arxiv.org/html/2603.23696v2) 与 2D 游戏引擎（Offscreen RenderTarget + BlendMode + Post-Process Pass）的成熟架构，`mcui::render` v2 将绘制能力抽象为 **6 个正交维度**：
+`mcui::render` 将 2D 绘制抽象为 **6 个正交维度**：
 
 ```text
-最终画面 = 几何/源  (Rect / RoundRect / Line / Arc / Path / Text / Image / AlphaMask)
+最终画面 = 几何/源  (Rect / RoundRect / Line / Arc / Text / TextLayout / Blit / NineSlice / Path / Image / GIF)
          × 仿射变换 (Matrix2D 栈: Translate / Rotate / Scale / Skew)
-         × 着色源   (Paint: Solid / LinearGradient / RadialGradient / SurfacePattern)
+         × 着色源   (Paint: Solid / LinearGradient / RadialGradient / ConicGradient / SurfacePattern)
          × 混合模式 (BlendMode: SrcOver / Src / Add / Multiply / Screen / DstIn / SrcIn)
-         × 裁剪蒙版 (ClipRect 栈 / Alpha8 覆盖度蒙版)
-         × 离屏与后处理 (Offscreen Surface + CustomPixelPass / Filter 工具库)
+         × 裁剪蒙版 (ClipRect 栈 / Core 通用 Alpha8 蒙版 AlphaMaskDesc)
+         × 离屏与后处理 (RenderToSurface + CustomPixelPass / Filter 工具库)
 ```
-
-### 2.1 数据流与显式状态返回
 
 ```text
 +-----------------------------------------------------------------------------+
 |  Application / AI / L2 & L3                                                 |
-|  Canvas API (统一 StateGuard 作用域锁: Clip / Layer / Transform / Quality)  |
+|  Canvas API (ClipGuard 作用域锁: Clip / Layer / Transform / Quality / Mask)  |
+|  便利层: IAllocator / FrameArena / OwnedSurface / DrawIdGen / TextLayout     |
 +--------------------------------------+--------------------------------------+
-                                       | 录制单条紧凑 DisplayList + 帧内描述符 Arena
+                                       | 录制固定容量 DisplayList + 帧内描述符
                                        v
 +-----------------------------------------------------------------------------+
-|  DisplayList (固定容量) + Resource Identity & content_version 语义快照      |
+|  DisplayList (TryPush 精准诊断) + content_version & 值哈希语义快照           |
 +--------------------------------------+--------------------------------------+
-                                       | 帧间 Diff (版本/变换/双向滤镜传播)
+                                       | 帧间 Diff (O(N) 稳定快路径 / 蒙版与滤镜传播)
                                        v
 +-----------------------------------------------------------------------------+
-|  DirtyTracker  -->  Compositor (返回 RenderStatus + 诊断 FrameStats)        |
-|    - 模式 1: kDirectBuffer (整帧脏区直写)                                   |
-|    - 模式 2: kPartialStrip (双 SRAM 条带异步 DMA + 窄脏区紧密打包)          |
-|    - 模式 3: RenderToSurface (显式离屏 RenderTarget，与屏幕历史快照解耦)    |
+|  DirtyTracker  -->  Compositor (返回 RenderStatus + FrameStats)              |
+|    - kDirectBuffer   : 整帧脏区直写                                          |
+|    - kPartialStrip   : 双 SRAM 条带异步 DMA + 窄脏区紧密打包                 |
+|    - RenderToSurface : 显式离屏 RenderTarget (自动拦截读写内存别名冲突)       |
 +--------------------------------------+--------------------------------------+
-                                       | 逐脏区/条带调度 + 严格遮挡剔除
+                                       | 帧前容量预检 (PrepareFrame) + 遮挡剔除 + 回放
                                        v
 +-----------------------------------------------------------------------------+
-|  Modular Raster & Codec Engine (CMake / Kconfig / PIO 真正排除未启用源码)   |
-|  +-----------------+ +-----------------+ +---------------+ +--------------+ |
-|  | Core Fast 2D    | | Vector Coverage | | Runtime TTF   | | Image Codecs | |
-|  | (RGB565 快路径  | | (有界扫描线直出 | | [stb_truetype]| | [QOI/PNGdec/ | |
-|  |  + 预乘 ARGB8888| |  覆盖度给 L1    | | 两阶段收集 +  | |  JPEGDEC]    | |
-|  |  + Alpha8)      | |  着色, 纯MIT/   | | 帧内 Pin LRU  | | 顺序直绘/    | |
-|  |                 | |  Zlib 白名单)   | |               | | 离屏解码     | |
-|  +-----------------+ +-----------------+ +---------------+ +--------------+ |
-|  +------------------------------------------------------------------------+ |
-|  | Post-Process & Filter Kit (显式局部离屏背景 + CustomPixelPass + Blur)  | |
+|  Core Rasterizer + 7 个独立可裁剪可选模块 (128 组合零残留、零隐式堆)          |
+|  +------------------+ +------------------+ +----------------+ +-----------+ |
+|  | Core Fast 2D     | | MCUI_RENDER_     | | MCUI_RENDER_   | | 4 Codecs  | |
+|  | RGB565/Swapped   | | VECTOR           | | EFFECTS        | | QOI / PNG | |
+|  | Premul ARGB8888  | | SVG 1.1 / Owned  | | Add/Mul/Screen | | JPEG / GIF| |
+|  | Alpha8 / 9-Slice | | Dash & TrimPath  | | DstIn / SrcIn  | | ReadStream| |
+|  | TextLayout / Mask| | ConicGradient    | | StackBlur/Pass | | GifPlayer | |
+|  |                  | |                  | | DropShadow     | |           | |
+|  +------------------+ +------------------+ +----------------+ +-----------+ |
+|  | MCUI_RENDER_TTF  : stb_truetype 两阶段收集 + 帧内 Pin LRU + TextTtfN 省略 |
 |  +------------------------------------------------------------------------+ |
 +--------------------------------------+--------------------------------------+
                                        | BeginFrame / WaitSurfaceReady / Present / EndFrame
                                        v
 +-----------------------------------------------------------------------------+
-|  IDisplayBackend (M5GfxBackend / Headless / WASM / 自定义 QSPI+TE 后端)     |
+|  IDisplayBackend (M5GfxBackend / Headless / WASM / 自定义高速 DMA 后端)      |
 +-----------------------------------------------------------------------------+
 ```
 
----
+## 3. Core 基础架构（无可选开关依赖）
 
-## 3. 核心契约与六大能力模块设计
+### 3.1 多格式 `Surface`、预乘 Alpha 与一次性量化
+* **四种像素格式（`types.h`、`surface.h`）**：
+  * `kRgb565` / `kRgb565Swapped`（2 B/px）：默认 UI 直出快路径；支持绝对设备坐标 `(x, y)` 4×4 Bayer 有序抖动（量化后再字节交换），消除跨条带与脏区接缝色带。
+  * `kArgb8888`（4 B/px）：严格采用**预乘 Alpha（Premultiplied Alpha）**编码，用于透明离屏合成、投影与高精度双线性采样。
+  * `kAlpha8`（1 B/px）：单通道覆盖度/蒙版画布，用于通用 `Alpha8` 蒙版、TTF 字形 Atlas 与单通道阴影。
+* **安全边界**：区分可写 `Surface` 与只读 `SurfaceView`，统一通过 `ByteRange`/`ByteSpan` 校验内存重叠，在 `RenderToSurface`、解码器与滤镜中拦截读写别名。
 
-### 3.1 `Surface` 多格式契约、预乘 Alpha 与量化抖动
+### 3.2 分层内存便利层与 L1 稳定 ID
+* **`IAllocator` 与 `StdHeapAllocator`（`allocator.h`、`std_allocator.h`）**：支持 `MemoryDomain`（`kDefault`、`kPsramPreferred`、`kPsramRequired`、`kDmaSram`）与对齐请求及宽整数防溢出辅助（`CheckedMulSize`/`CheckedAddSize`）；`StdHeapAllocator` 拒绝无法兑现的 `kPsramRequired`/`kDmaSram` 且不编入核心归档。
+* **`FrameArena`（`frame_arena.h`）**：单块有界固定缓冲（外部静态缓冲或经 `IAllocator` 一次性申请），仅接受可平凡析构类型，提供 `Alloc<T>`、`CopyBytes`、`CopyString`、`Checkpoint`/`Rollback`、`PeakBytes` 与由调用方在最后一次回放后显式调用的 `Reset()`。
+* **`OwnedSurface`（`owned_surface.h`）**：封装离屏 `Surface` 生命周期与非零递增版本号（`RenderTo` 返回 `kOk` 自动递增，外部裸写可显式 `MarkDirty()`；重建失败保持旧画布完好）。
+* **`DrawIdGen` / `DrawIdScopeGuard`（`draw_id.h`）**：纯 32-bit FNV-1a 作用域稳定 ID 生成器，不向上依赖 L2 `WidgetId`，列表增删不影响其他项 ID。
 
-现有 `Surface` 仅绑定 `uint16_t*` 且隐含不透明语义。v2 将其升级为支持字节步长的多格式非拥有视图（保留旧 RGB565 构造与调用兼容，同时明确可写目标 `Surface` 与只读源 `SurfaceView`、缓冲重叠按字节区间校验、读写别名禁止）：
+### 3.3 `DisplayList`、确定性脏区与 `Compositor` 调度
+* **`DisplayList::TryPush`**：精确区分 `PushStatus::kOk`、`kFull` 与 `kDuplicateId`。
+* **`DirtyTracker`**：支持同下标同 ID 的 O(N) 稳定帧快路径；内容变更、蒙版哈希/存在性变更或 `kCustomPass` 变更均触发完整新旧包围盒脏区及双向滤镜传播。
+* **`Compositor` 帧前预检**：历史表溢出（`curr.Count() > prev_cmd_capacity`）、`PrepareFrame` 矢量/TTF scratch 耗尽或 Effects 块预检失败均在**首个 `BeginFrame`/`Present` 前**返回 `RenderStatus::kScratchExhausted`（0 硬件调用、0 半帧污染）。
+* **遮挡剔除与异步条带**：`Covers()` 仅在不透明、`kSrcOver`/`kSrc`、无 `Alpha8` 蒙版且完全覆盖脏区时生效；`kPartialStrip` 对窄脏区紧密打包，直达单次 `pushImageDMA` 并按底层缓冲首地址同步。
 
-| `PixelFormat` | 字节/像素 | 语义与职责边界 |
-| :--- | :---: | :--- |
-| `kRgb565` / `kRgb565Swapped` | 2 B | **默认 UI 直出快路径**。目标视为不透明，100% 保持现有不透明填充、`Blit`、`SrcOver` 的逐字节结果；可选低成本饱和 `Add` |
-| `kArgb8888` | 4 B | **预乘 Alpha（Premultiplied Alpha）离屏合成面**。透明清底；`DstIn`、`SrcIn`、透明 `Src` 清除、带透明边缘的双线性采样与高精度多层粒子组均在此执行 |
-| `kAlpha8` | 1 B | **单通道覆盖度/蒙版画布**。用于构造完整范围的矢量/圆角蒙版（蒙版外覆盖度为 0，供 `DstIn` 裁切圆角照片）、TTF 字形缓存与单通道阴影 |
+### 3.4 通用 `Alpha8` 蒙版、变换栈、九宫格与多行排版
+* **Core 通用 `Alpha8` 蒙版（`AlphaMaskDesc`、`Canvas::SetAlphaMask`）**：
+  * 描述符归属调用方/`FrameArena`，挂载于 `DrawCmd` 顶层（`alpha_mask` + 64 位 `alpha_mask_hash`），随 `ClipGuard` 自动保存恢复。
+  * 适用于全部常规图元、贴图、TTF 与矢量路径；`Canvas::Clear` 始终忽略蒙版；蒙版激活时自动关闭 `Covers()` 与 `DrawTranslatedSurface` 的 RGB565 直拷快路径。
+  * 统一像素语义：先得预乘源 `S_raw`，再按蒙版覆盖度 `m`（界外为 `0`）缩放得 `S = Scale(S_raw, m)`；`kSrcOver`（及 `kAdd`/`kMultiply`/`kScreen`）界外不改 `dst` 且录制期与蒙版矩形求交；`kSrc`/`kDstIn`/`kSrcIn` 不与蒙版矩形求交，界外或 `m == 0` 处精确清零目标。
+* **2D 仿射变换与原子九宫格**：8 层 `Matrix2D` 变换栈；`BlitSubSurface` 与原子 `BlitNineSlice`（整组槽位/ID/矩阵预检、目标小于 insets 之和按比例折算、格内双线性 `EdgeMode::kClamp` 消除透明接缝暗线）。
+* **多行排版 `TextLayout`（`text_layout.h`、`text_layout.cc`）**：零堆支持 `kLeft`/`kCenter`/`kRight` 对齐、显式 `\n`、按词与超宽码点自动折行、`max_lines` 与 `"..."` 省略号；位图字体按 UTF-8 码点安全分段输出至多条 `Canvas::Text`（突破 24 字节单条上限）。
+* **单遍顺序流 `ReadStream`（`stream.h`）**：零堆、无异常只读流接口与 `MemoryReadStream` 适配器，配合内部有界预读缓冲 `BufferedStreamReader` 实现短读累计、返回值越界防护与显式 `CodecStatus::kIoError`，严格支持 `seek == nullptr`。
 
-* **一次性量化与绝对坐标抖动**：高精度 `kArgb8888` 合成组在最终落回 `kRgb565`/`kRgb565Swapped` 时仅量化一次；支持可选有序抖动（以设备绝对 `(x, y)` 坐标锚定防条带/脏区跳变，量化后再做 565 字节交换；旧 RGB565 直出路径默认关闭抖动）。
-* **离屏渲染入口（`RenderToSurface`）**：独立于屏幕历史快照，直接复用同一回放器渲染到调用方提供的离屏 `Surface`（SRAM 或 PSRAM）；离屏渲染成功后由调用方递增资源 `content_version` 发布新版本。
+## 4. 七大独立可裁剪扩展模块
 
-### 3.2 `DrawCmd` 扩展、资源版本化与 `DirtyTracker` 语义
-
-保留**单条固定容量 `DisplayList`**、既有命令 `id` 与绘制顺序，不引入第二套命令流，并冻结三条 Diff 铁律：
-1. **资源身份 + 内容版本（`content_version`）**：`id` 标识场景绘制项，**`(resource_id, content_version)`** 标识本帧读取的可变内容（形变 `Path`、渐变 stops、离屏 `Surface`、蒙版、后处理参数）。外部原地形变或更新离屏画布后递增 `content_version`，彻底杜绝“同地址改内容被判静止帧”的动画冻结问题。`content_hash` 仅作可选预计算加速，碰撞与版本回绕均走保守失效。
-2. **帧内描述符 Arena 与独立语义快照**：基础图元继续内联在 `DrawCmd` 中，避免 L3 双份命令数组膨胀；6-float 矩阵、渐变色标、路径视图等放入调用方提供的帧内描述符 Arena（至少存活至本帧光栅结束）。历史比较仅读上一帧保存的轻量语义快照（版本、有效绘制状态、设备空间覆盖矩形），绝不解引用上一帧 Arena、缓存槽或 `user_data`。
-3. **严格遮挡剔除与显式执行状态**：
-   * 变换、采样模式、混合模式、裁剪或 `content_version` 变化均触发 Diff，重绘旧/新设备空间完整覆盖范围（含描边、AA 与采样足迹）。
-   * 遮挡剔除仅在**整个所需区域内输出完全不依赖下层像素**时成立（旋转图像包围盒、半透明、非 `kSrc`/`kSrcOver` 混合、空间滤镜绝不误判为完全遮挡）。
-   * `Compositor::RenderFrame` 返回显式 `RenderStatus`（`kOk`、`kIdle`、`kInvalidConfig`、`kScratchExhausted`），彻底区分“真正静止”与“配置非法/容量不足”；`FrameStats` 区分提交像素、实际重放像素、scratch 高水位与 DMA 等待统计。
-
-### 3.3 2D 仿射变换栈与统一作用域隔离
-
-* **`Matrix2D`**：6-float 2×3 仿射矩阵 `[a, b, c, d, tx, ty]`，显式定义列向量右乘顺序与设备空间裁剪语义；奇异矩阵（不可逆或溢出）安全拒绝，不产生未定义行为。
-* **统一作用域状态锁（扩展 `ClipGuard` → `StateGuard`）**：将 `clip`、`z_layer`、`transform`、`quality_hint` 与蒙版纳入同一作用域深度锁，`CustomCanvas` / `CustomInteractive` / `ScrollView` 退出时 100% 精确恢复所有 Canvas 状态，杜绝状态泄漏到相邻控件。
-* **快路径守恒**：单位矩阵或纯整数平移 100% 走现有轴对齐零开销路径；旋转/缩放走仿射 `BlitTransform` / `AlphaMaskTransform`（支持 `SampleMode::kNearest` / `kBilinear`，显式 `SampleMode` 优先级高于 `QualityHint`）。
-
-### 3.4 有界矢量路径引擎与通用着色（模块化：`MCUI_RENDER_VECTOR`）
-
-* **关键架构裁决（直出覆盖度，零 565↔ARGB 往返搬运）**：
-  * **暂缓引入原版 PlutoVG**：经源码级审计，PlutoVG v1.3.3 编入的 `plutovg-ft-raster.c` / `plutovg-ft-stroker.c` 采用 **FTL（FreeType Project License）**，超出本项目 MIT/Apache-2.0/BSD/Zlib 白名单，且其原生 ARGB32 输出在 RGB565 条带下会带来 `6–12 B/px` 桥接带宽开销与内部 `realloc`。
-  * **首选架构**：采用**严格白名单（MIT / Zlib）的有界抗锯齿扫描线光栅器**（优先验证自研极简 MIT 扫描线或剥离 `realloc` 后的 Zlib [NanoSVG](https://github.com/memononen/nanosvg) 光栅核，在无 PSRAM 板上实测峰值 SRAM、Flash 增量与帧时后定型），**直接输出行覆盖度（coverage spans）交由 L1 着色器一次性写入 RGB565 / 预乘 ARGB8888 / Alpha8**。
-* **核心原语**：
-  * `PathVerb`（`MoveTo` / `LineTo` / `QuadTo` / `CubicTo` / `Close`）、只读 `PathView` 与基于固定 Arena 的 `PathBuilder`（支持静态常量路径、帧内复制与原地形变）。
-  * `FillPath`（`kNonZero` / `kEvenOdd`）与 `StrokePath`（线宽、Cap、Join、Miter）；曲线展开、边表与 span 均设固定 scratch 上限，容量不足在首个 `Present` 前返回 `RenderStatus::kScratchExhausted`。
-  * `Paint`：`kSolid`、`kLinearGradient`、`kRadialGradient`（2–8 色标固定表 + `SpreadMode`）、`kPattern`（`SurfaceView` + 局部矩阵 + `TileMode`）。
-  * `BlendMode`：`kSrcOver`、`kSrc`、`kAdd`（明确编码通道饱和规则）、`kMultiply`、`kScreen`、`kDstIn`、`kSrcIn`。
-
-### 3.5 可编程像素后处理与真毛玻璃契约（模块化：`MCUI_RENDER_EFFECTS`）
-
-* **首版真毛玻璃落地策略**：优先采用**显式局部离屏背景**（将卡片后方背景渲染/拷贝至调用方固定离屏 `Surface` → 原地降采样 `FilterStackBlur` → `BlitTransform` 双线性铺回 + 半透明底色 + 1px 高光边 + 可选确定性 `FilterNoiseOverlay`）。预算完整计入卡片外邻域、中间行缓冲与输出尺寸，零条带接缝、帧率完全可控。
-* **`CustomPixelPass` 与二维扩边契约（作为后续执行优化）**：
-  * 回调接收带绝对原点的**只读输入快照**、限定写入的**输出中心区**及**固定 scratch**（逐像素算子可声明原地安全；空间滤镜禁止从整帧 framebuffer 读取可能已被上层或前块污染的像素，输入必须严格为本帧该命令之前的背景）。
-  * **双向脏区传播**：反向从待提交区推导需重放的下层二维邻域（同时覆盖 x 与 y 轴切块）；正向将背景变化通过滤镜半径传播至滤镜输出与上层。
-  * **容量与 DMA 所有权守恒**：对称半径 `R`、工作面高 `H` 时可用中心高度为 `floor((H - 2R) / align_y) * align_y`（宽同理）；工作区算不下时在 `BeginFrame` 前返回 `kScratchExhausted` 及所需空间。DMA 提交阶段**仅将中心区紧密打包到空闲 DMA 条带**，严格按底层缓冲首地址等待复用，绝不提交带 halo 的子视图破坏 `M5GfxBackend` 单次 `pushImageDMA` 快路径与等待判定。
-
-### 3.6 运行时 TTF 字体与编码图片解码（模块化：`MCUI_RENDER_TTF` / `MCUI_RENDER_CODECS`）
-
-* **运行时 TTF（[stb_truetype](https://github.com/nothings/stb/blob/master/stb_truetype.h)，MIT / Public Domain）**：
-  * **两阶段收集 + 帧内 Pin 模型**：录制阶段记录 `(font_id, font_version, glyph_index, size_px, raster_flags)` 键与位置；提交前统一收集去重本帧所需字形并填充到调用方固定 Atlas 缓存，**Pin 锁定至本帧最后一次 CPU 光栅读取完成**；LRU 仅在未 Pin 槽间淘汰。同一字形重装到不同槽号不触发视觉 Diff。
-  * **容量耗尽明确契约**：若单帧唯一字形数超过 Atlas 槽容量，在 `BeginFrame` 前返回 `kScratchExhausted`（可选提供调用方显式配置的位图降级后备），绝不驱逐已 Pin 槽或画到半页才失败。
-  * `stb_truetype` 内部 `STBTT_malloc` 接管至独立有界 scratch；位图光栅轨道独立于 `MCUI_RENDER_VECTOR` 开启，**字形轮廓转 `Path` 才依赖 `MCUI_RENDER_VECTOR`**。
-* **编码图片解码（按格式独立裁剪）**：
-  * **[QOI](https://github.com/phoboslab/qoi)**（MIT，改造为写入调用方预分配目标 `Surface`，不调用隐式 `malloc`）、**[PNGdec](https://github.com/bitbank2/PNGdec)**（Apache-2.0，固定低 RAM 逐行解码，注明不支持隔行 PNG）、**[JPEGDEC](https://github.com/bitbank2/JPEGDEC)**（Apache-2.0，支持 1/2/4/8 缩放与 ESP32-S3/P4 SIMD，注明渐进 JPEG 为 DC 缩略解码）。
-  * **消费语义明确区分**：流式逐行/逐块直绘限定为可顺序消费的一次性操作（如静态启动图/单次整帧铺底）；需要旋转、缩放、平移或配合脏区/滤镜反复回放的图片，统一解码至带 `content_version` 的离屏 `Surface`（或有界图块缓存）。
-
----
-
-## 4. 模块化按需裁剪与验收口径
-
-三套构建系统（**CMake**、**ESP-IDF `Kconfig`**、**PlatformIO `build_flags` + `srcFilter`**）均须按开关**真正排除未启用模块的源文件**，并通过最终固件链接 map 文件核验 Flash、静态 RAM、DMA 内存、最大连续空闲块与零未授权第三方符号。
-
-| 功能开关 | 依赖 | 启用内容 | 关闭验收口径 |
-| :--- | :---: | :--- | :--- |
-| *(Core Base)* | — | 多格式 `Surface`、资源版本、`RenderStatus`、`RenderToSurface`、`Matrix2D`、仿射 `Blit/Mask`、`Src/SrcOver`、一次性量化 | 必选基线，旧 L2/L3 源码兼容、565 像素一致 |
-| `MCUI_RENDER_VECTOR` | Core | 有界抗锯齿扫描线、`PathBuilder/View`、`FillPath/StrokePath`、渐变与 Alpha8 覆盖度 | 固件 map 无矢量模块符号，0 B 增量 |
-| `MCUI_RENDER_EFFECTS` | Core | 局部离屏滤镜工具库（`StackBlur`/`ColorMatrix`/`Noise`）、`CustomPixelPass`、二维扩边与 `Add`/混合扩展 | 固件 map 无滤镜符号，0 B 增量 |
-| `MCUI_RENDER_TTF` | Core（轮廓转 Path 可选依赖 `VECTOR`） | `stb_truetype` 适配、两阶段收集 + 帧内 Pin LRU Glyph Cache | 固件 map 无 TTF 符号，0 B 增量 |
-| `MCUI_RENDER_CODEC_QOI` / `PNG` / `JPEG` | Core | QOI / PNGdec / JPEGDEC 解码至 `Surface` 及顺序流式直绘 | 逐项验证关闭后 0 链接符号 |
-
-### 4.1 性能与内存度量纪律
-* **内存池分账**：所有可选扩展模块的运行内存严格分为三类——初始化资源池、持久缓存（如 Glyph Atlas / 离屏图，可置 PSRAM）、以及可复位的固定帧级 `scratch`（每帧结束归零复位，热路径零 `malloc`/`realloc`）。
-* **大规模动态负载基准**：针对粒子/高密度图元场景实测 `DisplayList::Push` 查重与 `DirtyTracker` 顺序检测开销；若录制成为瓶颈，为 `DisplayList` 增加调用方传入的固定哈希索引表将录制压回 O(1)。板端基准统一在真实异步双条带配置下实测冷帧、稳态 P95 与无 PSRAM 场景。
-
----
-
-## 5. 分阶段落地路线图（Spec 13–16）
-
-| Spec | 交付范围 | 核心放行条件 |
+| 模块开关 | 源码与第三方依赖（许可） | 核心机制与关键不变量 |
 | :--- | :--- | :--- |
-| **Spec 13：基础契约、多格式 Surface 与离屏渲染** | 冻结多格式 `Surface`/`SurfaceView`（字节步长、预乘 `ARGB8888`、`Alpha8`）、`content_version`、历史语义快照、`RenderStatus`、统一 `StateGuard`、`RenderToSurface`、`Matrix2D` 变换栈、仿射 `BlitTransform`/`AlphaMaskTransform`、`Src`/`SrcOver` 与一次性绝对坐标抖动量化；同步接入 CMake/IDF/PIO 模块化开关。 | 旧 L2/L3 源码 100% 兼容；默认 RGB565 逐字节一致；同地址改内容递增版本立即触发刷新；透明边缘、Swapped 与非紧密步长全绿。 |
-| **Spec 14：有界矢量路径、着色与蒙版** | 先完成纯 MIT/Zlib 有界扫描线在无 PSRAM 板上的 SRAM/Flash/帧时原型对比，再交付 `PathBuilder`/`PathView`、`FillPath`（NonZero/EvenOdd）、`StrokePath`、线性/径向渐变与 `Alpha8` 覆盖度蒙版；**以纯矢量多角色卡通 Splash Screen（预烘焙 Logo 路径，零依赖 Spec 16）作为 Headless 验收**。 | 覆盖孔洞、自交、尖角、原地形变与 scratch 耗尽报错；记录最坏 scratch 峰值、Flash 增量与无 PSRAM 板帧时。 |
-| **Spec 15：高阶混合、后处理与真毛玻璃** | 交付 `BlendMode` 扩展（`Add`/`Multiply`/`Screen`/`DstIn`/`SrcIn`）、显式局部离屏背景真毛玻璃、确定性噪声与内置 `StackBlur`/`ColorMatrix`；随后接入 `CustomPixelPass` 与二维扩边/双向脏区传播。 | 同质量设置下整幅参考与条带模式逐像素一致；卡片外背景变化正确传入卡片内；变更条带尺寸与脏区顺序零接缝；以真毛玻璃卡片 + 加法发光粒子验收。 |
-| **Spec 16：运行时 TTF 与编码图片解码** | 字体与 Codec 独立验收：`stb_truetype` 两阶段收集 + 帧内 Pin LRU Glyph Cache（位图轨道仅依赖 13，轮廓转 Path 依赖 14）；QOI / PNGdec / JPEGDEC 解码至 `Surface` 及顺序直绘（仅依赖 13）。 | 强制触发 Atlas 满、字形重装、超大字形、不可回退数据流与不支持格式；逐项验证关闭各开关后的链接 map 零符号残留。 |
+| **`MCUI_RENDER_VECTOR`** | `vector_path.cc`、`vector_rasterizer.cc`（纯 MIT 原创） | 单精度 `float` 8× 子扫描线覆盖度光栅器；`PathBuilder::AddSvgPath` 完整 SVG 1.1（含 `A/a` 4 组合 `<=90°` 三次曲线拆分，语法错原子回滚不污染 `Overflowed()`）与托管 `OwnedPath`；外置 `StrokePattern`（`Dash` + `TrimPath`，局部空间弧长、闭合跨零连续接缝、`kMaxDashIntervals = 4096`、`PrepareFrame` 与 `Draw` 共用切分器实现 1 B 精确 `VectorScratch` 边界）；`Paint` 支持纯色/线性/径向/`ConicGradient`（零扫角优先于中心点、正负扫角、Bayer 抖动）/Pattern |
+| **`MCUI_RENDER_EFFECTS`** | `effects.cc`（纯 MIT 原创） | 扩展 `kAdd`/`kMultiply`/`kScreen`/`kDstIn`/`kSrcIn`；零堆 `FilterStackBlur`、`FilterColorMatrix`、绝对坐标 `FilterNoiseOverlay`、显式离屏零扩边 `FilterDropShadow`（支持正/负/超界偏移、`kAlpha8`/`kArgb8888` 源与三方不重叠校验）；`Canvas::CustomPixelPass`（只读快照 + 中心输出隔离、O(1) `validate_only` 预检、二维扩边切块与 `RenderToSurface(clear=false)` 旧底图快照保护） |
+| **`MCUI_RENDER_TTF`** | `ttf_font.cc`、`third_party/stb/stb_truetype.h`（MIT/PD） | 两阶段收集 + 帧内 Pin LRU `TtfGlyphCache` 与全接管 `TtfScratch`；显式长度 `Canvas::TextTtfN` + `trailing_ellipsis_dots` 零拷贝支持多行排版省略号，且最终 `.` 强制进入 `PrepareTtfText` Pin 校验；与 `VECTOR` 同开时支持 `BuildGlyphPath` |
+| **`MCUI_RENDER_CODEC_QOI`** | `codec_qoi.cc`（纯 MIT 原创） | `ProbeQoi`、`DecodeQoiToSurface`（三格式 + Bayer 抖动）、`DecodeQoiStream` 逐行流式解码 |
+| **`MCUI_RENDER_CODEC_PNG`** | `codec_png.cc`、`third_party/pngdec/`（Apache-2.0 + Zlib） | 内存缓冲与零 `seek` 单遍 `ReadStream` 双重载，逐 chunk 校验 CRC32，隔行 PNG 返回 `kUnsupportedFormat` |
+| **`MCUI_RENDER_CODEC_JPEG`** | `codec_jpeg.cc`、`third_party/jpegdec/`（Apache-2.0） | 内存缓冲与零 `seek` 单遍 `ReadStream` 双重载，支持 `1/1`、`1/2`、`1/4`、`1/8` 缩解码与 Progressive `1/8` 缩略图 |
+| **`MCUI_RENDER_CODEC_GIF`** | `codec_gif.cc`、`third_party/animatedgif/`（Apache-2.0，锁定 SHA `17a6a2e`） | 精简 LZW RAW 行内核 + 自有 L1 合成器（严禁 `GIFPlayer.h` 与 `malloc`）；支持 GCT/LCT、透明跳写、4-pass 交错、Disposal 0/1/2/3 与宽整数 `delay_ms`（保留 `0`）；四段式容量查询（`GifDisposalBackupBytes = GifCanvasBytes + width × height`）、两阶段原子提交防半帧与播放热路径 0 分配 `GifPlayer` |
+
+## 5. 三生态裁剪、实测 ABI 与性能基线（v1.4）
+
+* **三生态统一裁剪**：CMake（`MCUI_RENDER_*`）、ESP-IDF（`CONFIG_MCUI_RENDER_*`）与 PlatformIO（`library.json` 默认排除 7 模块源码 + `tools/pio_build.py` 按 `CPPDEFINES` 动态追加源码/头路径/`Z_SOLO`+`Z_PREFIX`）均已验证 7 开关物理隔离，**128/128 种开关组合**归档零禁用符号残留、零隐式堆符号。
+* **头文件宏兼容**：公开头文件统一采用 `#if MCUI_RENDER_*`，同时兼容未定义、`-DMACRO`、`-DMACRO=1` 与 PlatformIO `-DMACRO=0`。
+
+### 实测 `sizeof(DrawCmd)`（v1.4）
+
+| 平台架构 | ALL OFF | 仅 VECTOR | ALL ON |
+| :--- | ---: | ---: | ---: |
+| arm64（64 位） | 120 B | 168 B | 168 B |
+| wasm32（32 位） | 104 B | 144 B | 144 B |
+| ESP32 Xtensa（32 位） | 104 B | 144 B | 144 B |
+
+### ESP-IDF 5.4 `esp32`（无 PSRAM）体积与真机实测参考
+
+* **Flash（`.flash.text + .flash.rodata`）**：ALL OFF **153,308 B**，ALL ON **269,868 B**；静态 RAM（`.data + .bss`）各配置均为 **10,820 B**（增量 **0 B**）。
+* **M5Stack Core2（ESP32 普通 SPI 屏，内部 SRAM 双条带）**：
+  * 基础 L3 设置界面：**48.3–50.4 FPS**，单帧 **1.3–2.8 ms**；
+  * L3 设置界面 + `72×24` GIF 动图并发播放：**43.4–43.7 FPS**，单帧中位数 **3.76 ms**，剩余内部 RAM **214 KiB**；
+  * 160 MHz `96×96` 离屏 `ConicGradient`（含 `atan2f`）相对纯色增量：**+4.79 ms/帧**。
+
+## 6. L1 演进归档索引（Spec 13–20）
+
+| Spec | 主题 | 归档路径 |
+| :--- | :--- | :--- |
+| Spec 13 | 多格式 `Surface`、`Matrix2D`、`content_version`、`RenderToSurface` | `docs/specs/archive/13-l1-v2-foundation.md` |
+| Spec 14 | 纯 MIT 有界矢量路径引擎（`MCUI_RENDER_VECTOR`） | `docs/specs/archive/14-l1-vector-engine.md` |
+| Spec 15 | 扩展混合模式、内置滤镜与 `CustomPixelPass`（`MCUI_RENDER_EFFECTS`） | `docs/specs/archive/15-l1-effects-blend.md` |
+| Spec 16 | 运行时 TTF 字体与 QOI/PNG/JPEG 解码（`MCUI_RENDER_TTF`/`CODEC_*`） | `docs/specs/archive/16-l1-ttf-codecs.md` |
+| Spec 17 | 分层内存便利层、`DrawIdGen` 与原子 `BlitNineSlice` | `docs/specs/archive/17-l1-ergonomics-nineslice.md` |
+| Spec 18 | 单遍 `ReadStream`、流式 PNG/JPEG 与 GIF 动图解码（`MCUI_RENDER_CODEC_GIF`） | `docs/specs/archive/18-l1-readstream-gif.md` |
+| Spec 19 | SVG 1.1 `AddSvgPath`、`OwnedPath`、`StrokePattern` 与 `ConicGradient` | `docs/specs/archive/19-l1-vector-expressiveness.md` |
+| Spec 20 | Core 通用 `Alpha8` 蒙版、多行 `TextLayout` 与 `FilterDropShadow` | `docs/specs/archive/20-l1-mask-textlayout-shadow.md` |

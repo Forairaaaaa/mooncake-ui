@@ -1,6 +1,6 @@
 # mooncake-ui 架构设计文档（v1.4 基线）
 
-> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v1.4 基线**实际架构与接口边界（L1 v1.x 四期全部收官）；设计规范见 `docs/DESIGN_SYSTEM.md`，L1 蓝图见 `docs/L1_ARCHITECTURE.md` 与 `docs/L1_ENHANCEMENT_PROPOSAL.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
+> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v1.4 基线**实际架构与接口边界（L1 v1.x 四期全部收官）；设计规范见 `docs/DESIGN_SYSTEM.md`，L1 渲染引擎深度架构见 `docs/L1_ARCHITECTURE.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
 
 ## 1. 核心理念：MCU 优先、做“分层库”不做“全家桶框架”
 
@@ -91,8 +91,7 @@ mooncake-ui/
 ├── library.json                  # PlatformIO 库清单
 ├── docs/
 │   ├── ARCHITECTURE.md           # 本文档 (v1.4 现行基线)
-│   ├── L1_ARCHITECTURE.md        # L1 v2 正交渲染引擎演进蓝图
-│   ├── L1_ENHANCEMENT_PROPOSAL.md# L1 v1.x 查漏与增强蓝图 (Spec 17–20)
+│   ├── L1_ARCHITECTURE.md        # L1 渲染引擎深度架构手册 (v1.4 基线，含 Spec 13–20)
 │   ├── DESIGN_SYSTEM.md          # Balanced Studio 审美规范与 Impeccable 视觉验收规矩
 │   ├── DEVELOPMENT.md            # 本机测试、WASM、OrbStack Docker 与烧录指南
 │   ├── SPEC_PROTOCOL.md          # 跨模型 Spec 协作协议
