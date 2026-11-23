@@ -9,6 +9,7 @@
 #include "mooncake_ui/render/canvas.h"
 #include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/software_rasterizer.h"
+#include "mooncake_ui/render/text_layout.h"
 #include "mooncake_ui/render/ttf.h"
 
 namespace {
@@ -232,6 +233,121 @@ bool LruAndHistoricalViews() {
   return true;
 }
 
+bool LayoutUsesSizedRunsAndPinsEllipsis() {
+  TtfFont font;
+  CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 18));
+  constexpr float size = 20;
+  constexpr char text[] = "AB\r\nABC";
+  TextLayoutLine lines[2]{};
+  TextLayoutOptions options{.max_width = 100, .max_lines = 1, .line_spacing = 3,
+                            .align = TextAlign::kRight};
+  const auto measured = LayoutTtfText(text, sizeof(text) - 1, font, size, options, lines, 2);
+  CHECK(measured.truncated && !measured.overflowed && measured.line_count == 1);
+  CHECK(lines[0].byte_length == 2 && lines[0].truncated_ellipsis && lines[0].y_offset == 0 &&
+        lines[0].width == font.MeasureTextWidth("AB...", size));
+  const auto wrapped = LayoutTtfText("AB CD", 5, font, size,
+                                     {.max_width = font.MeasureTextWidth("AB", size)}, lines, 1);
+  CHECK(wrapped.line_count >= 2 && wrapped.overflowed && lines[0].byte_length == 2);
+
+  Fixture<2> f;
+  constexpr Rect box{3, 2, 100, 34};
+  DrawIdGen ids;
+  CHECK(DrawTtfTextLayout(f.canvas, ids, 42, box, text, sizeof(text) - 1, font, size, kInk,
+                          options));
+  CHECK(f.list.Count() == 1 && f.commands[0].id == ids.Id(42, 0));
+  const auto& run = f.commands[0].payload.ttf_text;
+  CHECK(run.utf8 == text && run.text_len == 2 && run.ellipsis_dots == 3 &&
+        run.origin.x == box.x + box.width - measured.bounds.width && run.origin.y == box.y);
+
+  Backend backend(PixelFormat::kAlpha8);
+  uint8_t pixels[kScreen.Area()];
+  std::fill_n(pixels, std::size(pixels), 0xb5);
+  const auto target = Surface::FromAlpha8(pixels, kScreen.width, kScreen.height, kScreen.width);
+  Compositor comp(backend, f.rasterizer,
+                  {.primary_surface = target,
+                   .prev_cmd_storage = f.history, .prev_cmd_capacity = std::size(f.history)});
+  CHECK(comp.RenderFrame(f.list).status == RenderStatus::kScratchExhausted);
+  CHECK(backend.begins == 0 && backend.presents == 0 && f.cache.PinnedSlots() == 2);
+  CHECK(RenderToSurface(f.rasterizer, target, f.list, kTransparent) ==
+        RenderStatus::kScratchExhausted);
+  CHECK(std::all_of(std::begin(pixels), std::end(pixels),
+                    [](uint8_t value) { return value == 0xb5; }));
+
+  Fixture<4> matched, expected;
+  CHECK(!matched.canvas.TextTtfN(1, {}, nullptr, 1, font, size, kInk));
+  CHECK(!matched.canvas.TextTtfN(1, {}, text, 2, font, size, kInk, 0, BlendMode::kSrcOver,
+                                 false, {}, 4));
+  CHECK(matched.canvas.TextTtfN(1, {}, nullptr, 0, font, size, kInk) &&
+        matched.list.Count() == 0);
+  CHECK(matched.canvas.TextTtfN(1, {}, text, 2, font, size, kInk, 0, BlendMode::kSrcOver,
+                                false, {}, 3));
+  CHECK(matched.canvas.TextTtfN(2, {0, 24}, nullptr, 0, font, size, kInk, 0,
+                                BlendMode::kSrcOver, false, {}, 3));
+  CHECK(expected.canvas.TextTtf(1, {}, "AB...", font, size, kInk));
+  CHECK(expected.canvas.TextTtf(2, {0, 24}, "...", font, size, kInk));
+  uint8_t reference[kScreen.Area()]{};
+  CHECK(RenderToSurface(matched.rasterizer, target, matched.list, kTransparent) ==
+        RenderStatus::kOk);
+  const auto reference_target =
+      Surface::FromAlpha8(reference, kScreen.width, kScreen.height, kScreen.width);
+  CHECK(RenderToSurface(expected.rasterizer, reference_target, expected.list, kTransparent) ==
+        RenderStatus::kOk);
+  CHECK(std::equal(std::begin(pixels), std::end(pixels), reference));
+  CHECK(matched.cache.PinnedSlots() == 3);
+  return true;
+}
+
+bool MovingMaskMatchesTtfCompositors() {
+  TtfFont font;
+  CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 32));
+  constexpr auto format = PixelFormat::kArgb8888;
+  Backend direct(format), strip(format);
+  Fixture<20> f, s, r;
+  uint32_t frame[kScreen.Area()]{}, reference[kScreen.Area()]{};
+  uint32_t tiles[2][kScreen.width * kStripHeight]{};
+  const auto surface = [](uint32_t* pixels, int16_t height) {
+    return Surface::FromArgb8888(pixels, kScreen.width, height, kScreen.width);
+  };
+  Compositor a(direct, f.rasterizer, {.primary_surface = surface(frame, kScreen.height),
+                                     .prev_cmd_storage = f.history, .prev_cmd_capacity = 8,
+                                     .clear_color = kTransparent});
+  Compositor b(strip, s.rasterizer, {.mode = RenderMode::kPartialStrip,
+                                    .primary_surface = surface(tiles[0], kStripHeight),
+                                    .secondary_surface = surface(tiles[1], kStripHeight),
+                                    .prev_cmd_storage = s.history, .prev_cmd_capacity = 8,
+                                    .clear_color = kTransparent});
+
+  uint8_t mask_data[55 * 48]{};
+  for (std::size_t i = 0; i < std::size(mask_data); ++i) {
+    mask_data[i] = 32 + (i % 8) * 31;
+  }
+  const auto view = SurfaceView::FromAlpha8(mask_data, 55, 48, 55);
+  const AlphaMaskDesc masks[] = {{view, {7, 11}}, {view, {24, 17}}, {view, {24, 17}}};
+  uint32_t first[kScreen.Area()]{};
+  constexpr char run[] = {'M', 'o', 'v', 'e', '!'};
+  for (std::size_t i = 0; i < std::size(masks); ++i) {
+    f.list.Clear();
+    CHECK(f.canvas.SetAlphaMask(&masks[i]));
+    CHECK(f.canvas.TextTtf(1, {8, 7}, "Mask", font, 24, kInk));
+    CHECK(f.canvas.TextTtfN(2, {8, 30}, run, 4, font, 24, kInk, 0, BlendMode::kSrcOver,
+                            false, {}, 3));
+    const auto status = i == 2 ? RenderStatus::kIdle : RenderStatus::kOk;
+    CHECK(a.RenderFrame(f.list).status == status && b.RenderFrame(f.list).status == status);
+    CHECK(RenderToSurface(r.rasterizer, surface(reference, kScreen.height), f.list, kTransparent) ==
+          RenderStatus::kOk);
+    CHECK(direct.bytes == strip.bytes);
+    CHECK(std::memcmp(direct.bytes.data(), reference, sizeof(reference)) == 0);
+    if (i == 0) {
+      std::copy_n(reference, std::size(reference), first);
+      CHECK(std::any_of(std::begin(first), std::end(first),
+                        [](uint32_t value) { return value != 0; }));
+    } else {
+      CHECK(!std::equal(std::begin(first), std::end(first), reference));
+    }
+  }
+  return true;
+}
+
 #if defined(MCUI_RENDER_VECTOR)
 bool ExportsGlyphPath() {
   TtfFont font;
@@ -258,7 +374,8 @@ bool ExportsGlyphPath() {
 
 bool RunTests() {
   return LoadsAndMeasuresFonts() && MatchesDirectAndStrip() && SrcLeavesUncoveredPixels() &&
-         PreflightFailureAndRetry() && LruAndHistoricalViews()
+         PreflightFailureAndRetry() && LruAndHistoricalViews() &&
+         LayoutUsesSizedRunsAndPinsEllipsis() && MovingMaskMatchesTtfCompositors()
 #if defined(MCUI_RENDER_VECTOR)
          && ExportsGlyphPath()
 #endif

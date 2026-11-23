@@ -10,7 +10,10 @@
 #include "mooncake_ui/render/canvas.h"
 #include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/effects.h"
+#include "mooncake_ui/render/owned_surface.h"
 #include "mooncake_ui/render/software_rasterizer.h"
+#include "mooncake_ui/render/std_allocator.h"
+#include "mooncake_ui/render/text_layout.h"
 
 namespace {
 
@@ -28,11 +31,32 @@ constexpr int16_t kSampleWidth = 68;
 constexpr int16_t kSampleHeight = 52;
 constexpr int16_t kGlowSize = 48;
 constexpr int16_t kStripHeight = 16;
-constexpr Color kBg = Color::FromHex(0x101010);
-constexpr Color kSurface = Color::FromHex(0x181818);
-constexpr Color kBorder = Color::FromHex(0x303030);
-constexpr Color kText = Color::FromHex(0xe8e8e8);
-constexpr Color kSecondary = Color::FromHex(0xa8a8a8);
+constexpr int16_t kMaskWidth = 48;
+constexpr int16_t kMaskHeight = 44;
+constexpr Rect kShadowTile{238, 166, 72, 62};
+constexpr Color kGlassText = Color::FromHex(0xe8e8e8);
+constexpr Color kGlowStage = Color::FromHex(0x181818);
+
+struct Palette {
+  Color bg;
+  Color surface;
+  Color border;
+  Color text;
+  Color secondary;
+  Color shadow_stage;
+  Color shadow_card;
+};
+
+constexpr Palette kDark{
+    Color::FromHex(0x101010), Color::FromHex(0x181818), Color::FromHex(0x282828),
+    Color::FromHex(0xe8e8e8), Color::FromHex(0xa8a8a8), Color::FromHex(0x505050),
+    Color::FromHex(0x282828),
+};
+constexpr Palette kLight{
+    Color::FromHex(0xf0f0f0), Color::FromHex(0xf8f8f8), Color::FromHex(0xe0e0e0),
+    Color::FromHex(0x181818), Color::FromHex(0x686868), Color::FromHex(0xe8e8e8),
+    Color::FromHex(0xf8f8f8),
+};
 constexpr Color kBackplate = Color::FromHex(0x202028);
 constexpr Color kTint = Color::FromHex(0x161b29, 78);
 constexpr Color kHighlight = Color::FromHex(0xf0f4ff, 140);
@@ -86,15 +110,23 @@ SurfaceView Glow(std::array<uint32_t, kGlowSize * kGlowSize>& pixels, Color tint
 
 class Showcase {
  public:
+  explicit Showcase(const Palette& palette) : palette_(palette) {}
   bool Prepare(SoftwareRasterizer& rasterizer);
   bool Record(DisplayList& list, bool marker_moved, bool particles_moved) const;
 
  private:
   bool BuildLocalGlass(SoftwareRasterizer& rasterizer);
   bool BuildClippedTexture(SoftwareRasterizer& rasterizer);
+  bool BuildShadow(SoftwareRasterizer& rasterizer);
+  bool DrawShadow(Canvas& canvas) const;
   bool DrawGlass(Canvas& canvas) const;
   bool DrawBlendSamples(Canvas& canvas, bool moved) const;
 
+  const Palette& palette_;
+  StdHeapAllocator allocator_;
+  OwnedSurface shadow_;
+  std::array<uint8_t, kMaskWidth * kMaskHeight> moving_mask_{};
+  AlphaMaskDesc masks_[2]{};
   std::array<uint16_t, kLocalWidth * kLocalHeight> local_{};
   std::array<uint32_t, kSampleWidth * kSampleHeight> sample_{};
   std::array<uint32_t, kGlowSize * kGlowSize> cool_glow_{};
@@ -112,7 +144,18 @@ bool Showcase::Prepare(SoftwareRasterizer& rasterizer) {
   warm_view_ = Glow(warm_glow_, Color::FromHex(0xff9868));
   swatch_.fill(Color::FromHex(0xe39972).ToRgb565());
   swatch_view_ = SurfaceView::FromRgb565(swatch_.data(), 16, 28, 16);
-  return BuildLocalGlass(rasterizer) && BuildClippedTexture(rasterizer);
+  const Rect stencil{0, 0, kMaskWidth, kMaskHeight};
+  const Surface mask = Surface::FromAlpha8(moving_mask_.data(), stencil.width, stencil.height,
+                                          stencil.width);
+  DrawCmd storage[1]{};
+  DisplayList list(storage, std::size(storage));
+  Canvas canvas(list, stencil);
+  const auto view = SurfaceView::FromSurface(mask);
+  masks_[0] = {view, {86, 174}};
+  masks_[1] = {view, {103, 174}};
+  return canvas.RoundRect(1, stencil, 18, Color::FromHex(0xffffff)) &&
+         RenderToSurface(rasterizer, mask, list) == RenderStatus::kOk &&
+         BuildLocalGlass(rasterizer) && BuildClippedTexture(rasterizer) && BuildShadow(rasterizer);
 }
 
 bool Showcase::BuildLocalGlass(SoftwareRasterizer& rasterizer) {
@@ -122,7 +165,7 @@ bool Showcase::BuildLocalGlass(SoftwareRasterizer& rasterizer) {
   const Surface local{local_.data(), kLocalWidth, kLocalHeight, kLocalWidth};
   std::array<uint8_t, kLocalWidth * kLocalHeight * 3> scratch{};
   if (!Backdrop(canvas, kLocalOrigin, false) ||
-      RenderToSurface(rasterizer, local, list, kBg) != RenderStatus::kOk ||
+      RenderToSurface(rasterizer, local, list, palette_.bg) != RenderStatus::kOk ||
       FilterStackBlur(local, kRadius, {scratch.data(), scratch.size()}) != RenderStatus::kOk) {
     return false;
   }
@@ -174,40 +217,86 @@ bool Showcase::DrawGlass(Canvas& canvas) const {
     ok &= canvas.RoundRect(id + 1, card, 0, kTransparent, 1, kHighlight);
     ok &= canvas.Text(id + 2, {static_cast<int16_t>(card.x + 8), 110},
                       id == 32 ? "Offscreen blur" : "Inline blur",
-                      kStudioCaptionFont, kText);
+                      kStudioCaptionFont, kGlassText);
   }
   return ok;
 }
 
+bool Showcase::BuildShadow(SoftwareRasterizer& rasterizer) {
+  constexpr int16_t kWidth = kShadowTile.width;
+  constexpr int16_t kHeight = kShadowTile.height;
+  std::array<uint32_t, kWidth * kHeight> source{};
+  std::array<uint8_t, kWidth * kHeight * 2> scratch{};
+  DrawCmd command{};
+  DisplayList list(&command, 1);
+  Canvas canvas(list, {0, 0, kWidth, kHeight});
+  const Surface surface = Surface::FromArgb8888(source.data(), kWidth, kHeight, kWidth);
+  constexpr DropShadowParams kShadow{.offset_x = -4, .offset_y = -4, .blur_radius = 5,
+                                     .shadow_color = Color::FromHex(0, 134)};
+  if (!canvas.RoundRect(1, {8, 12, 60, 44}, 8, palette_.shadow_card) ||
+      RenderToSurface(rasterizer, surface, list) != RenderStatus::kOk ||
+      shadow_.Create(allocator_, kWidth, kHeight, PixelFormat::kArgb8888,
+                     MemoryDomain::kDefault) != RenderStatus::kOk ||
+      FilterDropShadow(SurfaceView::FromSurface(surface), shadow_.MutableSurface(), kShadow,
+                       {scratch.data(), scratch.size()}) != RenderStatus::kOk) {
+    return false;
+  }
+  shadow_.MarkDirty();
+  return true;
+}
+
+bool Showcase::DrawShadow(Canvas& canvas) const {
+  constexpr char kCopy[] = "A soft lift\nup-left\nof the card.";
+  constexpr Rect kCopyBox{250, 185, 54, 34};
+  const TextLayoutOptions options{.max_width = kCopyBox.width, .max_lines = 2, .line_spacing = 3};
+  DrawIdGen ids;
+  TextLayoutResult layout;
+  return canvas.RoundRect(60, kShadowTile, 6, palette_.shadow_stage) &&
+         canvas.BlitSurface(61, shadow_.View(), {kShadowTile.x, kShadowTile.y},
+                            shadow_.Version()) &&
+         DrawBitmapTextLayout(canvas, ids, 62, kCopyBox, kCopy, sizeof(kCopy) - 1,
+                              kStudioCaptionFont, palette_.text, options, &layout) &&
+         layout.line_count == 2 && layout.truncated;
+}
+
 bool Showcase::DrawBlendSamples(Canvas& canvas, bool moved) const {
-  const int16_t shift = moved ? 12 : 0;
-  bool ok = canvas.FillRect(44, {8, 145, 304, 87}, kSurface);
-  ok &= canvas.FillRect(45, {118, 156, 1, 63}, kBorder);
-  ok &= canvas.FillRect(46, {208, 156, 1, 63}, kBorder);
-  ok &= canvas.Text(47, {16, 152}, "Additive glow", kStudioCaptionFont, kSecondary);
-  ok &= canvas.Text(48, {132, 152}, "Dst In", kStudioCaptionFont, kSecondary);
-  ok &= canvas.Text(49, {220, 152}, "Blend samples", kStudioCaptionFont, kSecondary);
-  ok &= canvas.BlitSurface(50, cool_view_, {12, 171}, 0, BlendMode::kAdd);
-  ok &= canvas.BlitSurface(51, warm_view_, {static_cast<int16_t>(31 + shift), 178}, 0,
+  const int16_t shift = moved ? 8 : 0;
+  bool ok = canvas.RoundRect(44, {8, 144, 304, 88}, 8, palette_.surface);
+  for (int16_t x : {78, 156, 236}) {
+    ok &= canvas.FillRect(100 + x, {x, 153, 1, 69}, palette_.border);
+  }
+  ok &= canvas.Text(47, {12, 152}, "Additive glow", kStudioCaptionFont, palette_.secondary);
+  ok &= canvas.Text(48, {86, 152}, "Alpha8 mask", kStudioCaptionFont, palette_.secondary);
+  ok &= canvas.Text(49, {164, 152}, "Blend modes", kStudioCaptionFont, palette_.secondary);
+  ok &= canvas.Text(63, {242, 152}, "Drop shadow", kStudioCaptionFont, palette_.secondary);
+  constexpr Rect kGlowWell{12, 170, 62, 52};
+  ok &= canvas.RoundRect(65, kGlowWell, 6, kGlowStage);
+  const ClipGuard glow = canvas.EnterClipScope(kGlowWell);
+  ok &= glow.active && canvas.BlitSurface(50, cool_view_, {8, 170}, 0, BlendMode::kAdd);
+  ok &= canvas.BlitSurface(51, warm_view_, {static_cast<int16_t>(21 + shift), 178}, 0,
                            BlendMode::kAdd);
-  ok &= canvas.BlitSurface(52, cool_view_, {static_cast<int16_t>(61 - shift), 175}, 0,
+  ok &= canvas.BlitSurface(52, cool_view_, {static_cast<int16_t>(33 - shift), 174}, 0,
                            BlendMode::kAdd);
-  ok &= canvas.BlitSurface(53, sample_view_, {132, 171});
-  ok &= canvas.FillRect(54, {221, 174, 27, 28}, Color::FromHex(0x668daa));
-  ok &= canvas.FillRect(55, {265, 174, 27, 28}, Color::FromHex(0x668daa));
-  ok &= canvas.BlitSurface(56, swatch_view_, {232, 178}, 0, BlendMode::kMultiply);
-  ok &= canvas.BlitSurface(57, swatch_view_, {276, 178}, 0, BlendMode::kScreen);
-  ok &= canvas.Text(58, {221, 210}, "Multiply", kStudioCaptionFont, kSecondary);
-  ok &= canvas.Text(59, {266, 210}, "Screen", kStudioCaptionFont, kSecondary);
-  return ok;
+  canvas.ExitClipScope(glow);
+  ok &= canvas.RoundRect(64, {84, 170, 68, 52}, 10, palette_.border);
+  ok &= canvas.SetAlphaMask(&masks_[moved]) &&
+        canvas.BlitSurface(53, sample_view_, {84, 170});
+  canvas.ClearAlphaMask();
+  ok &= canvas.FillRect(54, {165, 174, 24, 28}, Color::FromHex(0x668daa));
+  ok &= canvas.FillRect(55, {201, 174, 24, 28}, Color::FromHex(0x668daa));
+  ok &= canvas.BlitSurface(56, swatch_view_, {174, 178}, 0, BlendMode::kMultiply);
+  ok &= canvas.BlitSurface(57, swatch_view_, {210, 178}, 0, BlendMode::kScreen);
+  ok &= canvas.Text(58, {161, 211}, "Multiply", kStudioCaptionFont, palette_.secondary);
+  ok &= canvas.Text(59, {199, 211}, "Screen", kStudioCaptionFont, palette_.secondary);
+  return ok && DrawShadow(canvas);
 }
 
 bool Showcase::Record(DisplayList& list, bool marker_moved, bool particles_moved) const {
   list.Clear();
   Canvas canvas(list, kScreen);
-  return canvas.Text(1, {16, 8}, "Effects studio", kStudioTitleFont, kText) &&
-         canvas.Text(2, {16, 30}, "Blur and pixel blending",
-                     kStudioCaptionFont, kSecondary) &&
+  return canvas.Text(1, {16, 8}, "Effects studio", kStudioTitleFont, palette_.text) &&
+         canvas.Text(2, {16, 30}, "Blur, masks and blends",
+                     kStudioCaptionFont, palette_.secondary) &&
          Backdrop(canvas, {}, marker_moved) && DrawGlass(canvas) &&
          DrawBlendSamples(canvas, particles_moved);
 }
@@ -227,7 +316,8 @@ std::string_view StatusName(RenderStatus status) {
 }
 
 bool SaveFrame(const HeadlessBackend& backend, const FrameStats& stats, std::size_t peak,
-               std::size_t direct_peak, bool equal, const std::filesystem::path& directory,
+               std::size_t direct_peak, bool equal, bool reference_equal,
+               const std::filesystem::path& directory,
                int number) {
   const auto base = directory / ("frame_0" + std::to_string(number));
   std::ofstream file(base.string() + ".json");
@@ -235,7 +325,8 @@ bool SaveFrame(const HeadlessBackend& backend, const FrameStats& stats, std::siz
        << "\",\"full_frame\":" << stats.full_frame << ",\"dirty_pixels\":" << stats.dirty_pixels
        << ",\"replayed_pixels\":" << stats.replayed_pixels << ",\"effects_scratch_peak_bytes\":"
        << peak << ",\"direct_effects_scratch_peak_bytes\":" << direct_peak
-       << ",\"direct_strip_equal\":" << equal << ",\"dirty_rects\":[";
+       << ",\"direct_strip_equal\":" << equal
+       << ",\"full_reference_equal\":" << reference_equal << ",\"dirty_rects\":[";
   const std::size_t count = stats.dirty_pixels == 0 ? 0 : backend.LastFrameDirtyRectCount();
   for (std::size_t i = 0; i < count; ++i) {
     const Rect& rect = backend.LastFrameDirtyRects()[i];
@@ -255,25 +346,28 @@ int main(int argc, char** argv) {
   const std::filesystem::path directory = argc > 1 ? argv[1] : ".";
   std::error_code error;
   std::filesystem::create_directories(directory, error);
-  SoftwareRasterizer rasterizer;
-  Showcase showcase;
+  SoftwareRasterizer rasterizer, reference_rasterizer;
+  const Palette& palette = argc > 2 && std::string_view(argv[2]) == "--light" ? kLight : kDark;
+  Showcase showcase(palette);
   if (error || !showcase.Prepare(rasterizer)) {
     return 1;
   }
   constexpr DisplayCaps kCaps{.width = kScreen.width, .height = kScreen.height,
                               .align_x = 2, .align_y = 2};
   HeadlessBackend direct_backend(kCaps), strip_backend(kCaps);
-  std::array<uint16_t, kScreen.Area()> direct{};
+  std::array<uint16_t, kScreen.Area()> direct{}, reference{};
+  const Surface reference_surface{reference.data(), kScreen.width, kScreen.height, kScreen.width};
+  alignas(4) std::array<uint8_t, 128 * 1024> reference_scratch{};
   std::array<uint16_t, kScreen.width * kStripHeight> primary{}, secondary{};
   alignas(4) std::array<uint8_t, 64 * 1024> scratch{};
-  std::array<DrawCmd, 48> commands{}, direct_history{}, strip_history{};
+  std::array<DrawCmd, 64> commands{}, direct_history{}, strip_history{};
   DisplayList list(commands.data(), commands.size());
   Compositor direct_compositor(
       direct_backend, rasterizer,
       {.primary_surface = {direct.data(), kScreen.width, kScreen.height, kScreen.width},
        .prev_cmd_storage = direct_history.data(),
        .prev_cmd_capacity = direct_history.size(),
-       .clear_color = kBg,
+       .clear_color = palette.bg,
        .dirty_config = {.merge_overhead_px = 0},
        .effects_scratch = {scratch.data(), scratch.size()}});
   Compositor strip_compositor(
@@ -283,7 +377,7 @@ int main(int argc, char** argv) {
        .secondary_surface = {secondary.data(), kScreen.width, kStripHeight, kScreen.width},
        .prev_cmd_storage = strip_history.data(),
        .prev_cmd_capacity = strip_history.size(),
-       .clear_color = kBg,
+       .clear_color = palette.bg,
        .dirty_config = {.merge_overhead_px = 0},
        .effects_scratch = {scratch.data(), scratch.size()}});
   std::array<uint16_t, kRight.height> first_edge{};
@@ -295,11 +389,17 @@ int main(int argc, char** argv) {
     const FrameStats direct_stats = direct_compositor.RenderFrame(list);
     const FrameStats strip_stats = strip_compositor.RenderFrame(list);
     const bool equal = std::equal(direct.begin(), direct.end(), strip_backend.Framebuffer());
+    const bool reference_equal =
+        RenderToSurface(reference_rasterizer, reference_surface, list, palette.bg, true, nullptr,
+                        {reference_scratch.data(), reference_scratch.size()}) ==
+            RenderStatus::kOk &&
+        direct == reference;
     const auto expected = frame == 4 ? RenderStatus::kIdle : RenderStatus::kOk;
     const auto peak = strip_compositor.LastEffectsScratchPeakBytes();
     const auto direct_peak = direct_compositor.LastEffectsScratchPeakBytes();
-    if (!SaveFrame(strip_backend, strip_stats, peak, direct_peak, equal, directory, frame) ||
-        !equal ||
+    if (!SaveFrame(strip_backend, strip_stats, peak, direct_peak, equal, reference_equal,
+                   directory, frame) ||
+        !equal || !reference_equal ||
         direct_stats.status != expected || strip_stats.status != expected ||
         strip_stats.full_frame != (frame == 1) || (frame == 4 && strip_stats.dirty_pixels != 0)) {
       std::cerr << "Effects verification failed in frame " << frame << '\n';
@@ -320,7 +420,7 @@ int main(int argc, char** argv) {
     if (frame == 3) {
       const Rect* dirty = strip_backend.LastFrameDirtyRects();
       for (std::size_t i = 0; i < strip_backend.LastFrameDirtyRectCount(); ++i) {
-        if (!Rect{8, 169, 110, 61}.Contains(dirty[i])) {
+        if (!Rect{8, 168, 144, 62}.Contains(dirty[i])) {
           std::cerr << "The particle update escaped its section\n";
           return 1;
         }

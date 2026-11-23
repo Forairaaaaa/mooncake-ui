@@ -669,21 +669,22 @@ bool AppliesMaskAndRejectsAliases() {
   CHECK(path.builder.AddRect(0, 0, kView.width, kView.height));
 
   f.list.Clear();
-  const SurfaceView mask = SurfaceView::FromSurface(mask_target);
-  CHECK(f.canvas.SetAlphaMask(mask, {8, 8}, 31));
+  const AlphaMaskDesc mask{SurfaceView::FromSurface(mask_target), {8, 8}, 31};
+  CHECK(f.canvas.SetAlphaMask(&mask));
   const ClipGuard guard = f.canvas.EnterClipScope(kView);
   f.canvas.ClearAlphaMask();
   CHECK(f.canvas.FillPath(1, path.View(), Paint::Solid(kRed)));
   f.canvas.ExitClipScope(guard);
-  CHECK(!f.canvas.SetAlphaMask({}));
+  const AlphaMaskDesc invalid{};
+  CHECK(!f.canvas.SetAlphaMask(&invalid));
   LinearGradient linear{.p1 = {40, 0}, .stops = {{0, kBlack}, {1, kBlue}}, .stop_count = 2};
   CHECK(f.canvas.FillPath(2, path.View(), Paint::Linear(&linear), FillRule::kNonZero, {}, 0,
                           BlendMode::kSrc));
-  CHECK(f.commands[0].payload.vector_path.alpha_mask.data == nullptr);
-  CHECK(f.commands[1].payload.vector_path.alpha_mask_version == 31);
+  CHECK(f.commands[0].alpha_mask == nullptr);
+  CHECK(f.commands[1].alpha_mask == &mask);
   ArgbImage argb{};
   CHECK(f.Render(ArgbTarget(argb)) == RenderStatus::kOk);
-  CHECK(At(argb, 5, 5) == 0xffff0000 && At(argb, 8, 8) == 0xffff0000);
+  CHECK(At(argb, 5, 5) == 0 && At(argb, 8, 8) == 0);
   CHECK(At(argb, 16, 16) == 0xff000069);
   CHECK(f.Render(mask_target) == RenderStatus::kInvalidConfig);
   CHECK(mask_data[8 * kView.width + 8] == 255);
@@ -693,7 +694,7 @@ bool AppliesMaskAndRejectsAliases() {
   const SurfacePattern alias{.surface = SurfaceView::FromSurface(ArgbTarget(argb))};
   CHECK(f.canvas.FillPath(1, path.View(), Paint::Pattern(&alias)));
   CHECK(f.Render(ArgbTarget(argb)) == RenderStatus::kInvalidConfig);
-  CHECK(At(argb, 5, 5) == 0xffff0000);
+  CHECK(At(argb, 5, 5) == 0 && At(argb, 16, 16) == 0xff000069);
   return true;
 }
 
@@ -797,13 +798,13 @@ bool DiffsNewPaintsWithoutReadingHistoricalResources() {
   auto heap_pattern = std::make_unique<StrokePattern>(original);
   auto heap_gradient = std::make_unique<ConicGradient>(sweep);
   CHECK(record(*heap_pattern, *heap_gradient));
-  CHECK(compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+  CHECK(compositor.RenderFrame(f.list).status == RenderStatus::kIdle);
   heap_gradient.reset();
   heap_pattern.reset();
 
   auto pattern = original;
   auto gradient = sweep;
-  CHECK(record(pattern, gradient) && compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+  CHECK(record(pattern, gradient) && compositor.RenderFrame(f.list).status == RenderStatus::kIdle);
   pattern.dashes[7] = std::numeric_limits<float>::quiet_NaN();
   CHECK(record(pattern, gradient) && compositor.RenderFrame(f.list).status == RenderStatus::kIdle);
   const StrokePattern same = pattern;
@@ -826,6 +827,87 @@ bool DiffsNewPaintsWithoutReadingHistoricalResources() {
   return true;
 }
 
+bool MaskPremultipliesBeforeScaling() {
+  VectorFixture f;
+  PathBuffer path;
+  CHECK(path.builder.AddRect(0, 0, 10, 10));
+  constexpr uint8_t alpha[] = {0, 128, 255};
+  const AlphaMaskDesc mask{SurfaceView::FromAlpha8(alpha, 3, 1, 3), {3, 3}};
+  CHECK(f.canvas.SetAlphaMask(&mask));
+  const auto paint = Paint::Solid(Color::FromRgb(29, 0, 0, 128));
+  CHECK(f.canvas.FillPath(1, path.View(), paint));
+  ArgbImage pixels{};
+  CHECK(f.Render(ArgbTarget(pixels)) == RenderStatus::kOk);
+  CHECK(At(pixels, 2, 3) == 0 && At(pixels, 3, 3) == 0 && At(pixels, 4, 3) == 0x40080000 &&
+        At(pixels, 5, 3) == 0x800f0000 && At(pixels, 6, 3) == 0);
+
+  constexpr BlendMode modes[] = {BlendMode::kSrc,
+#if defined(MCUI_RENDER_EFFECTS)
+                                 BlendMode::kDstIn, BlendMode::kSrcIn,
+#endif
+  };
+  for (const auto mode : modes) {
+    f.list.Clear();
+    CHECK(f.canvas.FillPath(1, path.View(), paint, FillRule::kNonZero, {}, 0, mode));
+    CHECK(f.commands[0].bounds.Contains({2, 3, 5, 1}));
+    CHECK(f.Render(ArgbTarget(pixels), kWhite) == RenderStatus::kOk);
+    CHECK(At(pixels, 2, 3) == 0 && At(pixels, 3, 3) == 0 && At(pixels, 6, 3) == 0 &&
+          At(pixels, 18, 3) == 0xffffffff);
+#if defined(MCUI_RENDER_EFFECTS)
+    CHECK(At(pixels, 4, 3) == (mode == BlendMode::kDstIn ? 0x40404040 : 0x40080000));
+#else
+    CHECK(At(pixels, 4, 3) == 0x40080000);
+#endif
+  }
+  f.list.Clear();
+  CHECK(f.canvas.FillPath(1, path.View(), paint, FillRule::kNonZero, {}, 0, BlendMode::kSrc, 0));
+  CHECK(f.Render(ArgbTarget(pixels), kWhite) == RenderStatus::kOk);
+  CHECK(At(pixels, 4, 3) == 0 && At(pixels, 5, 3) == 0);
+  return true;
+}
+
+bool PaintAddressesDoNotAffectDiff() {
+  struct Descriptors {
+    LinearGradient linear{.p1 = {20, 0}, .stops = {{0, kRed}, {1, kBlue}}, .stop_count = 2};
+    RadialGradient radial{.center = {9, 9}, .radius = 12,
+                           .stops = {{0, kRed}, {1, kBlue}}, .stop_count = 2};
+    ConicGradient conic{.center = {8, 8}, .stops = {{0, kRed}, {1, kBlue}}, .stop_count = 2};
+    SurfacePattern pattern;
+    StrokePattern stroke{.dashes = {3, 2}, .dash_count = 2};
+  };
+  constexpr uint32_t bitmap[] = {0xff99aabb};
+  auto first = std::make_unique<Descriptors>();
+  first->pattern.surface = SurfaceView::FromArgb8888(bitmap, 1, 1, 1);
+  const auto second = std::make_unique<Descriptors>(*first);
+  VectorFixture f;
+  PathBuffer path;
+  CHECK(path.builder.AddRect(4, 4, 20, 20));
+  DrawCmd history[std::size(f.commands)]{};
+  uint16_t pixels[kView.Area()]{};
+  HeadlessBackend backend({.width = kView.width, .height = kView.height});
+  Compositor compositor(backend, f.rasterizer,
+                        {.primary_surface = {pixels, kView.width, kView.height, kView.width},
+                         .prev_cmd_storage = history,
+                         .prev_cmd_capacity = std::size(history)});
+  const auto record = [&](const Descriptors& paint) {
+    f.list.Clear();
+    return f.canvas.FillPath(1, path.View(), Paint::Linear(&paint.linear)) &&
+           f.canvas.FillPath(2, path.View(), Paint::Radial(&paint.radial)) &&
+           f.canvas.FillPath(3, path.View(), Paint::Conic(&paint.conic)) &&
+           f.canvas.FillPath(4, path.View(), Paint::Pattern(&paint.pattern)) &&
+           f.canvas.StrokePath(5, path.View(), kSolid,
+                               {2, 4, LineCap::kButt, LineJoin::kMiter, &paint.stroke});
+  };
+  CHECK(record(*first) && compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+  first.reset();
+  CHECK(record(*second));
+  const auto idle = compositor.RenderFrame(f.list);
+  CHECK(idle.status == RenderStatus::kIdle && idle.dirty_pixels == 0);
+  second->linear.p1.x += 1;
+  CHECK(record(*second) && compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+  return true;
+}
+
 bool MatchesDirectAndTiledFrames() {
   constexpr int16_t kWidth = 320;
   constexpr int16_t kHeight = 48;
@@ -841,7 +923,8 @@ bool MatchesDirectAndTiledFrames() {
   for (std::size_t i = 0; i < coverage.size(); ++i) {
     coverage[i] = 80 + i % 176;
   }
-  CHECK(canvas.SetAlphaMask(SurfaceView::FromAlpha8(coverage.data(), kWidth, kHeight, kWidth)));
+  const AlphaMaskDesc mask{SurfaceView::FromAlpha8(coverage.data(), kWidth, kHeight, kWidth)};
+  CHECK(canvas.SetAlphaMask(&mask));
   ConicGradient gradient{.center = {130, 18}, .stops = {{0, kRed}, {1, kBlue}}, .stop_count = 2};
   CHECK(canvas.FillPath(1, path.View(), Paint::Conic(&gradient), FillRule::kEvenOdd, {}, 0,
                         BlendMode::kSrcOver, 255, true));
@@ -1050,7 +1133,8 @@ bool RunTests() {
          CompositesIntoFourFormats() && AppliesMaskAndRejectsAliases() &&
          RejectsInvalidRecordingAndSkipsInvisiblePaths() &&
          DiffsOldAndNewBoundsWithoutReadingHistoricalResources() &&
-         DiffsNewPaintsWithoutReadingHistoricalResources() && MatchesDirectAndTiledFrames() &&
+         DiffsNewPaintsWithoutReadingHistoricalResources() && MaskPremultipliesBeforeScaling() &&
+         PaintAddressesDoNotAffectDiff() && MatchesDirectAndTiledFrames() &&
          MatchesConicAcrossTargetFormats() && MeasuresExactPatternScratch() &&
          VerticalClipKeepsSpanningEdgesWithinScratch() && ExhaustionHasNoOutputSideEffects();
 }

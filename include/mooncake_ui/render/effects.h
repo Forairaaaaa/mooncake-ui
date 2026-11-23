@@ -49,6 +49,18 @@ struct StackBlurPassParams {
   uint32_t noise_seed = 0;
 };
 
+struct DropShadowParams {
+  int16_t offset_x = 0;
+  int16_t offset_y = 0;
+  uint16_t blur_radius = 0;
+  Color shadow_color = Color::FromHex(0x000000, 128);
+  bool include_source = true;
+};
+
+std::size_t DropShadowScratchBytes(int16_t width, int16_t height, uint16_t blur_radius);
+RenderStatus FilterDropShadow(const SurfaceView& src, const Surface& dst,
+                              const DropShadowParams& params, EffectsScratch scratch);
+
 std::size_t StackBlurScratchBytes(int16_t width, int16_t height, uint16_t radius,
                                   PixelFormat format);
 RenderStatus FilterStackBlur(const Surface& surface, uint16_t radius, EffectsScratch scratch);

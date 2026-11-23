@@ -91,11 +91,7 @@ ClipGuard Canvas::EnterClipScope(const Rect& clip) {
     guard.saved_min_transform_depth = min_transform_depth_;
     guard.saved_transform = transform_;
     guard.saved_quality = quality_;
-#if defined(MCUI_RENDER_VECTOR)
     guard.saved_alpha_mask = alpha_mask_;
-    guard.saved_alpha_mask_origin = alpha_mask_origin_;
-    guard.saved_alpha_mask_version = alpha_mask_version_;
-#endif
     min_clip_depth_ = clip_depth_;
     min_transform_depth_ = transform_depth_;
   }
@@ -114,11 +110,7 @@ void Canvas::ExitClipScope(const ClipGuard& guard) {
   min_transform_depth_ = guard.saved_min_transform_depth;
   transform_ = guard.saved_transform;
   quality_ = guard.saved_quality;
-#if defined(MCUI_RENDER_VECTOR)
   alpha_mask_ = guard.saved_alpha_mask;
-  alpha_mask_origin_ = guard.saved_alpha_mask_origin;
-  alpha_mask_version_ = guard.saved_alpha_mask_version;
-#endif
 }
 
 bool Canvas::PushTransform(const Matrix2D& matrix) {
@@ -157,6 +149,53 @@ DrawCmd Canvas::MakeCommand(uint32_t id, CmdType type, const Rect& bounds, Color
           .color = color};
 }
 
+bool Canvas::SetAlphaMask(const AlphaMaskDesc* desc) {
+  if (desc != nullptr && !desc->Valid()) {
+    return false;
+  }
+  alpha_mask_ = desc;
+  return true;
+}
+
+void Canvas::ClearAlphaMask() { alpha_mask_ = nullptr; }
+
+void Canvas::BindAlphaMask(DrawCmd& cmd) const {
+  if (alpha_mask_ == nullptr) {
+    return;
+  }
+  const auto& [mask, origin, version] = *alpha_mask_;
+  uint64_t hash = 14695981039346656037ull;
+  const auto mix = [&](uint64_t value, std::size_t bytes) {
+    for (std::size_t i = 0; i < bytes; ++i) {
+      hash = (hash ^ static_cast<uint8_t>(value)) * 1099511628211ull;
+      value >>= 8;
+    }
+  };
+  mix(reinterpret_cast<std::uintptr_t>(mask.data), sizeof(std::uintptr_t));
+  mix(static_cast<uint16_t>(mask.width), sizeof(mask.width));
+  mix(static_cast<uint16_t>(mask.height), sizeof(mask.height));
+  mix(static_cast<uint32_t>(mask.stride_bytes), sizeof(mask.stride_bytes));
+  mix(static_cast<uint8_t>(mask.format), sizeof(mask.format));
+  mix(static_cast<uint16_t>(origin.x), sizeof(origin.x));
+  mix(static_cast<uint16_t>(origin.y), sizeof(origin.y));
+  mix(version, sizeof(version));
+  cmd.alpha_mask = alpha_mask_;
+  cmd.alpha_mask_hash = hash;
+  if (cmd.blend_mode == BlendMode::kSrcOver
+#if defined(MCUI_RENDER_EFFECTS)
+      || cmd.blend_mode == BlendMode::kAdd || cmd.blend_mode == BlendMode::kMultiply ||
+          cmd.blend_mode == BlendMode::kScreen
+#endif
+  ) {
+    cmd.bounds = cmd.bounds.Intersect({origin.x, origin.y, mask.width, mask.height});
+  }
+}
+
+bool Canvas::PushCommand(DrawCmd cmd) {
+  BindAlphaMask(cmd);
+  return list_.Push(cmd);
+}
+
 Rect Canvas::GeometryBounds(int left, int top, int right, int bottom) const {
   constexpr int kMin = std::numeric_limits<int16_t>::min();
   constexpr int kMax = std::numeric_limits<int16_t>::max();
@@ -173,12 +212,16 @@ Rect Canvas::GeometryBounds(int left, int top, int right, int bottom) const {
           static_cast<int16_t>(bottom - top)};
 }
 
-bool Canvas::Clear(uint32_t id, Color color) { return FillRect(id, viewport_, color); }
+bool Canvas::Clear(uint32_t id, Color color) {
+  DrawCmd cmd = MakeCommand(id, CmdType::kFillRect, viewport_, color, {});
+  cmd.opaque = color.a == 255;
+  return !viewport_.Empty() && list_.Push(cmd);
+}
 
 bool Canvas::FillRect(uint32_t id, const Rect& rect, Color color, const Rect& dirty_hint) {
   DrawCmd cmd = MakeCommand(id, CmdType::kFillRect, rect, color, dirty_hint);
   cmd.opaque = color.a == 255;
-  return !rect.Empty() && list_.Push(cmd);
+  return !rect.Empty() && PushCommand(cmd);
 }
 
 bool Canvas::RoundRect(uint32_t id, const Rect& rect, int16_t radius, Color fill_color,
@@ -187,7 +230,7 @@ bool Canvas::RoundRect(uint32_t id, const Rect& rect, int16_t radius, Color fill
   cmd.opaque = radius <= 0 && fill_color.a == 255 && (border_width <= 0 || border_color.a == 255);
   std::construct_at(&cmd.payload.round_rect,
                     decltype(cmd.payload.round_rect){radius, border_width, border_color});
-  return !rect.Empty() && list_.Push(cmd);
+  return !rect.Empty() && PushCommand(cmd);
 }
 
 bool Canvas::Line(uint32_t id, Point p0, Point p1, int16_t thickness, Color color,
@@ -203,7 +246,7 @@ bool Canvas::Line(uint32_t id, Point p0, Point p1, int16_t thickness, Color colo
                                      std::max(p0.y, p1.y) + trailing_pad);
   DrawCmd cmd = MakeCommand(id, CmdType::kLine, bounds, color, dirty_hint);
   std::construct_at(&cmd.payload.line, decltype(cmd.payload.line){p0, p1, thickness});
-  return !bounds.Empty() && list_.Push(cmd);
+  return !bounds.Empty() && PushCommand(cmd);
 }
 
 bool Canvas::Arc(uint32_t id, Point center, int16_t radius, int16_t thickness, int16_t start_deg_10,
@@ -218,7 +261,7 @@ bool Canvas::Arc(uint32_t id, Point center, int16_t radius, int16_t thickness, i
   DrawCmd cmd = MakeCommand(id, CmdType::kArc, bounds, color, dirty_hint);
   std::construct_at(&cmd.payload.arc,
                     decltype(cmd.payload.arc){center, radius, thickness, start_deg_10, end_deg_10});
-  return !bounds.Empty() && list_.Push(cmd);
+  return !bounds.Empty() && PushCommand(cmd);
 }
 
 bool Canvas::Text(uint32_t id, Point origin, const char* str, uint8_t scale, Color color,
@@ -234,7 +277,7 @@ bool Canvas::Text(uint32_t id, Point origin, const char* str, uint8_t scale, Col
                                      origin.y + 7 * scale);
   DrawCmd cmd = MakeCommand(id, CmdType::kText, bounds, color, dirty_hint);
   std::construct_at(&cmd.payload.text, text);
-  return !bounds.Empty() && list_.Push(cmd);
+  return !bounds.Empty() && PushCommand(cmd);
 }
 
 bool Canvas::Text(uint32_t id, Point origin, const char* str, const BitmapFont& font, Color color,
@@ -266,7 +309,7 @@ bool Canvas::Text(uint32_t id, Point origin, const char* str, const BitmapFont& 
   const Rect bounds = GeometryBounds(left, top, right, bottom);
   DrawCmd cmd = MakeCommand(id, CmdType::kText, bounds, color, dirty_hint);
   std::construct_at(&cmd.payload.text, text);
-  return !bounds.Empty() && list_.Push(cmd);
+  return !bounds.Empty() && PushCommand(cmd);
 }
 
 #if defined(MCUI_RENDER_TTF)
@@ -277,13 +320,25 @@ bool Canvas::TextTtf(uint32_t id, Point origin, const char* utf8, const TtfFont&
       !ValidBlend(blend)) {
     return false;
   }
-  const auto length = std::strlen(utf8);
-  if (length == 0) {
+  return TextTtfN(id, origin, utf8, std::strlen(utf8), font, size_px, color, content_version,
+                  blend, dither, dirty_hint);
+}
+
+bool Canvas::TextTtfN(uint32_t id, Point origin, const char* utf8, std::size_t length,
+                      const TtfFont& font, float size_px, Color color, uint32_t content_version,
+                      BlendMode blend, bool dither, const Rect& dirty_hint,
+                      uint8_t trailing_ellipsis_dots) {
+  if (trailing_ellipsis_dots > 3 || (length != 0 && utf8 == nullptr)) {
+    return false;
+  }
+  if (length == 0 && trailing_ellipsis_dots == 0) {
     return true;
   }
-  const auto quantized =
-      static_cast<uint16_t>(std::lround(std::clamp(size_px * 4.0f, 1.0f, 65535.0f)));
-  detail::TtfGlyphRun run(font, utf8, length, quantized * 0.25f, origin);
+  if (!font.Valid() || !std::isfinite(size_px) || size_px <= 0 || !ValidBlend(blend)) {
+    return false;
+  }
+  const uint16_t quantized = detail::QuantizeTtfSize(size_px);
+  detail::TtfGlyphRun run(font, utf8, length, quantized * 0.25f, origin, trailing_ellipsis_dots);
   detail::TtfPlacement glyph;
   int left = std::numeric_limits<int>::max();
   int top = left;
@@ -308,14 +363,16 @@ bool Canvas::TextTtf(uint32_t id, Point origin, const char* utf8, const TtfFont&
   for (std::size_t i = 0; i < length; ++i) {
     hash = (hash ^ static_cast<uint8_t>(utf8[i])) * 1099511628211ull;
   }
+  hash = (hash ^ trailing_ellipsis_dots) * 1099511628211ull;
   DrawCmd cmd = MakeCommand(id, CmdType::kTtfText, bounds, color, dirty_hint);
   cmd.content_version = content_version;
   cmd.blend_mode = blend;
   cmd.dither = dither;
   std::construct_at(&cmd.payload.ttf_text,
                     decltype(cmd.payload.ttf_text){&font, utf8, length, hash, font.FontId(),
-                                                   font.FontVersion(), origin, quantized});
-  return list_.Push(cmd);
+                                                   font.FontVersion(), origin, quantized,
+                                                   trailing_ellipsis_dots});
+  return PushCommand(cmd);
 }
 #endif
 
@@ -329,7 +386,7 @@ bool Canvas::Blit(uint32_t id, Point dst, const uint16_t* pixels, int16_t src_w,
   cmd.opaque = opaque;
   std::construct_at(&cmd.payload.blit,
                     decltype(cmd.payload.blit){pixels, src_w, src_h, src_stride, dst});
-  return list_.Push(cmd);
+  return PushCommand(cmd);
 }
 
 bool Canvas::AlphaMask(uint32_t id, Point dst, const uint8_t* mask_data, int16_t src_w,
@@ -344,7 +401,7 @@ bool Canvas::AlphaMask(uint32_t id, Point dst, const uint8_t* mask_data, int16_t
   std::construct_at(
       &cmd.payload.alpha_mask,
       decltype(cmd.payload.alpha_mask){mask_data, src_w, src_h, src_stride_bytes, dst, bpp});
-  return list_.Push(cmd);
+  return PushCommand(cmd);
 }
 
 bool Canvas::AlphaMask(uint32_t id, Point dst, const AlphaMaskAsset& asset, Color color,
@@ -408,7 +465,7 @@ bool Canvas::BlitNineSlice(uint32_t id_base, const SurfaceView& src, const Rect&
     if (!combined.Invert(inverse)) {
       return false;
     }
-    if (opacity == 0) {
+    if (opacity == 0 && alpha_mask_ == nullptr) {
       continue;
     }
     DrawCmd cmd = MakeCommand(id_base + cell, CmdType::kBlitSurface, {}, Color::FromHex(0xffffff),
@@ -418,6 +475,7 @@ bool Canvas::BlitNineSlice(uint32_t id_base, const SurfaceView& src, const Rect&
     cmd.dither = dither;
     SetSurfaceGeometry(cmd, SubSurfaceView(src, cell_src), combined, sample, opacity,
                        EdgeMode::kClamp);
+    BindAlphaMask(cmd);
     if (!cmd.bounds.Intersect(Clip()).Empty()) {
       commands[visible_count++] = cmd;
     }
@@ -529,22 +587,6 @@ Rect VectorBounds(RectF bounds, const Matrix2D& matrix, float outset, Rect clip)
 
 }
 
-bool Canvas::SetAlphaMask(const SurfaceView& alpha8_mask, Point origin, uint32_t mask_version) {
-  if (alpha8_mask.format != PixelFormat::kAlpha8 || !alpha8_mask.Valid()) {
-    return false;
-  }
-  alpha_mask_ = alpha8_mask;
-  alpha_mask_origin_ = origin;
-  alpha_mask_version_ = mask_version;
-  return true;
-}
-
-void Canvas::ClearAlphaMask() {
-  alpha_mask_ = {};
-  alpha_mask_origin_ = {};
-  alpha_mask_version_ = 0;
-}
-
 bool Canvas::FillPath(uint32_t id, const PathView& path, const Paint& paint, FillRule fill_rule,
                       const Matrix2D& local_transform, uint32_t content_version, BlendMode blend,
                       uint8_t opacity, bool dither, const Rect& dirty_hint) {
@@ -595,7 +637,9 @@ bool Canvas::PushPathCommand(DrawCmd cmd, const PathView& path, const Paint& pai
 #if defined(MCUI_RENDER_EFFECTS)
   skip_transparent = cmd.blend_mode != BlendMode::kDstIn && cmd.blend_mode != BlendMode::kSrcIn;
 #endif
-  if ((opacity == 0 && skip_transparent) || !transform.Invert(inverse)) {
+  if ((opacity == 0 && skip_transparent &&
+       (alpha_mask_ == nullptr || cmd.blend_mode != BlendMode::kSrc)) ||
+      !transform.Invert(inverse)) {
     return true;
   }
 
@@ -605,19 +649,15 @@ bool Canvas::PushPathCommand(DrawCmd cmd, const PathView& path, const Paint& pai
     const float cap_extent = stroke.cap == LineCap::kSquare ? 1.42f : 1.0f;
     outset = stroke.width * 0.5f * std::max(join_extent, cap_extent);
   }
-  Rect clip = ClipBounds().Intersect(cmd.clip);
-  if (alpha_mask_.data != nullptr) {
-    clip = clip.Intersect(
-        {alpha_mask_origin_.x, alpha_mask_origin_.y, alpha_mask_.width, alpha_mask_.height});
-  }
-  cmd.bounds = VectorBounds(path.ComputeBounds(), transform, outset, clip);
+  cmd.bounds =
+      VectorBounds(path.ComputeBounds(), transform, outset, ClipBounds().Intersect(cmd.clip));
+  BindAlphaMask(cmd);
   if (cmd.bounds.Empty()) {
     return true;
   }
   std::construct_at(&cmd.payload.vector_path,
-                    decltype(cmd.payload.vector_path){path, paint, stroke, transform, alpha_mask_,
-                                                      alpha_mask_origin_, alpha_mask_version_,
-                                                      paint_hash, fill_rule, opacity});
+                    decltype(cmd.payload.vector_path){path, paint, stroke, transform, paint_hash,
+                                                      fill_rule, opacity});
   return list_.Push(cmd);
 }
 #endif
@@ -640,7 +680,7 @@ bool Canvas::PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src,
     return false;
   }
   SetSurfaceGeometry(cmd, src, combined, sample, opacity, edge_mode);
-  return list_.Push(cmd);
+  return PushCommand(cmd);
 }
 
 void Canvas::SetSurfaceGeometry(DrawCmd& cmd, const SurfaceView& src, const Matrix2D& combined,

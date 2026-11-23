@@ -25,15 +25,15 @@ bool EqualPaint(const Paint& a, const Paint& b) {
   }
   switch (a.type) {
     case PaintType::kSolid:
-      return a.shader.linear == b.shader.linear;
+      return true;
     case PaintType::kLinearGradient:
-      return a.shader.linear == b.shader.linear;
+      return (a.shader.linear != nullptr) == (b.shader.linear != nullptr);
     case PaintType::kRadialGradient:
-      return a.shader.radial == b.shader.radial;
+      return (a.shader.radial != nullptr) == (b.shader.radial != nullptr);
     case PaintType::kPattern:
-      return a.shader.pattern == b.shader.pattern;
+      return (a.shader.pattern != nullptr) == (b.shader.pattern != nullptr);
     case PaintType::kConicGradient:
-      return a.shader.conic == b.shader.conic;
+      return (a.shader.conic != nullptr) == (b.shader.conic != nullptr);
   }
   return false;
 }
@@ -45,8 +45,6 @@ bool EqualVector(const DrawCmd& a, const DrawCmd& b) {
   const auto& bm = rhs.transform;
   const auto& as = lhs.stroke;
   const auto& bs = rhs.stroke;
-  const auto& ax = lhs.alpha_mask;
-  const auto& bx = rhs.alpha_mask;
   return lhs.paint_hash == rhs.paint_hash && EqualPaint(lhs.paint, rhs.paint) &&
          lhs.path.verbs == rhs.path.verbs && lhs.path.points == rhs.path.points &&
          lhs.path.verb_count == rhs.path.verb_count &&
@@ -54,15 +52,16 @@ bool EqualVector(const DrawCmd& a, const DrawCmd& b) {
          am.c == bm.c && am.d == bm.d && am.tx == bm.tx && am.ty == bm.ty && as.width == bs.width &&
          as.miter_limit == bs.miter_limit && as.cap == bs.cap && as.join == bs.join &&
          (as.pattern != nullptr) == (bs.pattern != nullptr) && lhs.fill_rule == rhs.fill_rule &&
-         lhs.opacity == rhs.opacity && ax.data == bx.data && ax.width == bx.width &&
-         ax.height == bx.height && ax.stride_bytes == bx.stride_bytes && ax.format == bx.format &&
-         Equal(lhs.alpha_mask_origin, rhs.alpha_mask_origin) &&
-         lhs.alpha_mask_version == rhs.alpha_mask_version;
+         lhs.opacity == rhs.opacity;
 }
 #endif
 }
 
 bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
+  if ((a.alpha_mask != nullptr) != (b.alpha_mask != nullptr) ||
+      a.alpha_mask_hash != b.alpha_mask_hash) {
+    return false;
+  }
 #if defined(MCUI_RENDER_EFFECTS)
   if (a.type == CmdType::kCustomPass) {
     return b.type == a.type && a.z_layer == b.z_layer && a.content_version == b.content_version &&
@@ -114,7 +113,8 @@ bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
       const auto& right = b.payload.ttf_text;
       return left.font_id == right.font_id && left.font_version == right.font_version &&
              left.size_px_x4 == right.size_px_x4 && Equal(left.origin, right.origin) &&
-             left.text_len == right.text_len && left.text_hash == right.text_hash;
+             left.text_len == right.text_len && left.text_hash == right.text_hash &&
+             left.ellipsis_dots == right.ellipsis_dots;
     }
 #endif
     case CmdType::kBlit: {

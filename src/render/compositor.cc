@@ -31,7 +31,8 @@ Rect CommandClip(const DrawCmd& cmd, const Rect& area) {
 }
 
 bool Covers(const DrawCmd& cmd, const Rect& area) {
-  if (!cmd.opaque || (cmd.blend_mode != BlendMode::kSrcOver && cmd.blend_mode != BlendMode::kSrc) ||
+  if (cmd.alpha_mask != nullptr || !cmd.opaque ||
+      (cmd.blend_mode != BlendMode::kSrcOver && cmd.blend_mode != BlendMode::kSrc) ||
       !cmd.clip.Contains(area) || !cmd.bounds.Contains(area)) {
     return false;
   }
@@ -206,6 +207,11 @@ ByteRange SourceBytes(const DrawCmd& cmd) {
 }
 
 bool SourceOverlaps(const DrawCmd& cmd, ByteRange bytes) {
+  if (cmd.alpha_mask != nullptr &&
+      (bytes.Overlaps(RawBytes(cmd.alpha_mask, sizeof(AlphaMaskDesc))) ||
+       bytes.Overlaps(cmd.alpha_mask->mask.ByteSpan()))) {
+    return true;
+  }
 #if defined(MCUI_RENDER_TTF)
   if (cmd.type == CmdType::kTtfText) {
     const auto& text = cmd.payload.ttf_text;
@@ -309,12 +315,6 @@ bool ScratchOverlapsSources(const DisplayList& list, ByteRange scratch) {
     if (SourceOverlaps(cmd, scratch)) {
       return true;
     }
-#if defined(MCUI_RENDER_VECTOR)
-    if ((cmd.type == CmdType::kFillPath || cmd.type == CmdType::kStrokePath) &&
-        scratch.Overlaps(cmd.payload.vector_path.alpha_mask.ByteSpan())) {
-      return true;
-    }
-#endif
   }
   return false;
 }
@@ -871,12 +871,6 @@ RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
     if (SourceOverlaps(cmd, target_bytes)) {
       return RenderStatus::kInvalidConfig;
     }
-#if defined(MCUI_RENDER_VECTOR)
-    if ((cmd.type == CmdType::kFillPath || cmd.type == CmdType::kStrokePath) &&
-        target_bytes.Overlaps(cmd.payload.vector_path.alpha_mask.ByteSpan())) {
-      return RenderStatus::kInvalidConfig;
-    }
-#endif
   }
   const Rect bounds{0, 0, target.width, target.height};
 #if defined(MCUI_RENDER_EFFECTS)

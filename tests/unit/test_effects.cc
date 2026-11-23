@@ -632,6 +632,149 @@ bool OffscreenSpatialPassPreservesOriginalSeed() {
   return true;
 }
 
+bool GeneralMaskBlendsAndRejectsEffectsAliases() {
+  constexpr Rect view{0, 0, 6, 2};
+  uint8_t coverage[] = {0, 128, 255};
+  const AlphaMaskDesc mask{SurfaceView::FromAlpha8(coverage, 3, 1, 3), {1, 0}};
+  uint32_t src[] = {0x80800000, 0x80800000, 0x80800000, 0x80800000, 0x80800000, 0x80800000};
+  uint32_t output[view.Area()]{};
+  const auto target = Surface::FromArgb8888(output, view.width, view.height, view.width);
+  DrawCmd commands[3]{};
+  DisplayList list(commands, std::size(commands));
+  Canvas canvas(list, view);
+  SoftwareRasterizer rasterizer;
+  constexpr Color background{0, 0, 255, 128};
+  for (const auto blend : {BlendMode::kDstIn, BlendMode::kSrcIn}) {
+    list.Clear();
+    CHECK(canvas.SetAlphaMask(&mask));
+    CHECK(canvas.BlitSurface(1, SurfaceView::FromArgb8888(src, 6, 1, 6), {}, 0, blend));
+    CHECK(commands[0].bounds.Contains({0, 0, 6, 1}));
+    CHECK(RenderToSurface(rasterizer, target, list, background) == RenderStatus::kOk);
+    CHECK(output[0] == 0 && output[1] == 0 && output[4] == 0 && output[5] == 0);
+    CHECK(output[2] == (blend == BlendMode::kDstIn ? 0x20000020 : 0x20200000));
+    CHECK(output[3] == (blend == BlendMode::kDstIn ? 0x40000040 : 0x40400000));
+    CHECK(output[6] == background.ToPremulArgb8888());
+  }
+
+  constexpr StackBlurPassParams blur{.radius = 1};
+  alignas(AlphaMaskDesc) uint8_t work[512]{};
+  for (const bool descriptor_alias : {false, true}) {
+    list.Clear();
+    AlphaMaskDesc* desc_at_work = reinterpret_cast<AlphaMaskDesc*>(work);
+    const AlphaMaskDesc work_mask{SurfaceView::FromAlpha8(work, 3, 1, 3), {1, 0}};
+    const auto* active =
+        descriptor_alias ? std::construct_at(desc_at_work, mask) : &work_mask;
+    CHECK(canvas.SetAlphaMask(active) && canvas.FillRect(1, view, background));
+    CHECK(canvas.CustomPixelPass(2, view, EffectsPassStackBlur, &blur, blur.radius));
+    CHECK(commands[1].alpha_mask == nullptr);
+    CHECK(RenderToSurface(rasterizer, target, list, {}, true, nullptr, {work, sizeof(work)}) ==
+          RenderStatus::kInvalidConfig);
+  }
+  return true;
+}
+
+bool DropShadowHonorsOffsetsAndWorkspace() {
+  constexpr int16_t width = 3;
+  constexpr int16_t height = 2;
+  uint8_t alpha[] = {0, 128, 0, 0, 0, 255};
+  const auto source = SurfaceView::FromAlpha8(alpha, width, height, width);
+  std::array<uint32_t, width * height> pixels;
+  const auto target = Surface::FromArgb8888(pixels.data(), width, height, width);
+  std::array<uint8_t, 13> workspace{};
+  const auto scratch = EffectsScratch{workspace.data() + 1, workspace.size() - 1};
+  DropShadowParams params{.offset_x = 1, .offset_y = 1, .shadow_color = {200, 100, 50, 128},
+                           .include_source = false};
+  CHECK(DropShadowScratchBytes(width, height, 0) == 6 &&
+        DropShadowScratchBytes(width, height, 1) == 12 &&
+        DropShadowScratchBytes(0, height, 1) == 0 &&
+        DropShadowScratchBytes(width, -1, 1) == 0);
+  CHECK(FilterDropShadow(source, target, params, {scratch.data, 6}) == RenderStatus::kOk);
+  CHECK(pixels == std::array<uint32_t, 6>{0, 0, 0, 0, 0, 0x4032190d});
+  params.include_source = true;
+  CHECK(FilterDropShadow(source, target, params, scratch) == RenderStatus::kOk);
+  CHECK(pixels == std::array<uint32_t, 6>{0, 0x80808080, 0, 0, 0, 0xffffffff});
+
+  params = {.offset_x = -1, .offset_y = -1, .shadow_color = {200, 100, 50, 128},
+            .include_source = false};
+  CHECK(FilterDropShadow(source, target, params, scratch) == RenderStatus::kOk);
+  CHECK(pixels == std::array<uint32_t, 6>{0, 0x80643219, 0, 0, 0, 0});
+
+  uint32_t argb[] = {0, 0x80402010, 0, 0, 0, 0xff624c32};
+  const auto argb_src = SurfaceView::FromArgb8888(argb, width, height, width);
+  params.include_source = true;
+  CHECK(FilterDropShadow(argb_src, target, params, scratch) == RenderStatus::kOk);
+  CHECK(pixels == std::array<uint32_t, 6>{0, 0xc072391c, 0, 0, 0, 0xff624c32});
+
+  params = {.offset_x = -1, .offset_y = -1, .blur_radius = 1,
+            .shadow_color = Color::FromHex(0xffffff), .include_source = false};
+  pixels.fill(0x11223344);
+  const auto before = pixels;
+  CHECK(FilterDropShadow(source, target, params, {scratch.data, scratch.size_bytes - 1}) ==
+        RenderStatus::kScratchExhausted);
+  CHECK(pixels == before);
+  CHECK(FilterDropShadow(source, target, params, {alpha, std::size(alpha)}) ==
+        RenderStatus::kInvalidConfig);
+  CHECK(FilterDropShadow(source, target, params, {pixels.data(), sizeof(pixels)}) ==
+        RenderStatus::kInvalidConfig);
+  CHECK(FilterDropShadow(SurfaceView::FromSurface(target), target, params, scratch) ==
+        RenderStatus::kInvalidConfig);
+  CHECK(pixels == before);
+
+  CHECK(FilterDropShadow(source, target, params, scratch) == RenderStatus::kOk);
+  CHECK(pixels == std::array<uint32_t, 6>{0x30303030, 0x60606060, 0x30303030,
+                                         0x10101010, 0x20202020, 0x10101010});
+  params.offset_x = std::numeric_limits<int16_t>::min();
+  params.offset_y = std::numeric_limits<int16_t>::max();
+  CHECK(FilterDropShadow(source, target, params, scratch) == RenderStatus::kOk);
+  CHECK(std::all_of(pixels.begin(), pixels.end(), [](uint32_t pixel) { return pixel == 0; }));
+  return true;
+}
+
+bool DropShadowMatchesDirectAndStrip() {
+  constexpr Rect screen{0, 0, 320, 48};
+  constexpr int16_t height = 16;
+  constexpr int16_t side = 20;
+  uint8_t source[side * side]{};
+  for (int y = 3; y < side - 3; ++y) {
+    std::fill_n(source + y * side + 3, side - 6, 255);
+  }
+  uint32_t shadow_pixels[side * side]{};
+  uint8_t scratch[side * side * 2]{};
+  const auto shadow = Surface::FromArgb8888(shadow_pixels, side, side, side);
+  CHECK(FilterDropShadow(SurfaceView::FromAlpha8(source, side, side, side), shadow,
+                         {.offset_x = -2, .offset_y = -3, .blur_radius = 2},
+                         {scratch, sizeof(scratch)}) == RenderStatus::kOk);
+  uint16_t direct_pixels[screen.Area()]{}, reference_pixels[screen.Area()]{};
+  uint16_t strips[2][screen.width * height]{};
+  DrawCmd commands[2]{}, history[2][2]{};
+  DisplayList list(commands, 2);
+  mcui::backend::HeadlessBackend direct({.width = screen.width, .height = screen.height});
+  mcui::backend::HeadlessBackend strip({.width = screen.width, .height = screen.height});
+  SoftwareRasterizer rasterizer, reference;
+  Compositor a(direct, rasterizer,
+               {.primary_surface = {direct_pixels, screen.width, screen.height, screen.width},
+                .prev_cmd_storage = history[0], .prev_cmd_capacity = 2});
+  Compositor b(strip, rasterizer,
+               {.mode = RenderMode::kPartialStrip,
+                .primary_surface = {strips[0], screen.width, height, screen.width},
+                .secondary_surface = {strips[1], screen.width, height, screen.width},
+                .prev_cmd_storage = history[1], .prev_cmd_capacity = 2});
+  for (int16_t x : {6, 25, 47}) {
+    list.Clear();
+    Canvas canvas(list, screen);
+    CHECK(canvas.Clear(1, Color::FromHex(0x788898)));
+    CHECK(canvas.BlitSurface(2, SurfaceView::FromSurface(shadow), {x, 11}));
+    CHECK(a.RenderFrame(list).status == RenderStatus::kOk &&
+          b.RenderFrame(list).status == RenderStatus::kOk);
+    CHECK(RenderToSurface(reference,
+                          {reference_pixels, screen.width, screen.height, screen.width}, list) ==
+          RenderStatus::kOk);
+    CHECK(std::equal(std::begin(direct_pixels), std::end(direct_pixels), reference_pixels));
+    CHECK(std::equal(std::begin(direct_pixels), std::end(direct_pixels), strip.Framebuffer()));
+  }
+  return true;
+}
+
 #if defined(MCUI_RENDER_VECTOR)
 bool VectorUsesExtensions() {
   const PathVerb verbs[] = {PathVerb::kMoveTo, PathVerb::kLineTo, PathVerb::kLineTo,
@@ -672,7 +815,9 @@ bool RunTests() {
                     DirtyPropagationAndParameterLifetime() &&
                     MissingWorkspacePreservesTargetsAndDirtyState() &&
                     AcrossStripsAndDirtyUpdates() && PreflightAndExecutionFailures() &&
-                    OffscreenSpatialPassPreservesOriginalSeed();
+                    OffscreenSpatialPassPreservesOriginalSeed() &&
+                    GeneralMaskBlendsAndRejectsEffectsAliases() &&
+                    DropShadowHonorsOffsetsAndWorkspace() && DropShadowMatchesDirectAndStrip();
 #if defined(MCUI_RENDER_VECTOR)
   return core && VectorUsesExtensions();
 #else

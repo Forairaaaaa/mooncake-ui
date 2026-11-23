@@ -29,11 +29,7 @@ struct ClipGuard {
   std::size_t saved_min_transform_depth = 0;
   Matrix2D saved_transform{};
   QualityHint saved_quality = QualityHint::kSmooth;
-#if MCUI_RENDER_VECTOR
-  SurfaceView saved_alpha_mask{};
-  Point saved_alpha_mask_origin{};
-  uint32_t saved_alpha_mask_version = 0;
-#endif
+  const AlphaMaskDesc* saved_alpha_mask = nullptr;
 };
 
 class Canvas {
@@ -57,6 +53,8 @@ class Canvas {
   Matrix2D Transform() const;
   void SetQuality(QualityHint quality);
   QualityHint Quality() const;
+  bool SetAlphaMask(const AlphaMaskDesc* desc);
+  void ClearAlphaMask();
 
   bool Clear(uint32_t id, Color color);
   bool FillRect(uint32_t id, const Rect& rect, Color color, const Rect& dirty_hint = {});
@@ -74,6 +72,10 @@ class Canvas {
   bool TextTtf(uint32_t id, Point origin, const char* utf8, const TtfFont& font, float size_px,
                Color color, uint32_t content_version = 0, BlendMode blend = BlendMode::kSrcOver,
                bool dither = false, const Rect& dirty_hint = {});
+  bool TextTtfN(uint32_t id, Point origin, const char* utf8, std::size_t length,
+                const TtfFont& font, float size_px, Color color, uint32_t content_version = 0,
+                BlendMode blend = BlendMode::kSrcOver, bool dither = false,
+                const Rect& dirty_hint = {}, uint8_t trailing_ellipsis_dots = 0);
 #endif
   bool Blit(uint32_t id, Point dst, const uint16_t* pixels, int16_t src_w, int16_t src_h,
             int16_t src_stride, bool opaque = true, const Rect& dirty_hint = {});
@@ -110,8 +112,6 @@ class Canvas {
 #endif
 
 #if MCUI_RENDER_VECTOR
-  bool SetAlphaMask(const SurfaceView& alpha8_mask, Point origin = {}, uint32_t mask_version = 0);
-  void ClearAlphaMask();
   bool FillPath(uint32_t id, const PathView& path, const Paint& paint,
                 FillRule fill_rule = FillRule::kNonZero,
                 const Matrix2D& local_transform = Matrix2D::Identity(),
@@ -132,6 +132,8 @@ class Canvas {
   const Rect& ClipBounds() const;
   DrawCmd MakeCommand(uint32_t id, CmdType type, const Rect& bounds, Color color,
                       const Rect& dirty_hint) const;
+  void BindAlphaMask(DrawCmd& cmd) const;
+  bool PushCommand(DrawCmd cmd);
   Rect GeometryBounds(int left, int top, int right, int bottom) const;
   bool PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src, const Matrix2D& local_transform,
                           SampleMode sample, uint8_t opacity, EdgeMode edge_mode);
@@ -156,11 +158,7 @@ class Canvas {
   std::size_t transform_depth_ = 0;
   std::size_t min_transform_depth_ = 0;
   QualityHint quality_ = QualityHint::kSmooth;
-#if MCUI_RENDER_VECTOR
-  SurfaceView alpha_mask_{};
-  Point alpha_mask_origin_{};
-  uint32_t alpha_mask_version_ = 0;
-#endif
+  const AlphaMaskDesc* alpha_mask_ = nullptr;
 };
 
 }

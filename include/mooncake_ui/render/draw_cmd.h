@@ -87,6 +87,7 @@ struct DrawCmd {
       uint32_t font_version;
       Point origin;
       uint16_t size_px_x4;
+      uint8_t ellipsis_dots = 0;
     } ttf_text;
 #endif
     struct {
@@ -117,9 +118,6 @@ struct DrawCmd {
       Paint paint;
       StrokeStyle stroke;
       Matrix2D transform;
-      SurfaceView alpha_mask;
-      Point alpha_mask_origin;
-      uint32_t alpha_mask_version;
       uint64_t paint_hash;
       FillRule fill_rule;
       uint8_t opacity;
@@ -136,6 +134,8 @@ struct DrawCmd {
   uint32_t content_version = 0;
   BlendMode blend_mode = BlendMode::kSrcOver;
   bool dither = false;
+  const AlphaMaskDesc* alpha_mask = nullptr;
+  uint64_t alpha_mask_hash = 0;
 };
 
 bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b);

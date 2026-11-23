@@ -235,6 +235,15 @@ void PutPremulPixel(uint8_t* address, PixelFormat format, BlendMode blend, bool 
   }
 }
 
+bool ClearsZeroMask(BlendMode blend) {
+#if defined(MCUI_RENDER_EFFECTS)
+  if (BlendsZeroCoverage(blend)) {
+    return true;
+  }
+#endif
+  return blend == BlendMode::kSrc;
+}
+
 template <bool Legacy>
 struct RasterArea {
   const Surface& target;
@@ -243,6 +252,7 @@ struct RasterArea {
   const IMaskSpanProvider* mask;
   BlendMode blend = BlendMode::kSrcOver;
   bool dither = false;
+  const AlphaMaskDesc* alpha_mask = nullptr;
 
   using Pixel = std::conditional_t<Legacy, uint16_t, uint8_t>;
 
@@ -290,11 +300,51 @@ struct RasterArea {
 
   bool SkipsColor(Color color) const { return blend == BlendMode::kSrcOver && color.a == 0; }
 
+  uint8_t AlphaCoverage(int x, int y) const {
+    const SurfaceView& surface = alpha_mask->mask;
+    const Point offset = alpha_mask->origin;
+    const int sx = x - offset.x;
+    const int sy = y - offset.y;
+    if (sx < 0 || sy < 0 || sx >= surface.width || sy >= surface.height) {
+      return 0;
+    }
+    return static_cast<const uint8_t*>(surface.data)[
+        static_cast<std::size_t>(sy) * surface.stride_bytes + sx];
+  }
+
+  void PutPremul(uint8_t* address, int x, int y, PremulPixel src) const {
+    if (alpha_mask != nullptr) {
+      const uint8_t coverage = AlphaCoverage(x, y);
+      if (coverage == 0) {
+        return;
+      }
+      src = src.Scale(coverage);
+    }
+    PutPremulPixel(address, target.format, blend, dither, x, y, src);
+  }
+
+  void ClearZeroMask() const {
+    if (alpha_mask == nullptr || !ClearsZeroMask(blend)) {
+      return;
+    }
+    VisitRows([&](uint8_t* row, int first, int last, int y) {
+      for (int x = first; x < last; ++x) {
+        if (AlphaCoverage(x, y) == 0) {
+          PutPremulPixel(Advance(row, x - first), target.format, blend, dither, x, y, {});
+        }
+      }
+    });
+  }
+
   void PutColor(Pixel* row, int offset, int x, int y, Color color) const {
     if constexpr (Legacy) {
       PutLegacyPixel(row[offset], color, Swapped());
     } else {
-      uint8_t* address = row + offset * BytesPerPixel(target.format);
+      uint8_t* address = Advance(row, offset);
+      if (alpha_mask != nullptr) {
+        PutPremul(address, x, y, PremulPixel::FromPacked(color.ToPremulArgb8888()));
+        return;
+      }
 #if defined(MCUI_RENDER_EFFECTS)
       if (blend > BlendMode::kSrc) {
         PutEffectsPixel(address, target.format, blend, dither, x, y,
@@ -689,8 +739,7 @@ struct SurfacePaint {
     if (cmd.payload.blit_surface.opacity != 255) {
       sample = sample.Scale(cmd.payload.blit_surface.opacity);
     }
-    PutPremulPixel(area.Advance(row, offset), area.target.format, cmd.blend_mode, cmd.dither, x, y,
-                   sample);
+    area.PutPremul(area.Advance(row, offset), x, y, sample);
   }
 };
 
@@ -704,7 +753,7 @@ void DrawTranslatedSurface(const SurfacePaint& paint, const Matrix2D& translatio
   }
   const int tx = static_cast<int>(translation.tx);
   const int ty = static_cast<int>(translation.ty);
-  const bool copy_rgb565 = BytesPerPixel(src.format) == 2 &&
+  const bool copy_rgb565 = paint.area.alpha_mask == nullptr && BytesPerPixel(src.format) == 2 &&
 #if defined(MCUI_RENDER_EFFECTS)
                            paint.cmd.blend_mode <= BlendMode::kSrc &&
 #endif
@@ -904,8 +953,7 @@ class VectorShader {
         const auto sample =
             SamplePattern(*data_.paint.shader.pattern, sample_point.x, sample_point.y)
                 .Scale(coverage);
-        PutPremulPixel(area.Advance(pixels, x - first), area.target.format, area.blend, area.dither,
-                       x, y, sample);
+        area.PutPremul(area.Advance(pixels, x - first), x, y, sample);
       }
       return;
     }
@@ -1070,9 +1118,7 @@ struct VectorPaintRows {
     constexpr bool keep_zero = false;
 #endif
     const auto& data = cmd.payload.vector_path;
-    const auto* mask_row = data.alpha_mask.data != nullptr
-                               ? data.alpha_mask.RowBytes(y - data.alpha_mask_origin.y)
-                               : nullptr;
+    const bool replaces_covered = area.alpha_mask != nullptr && area.blend == BlendMode::kSrc;
     area.VisitRows(left, y, right, y + 1, [&](uint8_t* row, int first, int last, int screen_y) {
       for (int x = first; x < last; ++x) {
         const float cov = coverage[x - left];
@@ -1083,17 +1129,11 @@ struct VectorPaintRows {
         if (data.opacity != 255) {
           alpha = ScaleChannel(alpha, data.opacity);
         }
-        if (mask_row != nullptr) {
-          alpha = ScaleChannel(alpha, mask_row[x - data.alpha_mask_origin.x]);
-        }
         if (alpha != 0) {
           shader.Put(area, row, first, x, screen_y, alpha);
-        }
-#if defined(MCUI_RENDER_EFFECTS)
-        else if (keep_zero) {
+        } else if (keep_zero || replaces_covered) {
           area.PutColor(row, x - first, x, screen_y, Color::FromHex(0, 0));
         }
-#endif
       }
     });
   }
@@ -1168,24 +1208,20 @@ void SoftwareRasterizer::DrawVector(const Surface& target, Point origin, const R
     return;
   }
   const auto& data = cmd.payload.vector_path;
-  Rect visible =
+  const Rect visible =
       clip.Intersect(cmd.clip).Intersect({origin.x, origin.y, target.width, target.height});
-  if (data.alpha_mask.data != nullptr) {
-    if (data.alpha_mask.format != PixelFormat::kAlpha8 || !data.alpha_mask.Valid()) {
-      return;
-    }
-    visible = visible.Intersect({data.alpha_mask_origin.x, data.alpha_mask_origin.y,
-                                 data.alpha_mask.width, data.alpha_mask.height});
-  }
   VectorShader shader(cmd);
   bool skip_transparent = true;
 #if defined(MCUI_RENDER_EFFECTS)
   skip_transparent = !BlendsZeroCoverage(cmd.blend_mode);
 #endif
-  if (visible.Empty() || (data.opacity == 0 && skip_transparent) || !shader.Prepare()) {
+  const bool replaces_covered = cmd.alpha_mask != nullptr && cmd.blend_mode == BlendMode::kSrc;
+  if (visible.Empty() || (data.opacity == 0 && skip_transparent && !replaces_covered) ||
+      !shader.Prepare()) {
     return;
   }
-  const RasterArea<false> area{target, origin, visible, mask, cmd.blend_mode, cmd.dither};
+  const RasterArea<false> area{
+      target, origin, visible, mask, cmd.blend_mode, cmd.dither, cmd.alpha_mask};
   VectorPaintRows paint{area, cmd, shader};
   RasterizeVector(
       cmd, visible, &paint, [](void* context, int left, int right, int y, const float* coverage) {
@@ -1206,18 +1242,19 @@ void SoftwareRasterizer::DrawTtfText(const Surface& target, Point origin, const 
     return;
   }
   const auto& text = cmd.payload.ttf_text;
-  if (text.font == nullptr || !text.font->Valid() || text.utf8 == nullptr) {
+  if (text.font == nullptr || !text.font->Valid() ||
+      (text.utf8 == nullptr && text.text_len != 0) || text.ellipsis_dots > 3) {
     return;
   }
-  const RasterArea<false> area{target, origin,         clip.Intersect(cmd.clip),
-                               mask,   cmd.blend_mode, cmd.dither};
+  const RasterArea<false> area{
+      target, origin, clip.Intersect(cmd.clip), mask, cmd.blend_mode, cmd.dither, cmd.alpha_mask};
 #if defined(MCUI_RENDER_EFFECTS)
   const bool paint_zero_coverage = BlendsZeroCoverage(cmd.blend_mode);
 #else
   constexpr bool paint_zero_coverage = false;
 #endif
   detail::TtfGlyphRun run(*text.font, text.utf8, text.text_len, text.size_px_x4 * 0.25f,
-                          text.origin);
+                          text.origin, text.ellipsis_dots);
   detail::TtfPlacement glyph;
   while (run.Next(glyph)) {
     if (glyph.width <= 0 || glyph.height <= 0) {
@@ -1258,10 +1295,14 @@ void SoftwareRasterizer::FillRectRaw(const Surface& target, const Point& target_
 void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
                               const Rect& clip_screen, const DrawCmd& cmd,
                               const IMaskSpanProvider* mask) {
-  const Rect clip = clip_screen.Intersect(cmd.bounds);
-  if (clip.Empty()) {
+  const Rect bounds = cmd.alpha_mask == nullptr ? cmd.bounds : cmd.bounds.Intersect(cmd.clip);
+  const Rect clip = clip_screen.Intersect(bounds);
+  if (clip.Empty() || (cmd.alpha_mask != nullptr && !cmd.alpha_mask->Valid())) {
     return;
   }
+  const RasterArea<false> area{
+      target, target_origin, clip, mask, cmd.blend_mode, cmd.dither, cmd.alpha_mask};
+  area.ClearZeroMask();
 #if defined(MCUI_RENDER_TTF)
   if (cmd.type == CmdType::kTtfText) {
     DrawTtfText(target, target_origin, clip, cmd, mask);
@@ -1347,11 +1388,11 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
 #endif
     }
   };
-  if (BytesPerPixel(target.format) == 2 && cmd.blend_mode == BlendMode::kSrcOver && !cmd.dither &&
-      cmd.type != CmdType::kBlitSurface) {
+  if (cmd.alpha_mask == nullptr && BytesPerPixel(target.format) == 2 &&
+      cmd.blend_mode == BlendMode::kSrcOver && !cmd.dither && cmd.type != CmdType::kBlitSurface) {
     draw(RasterArea<true>{target, target_origin, clip, mask});
   } else {
-    draw(RasterArea<false>{target, target_origin, clip, mask, cmd.blend_mode, cmd.dither});
+    draw(area);
   }
 }
 

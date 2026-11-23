@@ -894,11 +894,16 @@ struct TtfAccess {
   }
 };
 
+uint16_t QuantizeTtfSize(float size_px) {
+  return static_cast<uint16_t>(std::lround(std::clamp(size_px * 4.0f, 1.0f, 65535.0f)));
+}
+
 TtfGlyphRun::TtfGlyphRun(const TtfFont& font, const char* utf8, std::size_t length, float size,
-                         Point origin)
+                         Point origin, uint8_t ellipsis_dots)
     : font_(font),
       utf8_(utf8),
       length_(length),
+      ellipsis_dots_(ellipsis_dots),
       scale_(FontScale(font.data_ + font.hhea_, size)),
       origin_(origin),
       baseline_(BitmapPen(I16(font.data_ + font.hhea_ + 4) * double{scale_})) {
@@ -908,18 +913,30 @@ TtfGlyphRun::TtfGlyphRun(const TtfFont& font, const char* utf8, std::size_t leng
   gpos_ = dir.Find("GPOS");
 }
 
-bool TtfGlyphRun::Next(TtfPlacement& out) {
-  if (cursor_ >= length_) {
-    return false;
-  }
-  const auto codepoint = NextCodepoint(utf8_, length_, cursor_);
+int TtfGlyphRun::Advance(uint32_t codepoint) {
   const int glyph = GlyphIndex(cmap_, font_.num_glyphs_, codepoint);
   pen_ += Kerning(kern_, gpos_, previous_, glyph);
   previous_ = glyph;
-  const int x = origin_.x + BitmapPen(pen_ * double{scale_});
+  const int x = BitmapPen(pen_ * double{scale_});
+  pen_ += AdvanceWidth(font_.data_ + font_.hhea_, font_.data_ + font_.hmtx_, glyph);
+  return x;
+}
+
+int TtfGlyphRun::Width() const { return std::max(0, BitmapPen(pen_ * double{scale_})); }
+
+bool TtfGlyphRun::Next(TtfPlacement& out) {
+  uint32_t codepoint = '.';
+  if (cursor_ < length_) {
+    codepoint = NextCodepoint(utf8_, length_, cursor_);
+  } else if (ellipsis_dots_ != 0) {
+    --ellipsis_dots_;
+  } else {
+    return false;
+  }
+  const int x = origin_.x + Advance(codepoint);
   const int y = origin_.y + baseline_;
-  const int advance = AdvanceWidth(font_.data_ + font_.hhea_, font_.data_ + font_.hmtx_, glyph);
-  pen_ += advance;
+  const int advance =
+      AdvanceWidth(font_.data_ + font_.hhea_, font_.data_ + font_.hmtx_, previous_);
   const auto info = TtfAccess::Info(font_);
   int left, top, right, bottom;
   stbtt_GetGlyphBitmapBox(&info, previous_, scale_, scale_, &left, &top, &right, &bottom);
@@ -1151,12 +1168,13 @@ std::size_t SoftwareRasterizer::LastTtfScratchPeakBytes() const {
 
 bool SoftwareRasterizer::PrepareTtfText(const DrawCmd& cmd) {
   const auto& text = cmd.payload.ttf_text;
-  if (text.font == nullptr || !text.font->Valid() || text.utf8 == nullptr || text.size_px_x4 == 0) {
+  if (text.font == nullptr || !text.font->Valid() || text.size_px_x4 == 0 ||
+      (text.utf8 == nullptr && text.text_len != 0) || text.ellipsis_dots > 3) {
     return false;
   }
   auto& cache = *ttf_cache_;
   detail::TtfGlyphRun run(*text.font, text.utf8, text.text_len, text.size_px_x4 * 0.25f,
-                          text.origin);
+                          text.origin, text.ellipsis_dots);
   detail::TtfPlacement glyph;
   while (run.Next(glyph)) {
     if (glyph.width <= 0 || glyph.height <= 0) {

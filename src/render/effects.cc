@@ -7,12 +7,14 @@
 #include <cstring>
 #include <limits>
 
+#include "mooncake_ui/render/allocator.h"
+
+#include "pixel_encoding.h"
+
 namespace mcui::render {
 namespace {
 
-constexpr uint8_t ScaleChannel(int value, int alpha) {
-  return static_cast<uint8_t>((value * alpha + 127) / 255);
-}
+using detail::ScaleChannel;
 
 constexpr uint16_t SwapBytes(uint16_t value) {
   return static_cast<uint16_t>((value << 8) | (value >> 8));
@@ -266,6 +268,88 @@ RenderStatus FilterStackBlur(const Surface& surface, uint16_t radius, EffectsScr
     return RenderStatus::kInvalidConfig;
   }
   Blur(SurfaceView::FromSurface(surface), surface, {}, radius, static_cast<uint8_t*>(scratch.data));
+  return RenderStatus::kOk;
+}
+
+std::size_t DropShadowScratchBytes(int16_t width, int16_t height, uint16_t blur_radius) {
+  if (width <= 0 || height <= 0) {
+    return 0;
+  }
+  std::size_t plane_bytes;
+  std::size_t total;
+  const auto blur_bytes = StackBlurScratchBytes(width, height, blur_radius, PixelFormat::kAlpha8);
+  return CheckedMulSize(width, height, plane_bytes) &&
+                 CheckedAddSize(plane_bytes, blur_bytes, total)
+             ? total
+             : 0;
+}
+
+RenderStatus FilterDropShadow(const SurfaceView& src, const Surface& dst,
+                              const DropShadowParams& params, EffectsScratch scratch) {
+  const ByteRange input = src.ByteSpan();
+  const ByteRange output = dst.ByteSpan();
+  const ByteRange workspace = ScratchRange(scratch, scratch.size_bytes);
+  if (input.Empty() || output.Empty() ||
+      (src.format != PixelFormat::kAlpha8 && src.format != PixelFormat::kArgb8888) ||
+      dst.format != PixelFormat::kArgb8888 || src.width != dst.width || src.height != dst.height ||
+      input.Overlaps(output) || workspace.Overlaps(input) || workspace.Overlaps(output) ||
+      (scratch.size_bytes != 0 && workspace.Empty())) {
+    return RenderStatus::kInvalidConfig;
+  }
+  const auto needed = DropShadowScratchBytes(src.width, src.height, params.blur_radius);
+  if (needed == 0) {
+    return RenderStatus::kInvalidConfig;
+  }
+  if (scratch.size_bytes < needed) {
+    return RenderStatus::kScratchExhausted;
+  }
+
+  const bool alpha_only = src.format == PixelFormat::kAlpha8;
+  const int bpp = BytesPerPixel(src.format);
+  auto* memory = static_cast<uint8_t*>(scratch.data);
+  const Surface shadow = Surface::FromAlpha8(memory, src.width, src.height, src.width);
+  for (int y = 0; y < src.height; ++y) {
+    const int sy = y - params.offset_y;
+    const uint8_t* row = sy >= 0 && sy < src.height ? src.RowBytes(sy) : nullptr;
+    uint8_t* plane = shadow.RowAlpha8(y);
+    for (int x = 0; x < src.width; ++x) {
+      const int sx = x - params.offset_x;
+      plane[x] = row == nullptr || sx < 0 || sx >= src.width
+                     ? 0
+                     : ReadColor(row + sx * bpp, src.format).a;
+    }
+  }
+  if (params.blur_radius != 0) {
+    const std::size_t plane_bytes = static_cast<std::size_t>(src.width) * src.height;
+    const auto status = FilterStackBlur(
+        shadow, params.blur_radius, {memory + plane_bytes, needed - plane_bytes});
+    if (status != RenderStatus::kOk) {
+      return status;
+    }
+  }
+  for (int y = 0; y < src.height; ++y) {
+    auto* dst_row = dst.RowBytes(y);
+    const auto* src_row = src.RowBytes(y);
+    const auto* plane = shadow.RowAlpha8(y);
+    for (int x = 0; x < src.width; ++x) {
+      Color tint = params.shadow_color;
+      tint.a = ScaleChannel(tint.a, plane[x]);
+      uint32_t pixel = tint.ToPremulArgb8888();
+      if (params.include_source) {
+        Color foreground = ReadColor(src_row + x * bpp, src.format);
+        if (alpha_only) {
+          foreground.r = foreground.g = foreground.b = foreground.a;
+        }
+        const auto over = [inverse = 255 - foreground.a](int source, int underlying) {
+          return static_cast<uint8_t>(source + ScaleChannel(underlying & 255, inverse));
+        };
+        pixel = (uint32_t{over(foreground.a, pixel >> 24)} << 24) |
+                (uint32_t{over(foreground.r, pixel >> 16)} << 16) |
+                (uint32_t{over(foreground.g, pixel >> 8)} << 8) | over(foreground.b, pixel);
+      }
+      Store(dst_row + x * 4, pixel);
+    }
+  }
   return RenderStatus::kOk;
 }
 

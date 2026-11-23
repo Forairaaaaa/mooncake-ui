@@ -2,12 +2,14 @@
 #include <array>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <string>
 
 #include "headless_backend.h"
 #include "mooncake_ui/render/canvas.h"
 #include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/software_rasterizer.h"
+#include "mooncake_ui/render/text_layout.h"
 
 namespace {
 
@@ -771,6 +773,202 @@ bool ClipScopeRestoresTransformAndQuality() {
   CHECK(canvas.Transform().tx == Canvas::kMaxTransformStackDepth && canvas.Transform().a == 1.0f);
   return true;
 }
+bool AlphaMaskBlendAndAliases() {
+  constexpr Rect view{0, 0, 6, 2};
+  constexpr uint8_t coverage[] = {0, 128, 255};
+  const AlphaMaskDesc mask{SurfaceView::FromAlpha8(coverage, 3, 1, 3), {1, 0}};
+  constexpr uint32_t src[] = {0x80800000, 0x80800000, 0x80800000,
+                              0x80800000, 0x80800000, 0x80800000};
+  DrawCmd commands[3]{};
+  DisplayList list(commands, std::size(commands));
+  Canvas canvas(list, view);
+  SoftwareRasterizer rasterizer;
+  uint32_t pixels[view.Area()]{};
+  const auto target = Surface::FromArgb8888(pixels, view.width, view.height, view.width);
+  for (const auto blend : {BlendMode::kSrc, BlendMode::kSrcOver}) {
+    list.Clear();
+    CHECK(canvas.SetAlphaMask(&mask) && canvas.Clear(1, kBlue));
+    CHECK(commands[0].alpha_mask == nullptr);
+    const auto guard = canvas.EnterClipScope({0, 0, 5, 1});
+    CHECK(guard.active && canvas.SetAlphaMask(nullptr));
+    canvas.ExitClipScope(guard);
+    canvas.SetClip({0, 0, 5, 1});
+    CHECK(canvas.BlitSurface(2, SurfaceView::FromArgb8888(src, 6, 1, 6), {}, 0, blend));
+    CHECK(commands[1].alpha_mask == &mask);
+    CHECK(commands[1].bounds.width == (blend == BlendMode::kSrc ? 6 : 3));
+    CHECK(RenderToSurface(rasterizer, target, list) == RenderStatus::kOk);
+    const std::array<uint32_t, 6> replacement{0, 0, 0x40400000, 0x80800000, 0, 0xff0000ff};
+    const std::array<uint32_t, 6> over{0xff0000ff, 0xff0000ff, 0xff4000bf,
+                                       0xff80007f, 0xff0000ff, 0xff0000ff};
+    const auto& expected = blend == BlendMode::kSrc ? replacement : over;
+    CHECK(std::equal(expected.begin(), expected.end(), pixels));
+    CHECK(std::all_of(pixels + 6, pixels + 12, [](uint32_t p) { return p == 0xff0000ff; }));
+    canvas.ResetClip();
+  }
+
+  list.Clear();
+  const AlphaMaskDesc pixel_alias{
+      SurfaceView::FromAlpha8(reinterpret_cast<uint8_t*>(pixels), 6, 2, 6)};
+  CHECK(canvas.SetAlphaMask(&pixel_alias) && canvas.FillRect(1, view, kWhite));
+  CHECK(RenderToSurface(rasterizer, target, list) == RenderStatus::kInvalidConfig);
+  CHECK(pixels[0] == 0xff0000ff);
+
+  list.Clear();
+  AlphaMaskDesc descriptor = mask;
+  const auto desc_as_target =
+      Surface::FromAlpha8(reinterpret_cast<uint8_t*>(&descriptor), 6, 2, 6);
+  CHECK(canvas.SetAlphaMask(&descriptor) && canvas.FillRect(1, view, kWhite));
+  CHECK(RenderToSurface(rasterizer, desc_as_target, list) == RenderStatus::kInvalidConfig);
+  CHECK(descriptor.mask.data == coverage);
+  return true;
+}
+
+bool AlphaMaskHistoryAndOcclusion() {
+  constexpr Rect view{0, 0, 12, 3};
+  constexpr uint8_t coverage[] = {0, 128, 255};
+  const AlphaMaskDesc spec{SurfaceView::FromAlpha8(coverage, 3, 1, 3), {4, 1}};
+  auto first = std::make_unique<AlphaMaskDesc>(spec);
+  auto second_desc = std::make_unique<AlphaMaskDesc>(spec);
+  DrawCmd commands[2]{}, history[2]{};
+  uint16_t pixels[view.Area()]{};
+  DisplayList list(commands, std::size(commands));
+  HeadlessBackend backend({.width = view.width, .height = view.height});
+  SoftwareRasterizer rasterizer;
+  Compositor compositor(backend, rasterizer,
+                        {.primary_surface = {pixels, view.width, view.height, view.width},
+                         .prev_cmd_storage = history,
+                         .prev_cmd_capacity = std::size(history),
+                         .dirty_config = {.merge_overhead_px = 0}});
+  const auto record = [&](const AlphaMaskDesc* mask) {
+    list.Clear();
+    Canvas canvas(list, view);
+    return canvas.SetAlphaMask(mask) && canvas.Clear(1, kBlue) &&
+           canvas.FillRect(2, view, kRed, {6, 1, 1, 1});
+  };
+  CHECK(record(first.get()) && compositor.RenderFrame(list).status == RenderStatus::kOk);
+  CHECK(Pixel(backend, 4, 1) == kBlue.ToRgb565() && Pixel(backend, 6, 1) == kRed.ToRgb565());
+  first.reset();
+  CHECK(record(second_desc.get()));
+  auto stats = compositor.RenderFrame(list);
+  CHECK(stats.status == RenderStatus::kIdle && stats.dirty_pixels == 0);
+
+  ++second_desc->version;
+  CHECK(record(second_desc.get()));
+  stats = compositor.RenderFrame(list);
+  CHECK(stats.status == RenderStatus::kOk && stats.dirty_pixels == 3 && stats.culled_cmds == 0);
+  CHECK(Pixel(backend, 4, 1) == kBlue.ToRgb565());
+
+  second_desc->origin.x += 2;
+  CHECK(record(second_desc.get()));
+  stats = compositor.RenderFrame(list);
+  CHECK(stats.status == RenderStatus::kOk && stats.dirty_pixels == 5 && stats.culled_cmds == 0);
+  CHECK(Pixel(backend, 6, 1) == kBlue.ToRgb565() && Pixel(backend, 8, 1) == kRed.ToRgb565());
+  return true;
+}
+
+bool MovingMaskMatchesIndependentReference() {
+  constexpr Rect view{0, 0, 320, 48};
+  constexpr int16_t strip_height = 16;
+  uint16_t full[view.Area()]{}, reference[view.Area()]{};
+  uint16_t strips[2][view.width * strip_height]{};
+  uint16_t sprite[20 * 24];
+  std::fill_n(sprite, std::size(sprite), kRed.ToRgb565());
+  uint8_t coverage[14 * 19];
+  for (std::size_t i = 0; i < std::size(coverage); ++i) {
+    coverage[i] = i % 3 == 0 ? 0 : i % 3 == 1 ? 128 : 255;
+  }
+  const auto stencil = SurfaceView::FromAlpha8(coverage, 14, 19, 14);
+  const AlphaMaskDesc frames[] = {{stencil, {8, 10}}, {stencil, {14, 19}}, {stencil, {14, 19}}};
+  DrawCmd commands[5]{}, history[2][5]{};
+  DisplayList list(commands, std::size(commands));
+  HeadlessBackend direct({.width = view.width, .height = view.height});
+  HeadlessBackend strip({.width = view.width, .height = view.height});
+  SoftwareRasterizer direct_rasterizer, strip_rasterizer, reference_rasterizer;
+  Compositor direct_comp(direct, direct_rasterizer,
+                         {.primary_surface = {full, view.width, view.height, view.width},
+                          .prev_cmd_storage = history[0], .prev_cmd_capacity = 5});
+  Compositor strip_comp(strip, strip_rasterizer,
+                        {.mode = RenderMode::kPartialStrip,
+                         .primary_surface = {strips[0], view.width, strip_height, view.width},
+                         .secondary_surface = {strips[1], view.width, strip_height, view.width},
+                         .prev_cmd_storage = history[1], .prev_cmd_capacity = 5});
+  for (std::size_t i = 0; i < std::size(frames); ++i) {
+    list.Clear();
+    Canvas canvas(list, view);
+    CHECK(canvas.SetAlphaMask(frames + i) && canvas.Clear(1, kBlue));
+    CHECK(canvas.FillRect(2, {0, 0, 32, 42}, kWhite));
+    CHECK(canvas.RoundRect(3, {5, 5, 25, 36}, 6, kBlack));
+    CHECK(canvas.BlitSurface(4, SurfaceView::FromRgb565(sprite, 20, 24, 20), {9, 10}));
+    CHECK(canvas.Text(5, {9, 16}, "A8", 1, kWhite));
+    const auto expected = i == 2 ? RenderStatus::kIdle : RenderStatus::kOk;
+    CHECK(direct_comp.RenderFrame(list).status == expected);
+    CHECK(strip_comp.RenderFrame(list).status == expected);
+    CHECK(RenderToSurface(reference_rasterizer, {reference, view.width, view.height, view.width},
+                          list) == RenderStatus::kOk);
+    CHECK(SamePixels(direct, strip) && std::equal(std::begin(full), std::end(full), reference));
+    if (i == 0) {
+      CHECK(Pixel(direct, 11, 10) == kBlue.ToRgb565());
+      CHECK(Pixel(direct, 16, 14) != kBlue.ToRgb565());
+    }
+  }
+  return true;
+}
+
+bool BitmapLayoutWrapsAndSplitsUtf8() {
+  constexpr Glyph glyphs[] = {
+      {' ', 0, 0, 0, 0, 1, 0}, {'.', 1, 1, 0, 0, 1, 0}, {'?', 1, 1, 0, 0, 1, 0},
+      {'A', 1, 1, 0, 0, 2, 0}, {'B', 1, 1, 0, 0, 2, 0},
+      {0xe9, 1, 1, 0, 0, 3, 0}, {0x20ac, 1, 1, 0, 0, 4, 0},
+  };
+  constexpr uint8_t pixels[] = {0x80};
+  const BitmapFont font{5, 0, FontBpp::k1Bit, glyphs, std::size(glyphs), pixels, 1};
+  constexpr char words[] = "AA BB CC\r\nA";
+  TextLayoutLine lines[4]{};
+  TextLayoutOptions options{.max_width = 7, .max_lines = 2, .line_spacing = 3};
+  auto result = LayoutBitmapText(words, sizeof(words) - 1, font, options, lines, 1);
+  CHECK(result.line_count == 2 && result.truncated && result.overflowed &&
+        result.bounds.width == 7 && result.bounds.height == 13 && lines[0].byte_length == 2);
+  result = LayoutBitmapText(words, sizeof(words) - 1, font, options, lines, std::size(lines));
+  CHECK(!result.overflowed && lines[1].byte_offset == 3 && lines[1].byte_length == 2 &&
+        lines[1].width == 7 && lines[1].y_offset == 8 && lines[1].truncated_ellipsis);
+  options = {.max_width = 2, .max_lines = 1};
+  result = LayoutBitmapText(words, sizeof(words) - 1, font, options, lines, std::size(lines));
+  CHECK(result.truncated && lines[0].byte_length == 0 && !lines[0].truncated_ellipsis);
+  constexpr char text[] = "é€é€é€é€é€é€";
+  result =
+      LayoutBitmapText(text, sizeof(text) - 1, font, {.max_width = 1}, lines, std::size(lines));
+  CHECK(result.line_count == 12 && lines[0].byte_length == 2 && lines[1].byte_length == 3 &&
+        result.overflowed);
+  result = LayoutBitmapText("A\nB", 3, font, {}, nullptr, 0);
+  CHECK(!result.overflowed && result.line_count == 2 && result.bounds.height == 10);
+
+  DrawCmd commands[4]{};
+  DisplayList list(commands, std::size(commands));
+  Canvas canvas(list, {0, 0, 100, 30});
+  DrawIdGen ids;
+  for (const auto align : {TextAlign::kLeft, TextAlign::kCenter, TextAlign::kRight}) {
+    list.Clear();
+    CHECK(DrawBitmapTextLayout(canvas, ids, 5, {4, 3, 66, 20}, text, sizeof(text) - 1, font,
+                              kWhite, {.align = align}, &result));
+    CHECK(result.line_count == 1 && result.bounds.width == 42 && list.Count() == 2);
+    const int x = align == TextAlign::kLeft ? 4 : align == TextAlign::kCenter ? 16 : 28;
+    CHECK(commands[0].payload.text.origin.x == x && commands[0].payload.text.origin.y == 3);
+    CHECK(commands[0].id == ids.Id(5, 0) && commands[1].id == ids.Id(5, 1));
+    std::size_t offset = 0;
+    for (const auto* cmd = list.Data(); cmd != list.Data() + list.Count(); ++cmd) {
+      const auto& part = cmd->payload.text;
+      CHECK(part.text_len <= 24 && std::memcmp(part.text, text + offset, part.text_len) == 0);
+      for (std::size_t cursor = 0; cursor < part.text_len;) {
+        const auto cp = DecodeUtf8Next(part.text, part.text_len, cursor);
+        CHECK(cp == 0xe9 || cp == 0x20ac);
+      }
+      offset += part.text_len;
+    }
+    CHECK(offset == sizeof(text) - 1);
+  }
+  return true;
+}
+
 }
 
 bool RunTests() {
@@ -784,5 +982,7 @@ bool RunTests() {
          DistinguishesFrameStatusAndRefreshesVersionedResources() &&
          RejectsOverlappingBuffersByByteRange() && OffscreenRejectsAliasesBeforeClearing() &&
          OffscreenClearCoversPixelsOutsideTheReplayMask() &&
-         RotatedBlitDoesNotCullItsBackground() && ClipScopeRestoresTransformAndQuality();
+         RotatedBlitDoesNotCullItsBackground() && ClipScopeRestoresTransformAndQuality() &&
+         AlphaMaskBlendAndAliases() && AlphaMaskHistoryAndOcclusion() &&
+         MovingMaskMatchesIndependentReference() && BitmapLayoutWrapsAndSplitsUtf8();
 }

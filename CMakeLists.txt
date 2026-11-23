@@ -68,6 +68,7 @@ if(ESP_PLATFORM)
     src/render/display_list.cc
     src/render/dirty_tracker.cc
     src/render/font.cc
+    src/render/text_layout.cc
     src/render/frame_arena.cc
     src/render/owned_surface.cc
     src/render/software_rasterizer.cc
@@ -128,6 +129,7 @@ add_library(mcui_render
   src/render/display_list.cc
   src/render/dirty_tracker.cc
   src/render/font.cc
+  src/render/text_layout.cc
   src/render/frame_arena.cc
   src/render/owned_surface.cc
   src/render/software_rasterizer.cc

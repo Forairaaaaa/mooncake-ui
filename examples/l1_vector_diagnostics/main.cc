@@ -195,6 +195,7 @@ class VectorShowcase {
     Canvas canvas(list, {0, 0, kWaveBox.width, kWaveBox.height});
     const Surface mask =
         Surface::FromAlpha8(wave_mask_.data(), kWaveBox.width, kWaveBox.height, kWaveBox.width);
+    wave_clip_ = {SurfaceView::FromSurface(mask), {kWaveBox.x, kWaveBox.y}};
     return canvas.FillPath(1, plot_outline_.View(), Paint::Solid(kPrimary)) &&
            RenderToSurface(rasterizer, mask, list, kTransparent) == RenderStatus::kOk &&
            wave_mask_.front() == 0 && wave_mask_[kWaveBox.Area() / 2 + kWaveBox.width / 2] == 255;
@@ -249,11 +250,9 @@ class VectorShowcase {
     }
 
     const Matrix2D origin = Matrix2D::Translate(kWaveBox.x, kWaveBox.y);
-    const SurfaceView mask =
-        SurfaceView::FromAlpha8(wave_mask_.data(), kWaveBox.width, kWaveBox.height, kWaveBox.width);
     const ClipGuard guard = canvas.EnterClipScope(kWaveBox);
     const bool plotted =
-        guard.active && canvas.SetAlphaMask(mask, {kWaveBox.x, kWaveBox.y}) &&
+        guard.active && canvas.SetAlphaMask(&wave_clip_) &&
         canvas.FillPath(id++, plot_.View(), Paint::Solid(kBackground), FillRule::kNonZero,
                         origin) &&
         canvas.FillPath(id++, wave_.View(), Paint::Linear(&kWaveGradient), FillRule::kNonZero,
@@ -316,6 +315,7 @@ class VectorShowcase {
   PathStorage<16> wave_;
   PathView wave_line_{};
   std::array<uint8_t, kWaveBox.Area()> wave_mask_{};
+  AlphaMaskDesc wave_clip_{};
   std::array<uint32_t, kPatternSize * kPatternSize> pattern_tile_{};
   SurfacePattern pattern_{
       .surface =

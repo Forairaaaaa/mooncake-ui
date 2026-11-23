@@ -71,6 +71,16 @@ struct SurfaceView {
   }
 };
 
+struct AlphaMaskDesc {
+  SurfaceView mask{};
+  Point origin{};
+  uint32_t version = 0;
+
+  constexpr bool Valid() const {
+    return mask.format == PixelFormat::kAlpha8 && mask.Valid();
+  }
+};
+
 struct Surface {
   uint16_t* pixels = nullptr;
   int16_t width = 0;

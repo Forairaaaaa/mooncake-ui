@@ -8,6 +8,8 @@
 
 namespace mcui::render::detail {
 
+uint16_t QuantizeTtfSize(float size_px);
+
 struct TtfPlacement {
   int glyph = 0;
   int x = 0;
@@ -21,14 +23,18 @@ struct TtfPlacement {
 
 class TtfGlyphRun {
  public:
-  TtfGlyphRun(const TtfFont& font, const char* utf8, std::size_t length, float size, Point origin);
+  TtfGlyphRun(const TtfFont& font, const char* utf8, std::size_t length, float size, Point origin,
+              uint8_t ellipsis_dots = 0);
   bool Next(TtfPlacement& out);
+  int Advance(uint32_t codepoint);
+  int Width() const;
 
  private:
   const TtfFont& font_;
   const char* utf8_;
   std::size_t length_;
   std::size_t cursor_ = 0;
+  uint8_t ellipsis_dots_ = 0;
   float scale_;
   Point origin_;
   int baseline_;

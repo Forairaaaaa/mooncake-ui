@@ -194,7 +194,8 @@ void AddChanges(const DisplayList& prev, const DisplayList& curr, const AddRect&
     if (!DrawCmdContentEquals(old, cmd)) {
       if (cmd.dirty_hint.Empty() || UsesCompleteBounds(old.type) || UsesCompleteBounds(cmd.type) ||
           old.content_version != cmd.content_version || old.blend_mode != cmd.blend_mode ||
-          old.dither != cmd.dither) {
+          old.dither != cmd.dither || old.alpha_mask_hash != cmd.alpha_mask_hash ||
+          (old.alpha_mask != nullptr) != (cmd.alpha_mask != nullptr)) {
         add(old.bounds);
         add(cmd.bounds);
       } else {
