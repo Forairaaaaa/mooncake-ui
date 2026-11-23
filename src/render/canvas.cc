@@ -11,6 +11,12 @@
 #include "ttf_internal.h"
 
 namespace mcui::render {
+#if defined(MCUI_RENDER_VECTOR)
+namespace detail {
+bool HashStrokePattern(const StrokePattern& pattern, uint64_t& value);
+}
+#endif
+
 namespace {
 
 constexpr bool ValidBlend(BlendMode blend) {
@@ -575,6 +581,14 @@ bool Canvas::PushPathCommand(DrawCmd cmd, const PathView& path, const Paint& pai
   if (!transform.IsFinite() || !path.Valid() || !HashVectorPaint(paint, paint_hash) ||
       !ValidBlend(cmd.blend_mode)) {
     return false;
+  }
+  if (stroke.pattern != nullptr) {
+    if (!detail::HashStrokePattern(*stroke.pattern, paint_hash)) {
+      return false;
+    }
+    if (stroke.pattern->trim_start == stroke.pattern->trim_end) {
+      return true;
+    }
   }
   Matrix2D inverse;
   bool skip_transparent = true;

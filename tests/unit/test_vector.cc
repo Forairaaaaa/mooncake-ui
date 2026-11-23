@@ -1,3 +1,7 @@
+#include "mooncake_ui/render/draw_cmd.h"
+
+#if defined(MCUI_RENDER_VECTOR)
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -6,11 +10,14 @@
 #include <memory>
 #include <numbers>
 #include <numeric>
+#include <string>
+#include <utility>
 
 #include "headless_backend.h"
 #include "mooncake_ui/render/canvas.h"
 #include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/software_rasterizer.h"
+#include "mooncake_ui/render/std_allocator.h"
 
 namespace {
 
@@ -123,6 +130,179 @@ bool ValidatesPathsAndBuildsGeometry() {
   return true;
 }
 
+bool ParsesSvgPathData() {
+  PathBuffer path;
+  CHECK(
+      path.builder.AddSvgPath("M10-5 11,-4 L12-3 l1 2 H14 h2 V2 v3 "
+                              "C17 6 18 7 19 8 c1 1 2 2 3 3 S25 14 26 15 s2 2 3 3 "
+                              "Q30 19 31 20 q1 2 3 4 T36 26 t2 2 "
+                              "A3 2 0 0 1 42 28 a3,2 0 014,0 Z m.5.5 l1e-3-.5 z"));
+  const auto view = path.View();
+  CHECK(view.Valid());
+  constexpr PointF kBeforeArcs[] = {
+      {10, -5}, {11, -4}, {12, -3}, {13, -1}, {14, -1}, {16, -1}, {16, 2},
+      {16, 5},  {17, 6},  {18, 7},  {19, 8},  {20, 9},  {21, 10}, {22, 11},
+      {23, 12}, {25, 14}, {26, 15}, {27, 16}, {28, 17}, {29, 18}, {30, 19},
+      {31, 20}, {32, 22}, {34, 24}, {36, 26}, {36, 26}, {36, 26}, {38, 28},
+  };
+  for (std::size_t i = 0; i < std::size(kBeforeArcs); ++i) {
+    CHECK(view.points[i].x == kBeforeArcs[i].x && view.points[i].y == kBeforeArcs[i].y);
+  }
+  CHECK(view.verbs[view.verb_count - 4] == PathVerb::kClose);
+  CHECK(view.verbs[view.verb_count - 3] == PathVerb::kMoveTo);
+  CHECK(view.points[view.point_count - 3].x == 46);
+  CHECK(view.points[view.point_count - 2].x == 10.5f);
+  CHECK(view.points[view.point_count - 1].x == 10.501f);
+  CHECK(view.points[view.point_count - 1].y == -5);
+
+  for (bool large : {false, true}) {
+    for (bool sweep : {false, true}) {
+      path.builder.Clear();
+      char data[] = "M0 0 A10 10 0 0010 0";
+      data[14] = large ? '1' : '0';
+      data[15] = sweep ? '1' : '0';
+      CHECK(path.builder.AddSvgPath(data));
+      CHECK(path.builder.VerbCount() == (large ? 5 : 2));
+      CHECK((path.points[1].y < 0) == sweep);
+      CHECK(path.points[path.builder.PointCount() - 1].x == 10);
+      for (std::size_t i = 3; i < path.builder.PointCount(); i += 3) {
+        const PointF start = path.points[i - 3];
+        const PointF end = path.points[i];
+        CHECK(std::hypot(end.x - start.x, end.y - start.y) <= 10 * std::sqrt(2.0f) + 0.001f);
+      }
+    }
+  }
+  path.builder.Clear();
+  CHECK(path.builder.AddSvgPath("M0 0 A-10 4 90 0 1 8 0 A0 5 0 1 0 10 0 A1 1 0 0 1 10 0"));
+  CHECK(path.builder.VerbCount() == 4 && path.verbs[3] == PathVerb::kLineTo);
+  CHECK(std::abs(path.points[3].x - 4) < 0.0001f && std::abs(path.points[3].y + 10) < 0.0001f);
+  path.builder.Clear();
+  CHECK(path.builder.AddSvgPath("M0 0 A1 1 0 0 1 8 0"));
+  CHECK(path.builder.VerbCount() == 3 && path.points[3].y == -4);
+  return true;
+}
+
+bool RollsBackSvgPathData() {
+  PathVerb verbs[3]{};
+  PointF points[3]{};
+  PathBuilder builder(verbs, std::size(verbs), points, std::size(points));
+  CHECK(builder.MoveTo(9, 8));
+  const char bounded[] = {'M', '1', ' ', '2', '!'};
+  CHECK(builder.AddSvgPath(bounded, 4) && builder.VerbCount() == 2);
+  CHECK(builder.AddSvgPath(" \t\r\n") && builder.AddSvgPath("", 0));
+  CHECK(!builder.AddSvgPath(nullptr));
+  CHECK(!builder.AddSvgPath("M0 0\0L2 3", 9));
+  for (const char* invalid :
+       {"L0 0", "M,0 0", "M0,,0", "M0 0,", "M0 0 2", "M. 0", "M0 0Z1", "M0 0S,2 3 4 5", "M0 0X2 3",
+        "M1e- 2", "M1e100 0", "M0 0A2 2 0 2 0 1 1", "M0 0 12 12 13 13 L99 1e+"}) {
+    CHECK(!builder.AddSvgPath(invalid));
+    CHECK(builder.VerbCount() == 2 && builder.PointCount() == 2 && !builder.Overflowed());
+    CHECK(points[0].x == 9 && points[0].y == 8 && points[1].x == 1 && points[1].y == 2);
+  }
+  CHECK(!builder.AddSvgPath("M0 0 2 3") && builder.Overflowed());
+  CHECK(!builder.AddSvgPath("M0 0,L4") && builder.Overflowed() && builder.VerbCount() == 2);
+  CHECK(builder.AddSvgPath("M3 4") && builder.VerbCount() == 3);
+  std::string oversized = "M0 0";
+  for (int i = 0; i < 65535; ++i) {
+    oversized += " 0 0";
+  }
+  builder.Clear();
+  CHECK(!builder.AddSvgPath(oversized.c_str()) && builder.Overflowed() && builder.View().Empty());
+  return true;
+}
+
+class CountingAllocator final : public IAllocator {
+ public:
+  void* Allocate(const AllocRequest& request) override {
+    if (++attempts == fail_at) {
+      return nullptr;
+    }
+    for (Block& block : blocks_) {
+      if (block.ptr == nullptr) {
+        block = {heap_.Allocate(request), request};
+        live += block.ptr != nullptr;
+        return block.ptr;
+      }
+    }
+    return nullptr;
+  }
+
+  void Deallocate(void* ptr, const AllocRequest& request) override {
+    for (Block& block : blocks_) {
+      if (block.ptr == ptr && ptr != nullptr) {
+        matched &= block.request.bytes == request.bytes &&
+                   block.request.alignment == request.alignment &&
+                   block.request.domain == request.domain;
+        heap_.Deallocate(ptr, block.request);
+        block = {};
+        --live;
+        return;
+      }
+    }
+    matched = false;
+  }
+
+  std::size_t attempts = 0;
+  std::size_t fail_at = 0;
+  std::size_t live = 0;
+  bool matched = true;
+
+ private:
+  struct Block {
+    void* ptr = nullptr;
+    AllocRequest request{};
+  };
+
+  StdHeapAllocator heap_;
+  std::array<Block, 4> blocks_{};
+};
+
+bool OwnsSvgPathsTransactionally() {
+  CountingAllocator allocator;
+  OwnedPath path;
+  CHECK(!path.Valid() && path.Version() == 0);
+  CHECK(path.Create(allocator, 0, 4) == RenderStatus::kInvalidConfig && allocator.attempts == 0);
+  CHECK(path.Create(allocator, 8, 8) == RenderStatus::kOk && path.Version() == 1);
+  CHECK(path.Valid() && path.VerbCapacity() == 8 && path.PointCapacity() == 8);
+  CHECK(path.Builder().AddSvgPath("M3 5 l2 4z"));
+  path.MarkDirty();
+  const PathView initial = path.View();
+  const auto unchanged = [&] {
+    const PathView v = path.View();
+    return path.Version() == 2 && v.verbs == initial.verbs && v.points == initial.points &&
+           v.verb_count == 3 && v.point_count == 2 && v.points[1].x == 5 && v.points[1].y == 9 &&
+           allocator.live == 2 && allocator.matched;
+  };
+  for (auto change : {0, 1, 2}) {
+    for (auto fail : {1, 2}) {
+      allocator.fail_at = allocator.attempts + fail;
+      const RenderStatus result = change == 0   ? path.Create(allocator, 9, 9)
+                                  : change == 1 ? path.Reserve(allocator, 12, 16)
+                                                : path.CreateFromSvg(allocator, "M0 0 L4 4");
+      CHECK(result == RenderStatus::kScratchExhausted && unchanged());
+    }
+  }
+  const auto attempts = allocator.attempts;
+  CHECK(path.CreateFromSvg(allocator, "   ") == RenderStatus::kInvalidConfig);
+  CHECK(path.CreateFromSvg(allocator, "M0 0 L2") == RenderStatus::kInvalidConfig);
+  CHECK(allocator.attempts == attempts && unchanged());
+  CHECK(path.Reserve(allocator, 12, 4, MemoryDomain::kPsramPreferred) == RenderStatus::kOk);
+  CHECK(path.Version() == 3 && path.VerbCapacity() == 12 && path.PointCapacity() == 8);
+  CHECK(path.View().point_count == 2 && path.View().points[1].y == 9 && allocator.live == 2);
+  CHECK(path.CreateFromSvg(allocator, "M0 0L2 3z", 9) == RenderStatus::kOk);
+  CHECK(path.Version() == 4 && path.VerbCapacity() == 3 && path.PointCapacity() == 2);
+  OwnedPath moved(std::move(path));
+  CHECK(!path.Valid() && path.Version() == 0 && moved.Version() == 4);
+  CHECK(path.Create(allocator, 4, 4) == RenderStatus::kOk && allocator.live == 4);
+  path = std::move(moved);
+  CHECK(!moved.Valid() && path.Version() == 4 && allocator.live == 2);
+  CHECK(std::as_const(path).Builder().View().points[1].x == 2);
+  path.Destroy();
+  CHECK(!path.Valid() && path.Version() == 0 && path.View().Empty());
+  CHECK(allocator.live == 0 && allocator.matched);
+  return true;
+}
+
 bool FillsByLocalWinding() {
   VectorFixture f;
   PathBuffer path;
@@ -205,6 +385,105 @@ bool StrokesCapsJoinsAndDegeneracies() {
   return true;
 }
 
+bool CutsPatternInLocalSpace() {
+  VectorFixture f;
+  PathBuffer path;
+  AlphaImage pixels{};
+  StrokePattern pattern{.dashes = {6, 4}, .dash_count = 2, .dash_offset = 2};
+  StrokeStyle style{2, 4, LineCap::kButt, LineJoin::kMiter, &pattern};
+  const auto draw = [&](Matrix2D transform = {}) {
+    f.list.Clear();
+    return f.canvas.StrokePath(1, path.View(), kSolid, style, transform) &&
+           f.Render(AlphaTarget(pixels)) == RenderStatus::kOk;
+  };
+  CHECK(path.builder.AddSvgPath("M4 12H36"));
+  CHECK(draw());
+  CHECK(At(pixels, 4, 11) == 255 && At(pixels, 7, 11) == 255 && At(pixels, 8, 11) == 0);
+  CHECK(At(pixels, 11, 11) == 0 && At(pixels, 12, 11) == 255);
+  const AlphaImage forward = pixels;
+  pattern.dash_offset = -8;
+  CHECK(draw() && pixels == forward);
+  pattern.dash_offset = 22;
+  CHECK(draw() && pixels == forward);
+  CHECK(draw(Matrix2D::Scale(0.5f, 2)));
+  for (int x = 0; x < kView.width / 2; ++x) {
+    CHECK(At(pixels, x, 22) == At(forward, 2 * x, 11));
+  }
+
+  pattern = {.dashes = {4, 2, 3}, .dash_count = 3};
+  CHECK(draw());
+  CHECK(At(pixels, 4, 11) == 255 && At(pixels, 8, 11) == 0 && At(pixels, 10, 11) == 255);
+  CHECK(At(pixels, 13, 11) == 0 && At(pixels, 17, 11) == 255 && At(pixels, 19, 11) == 0);
+  CHECK(At(pixels, 22, 11) == 255);
+  pattern = {.dashes = {0, 6}, .dash_count = 2};
+  style.cap = LineCap::kRound;
+  CHECK(draw() && At(pixels, 4, 11) > 0 && At(pixels, 7, 11) == 0 && At(pixels, 10, 11) > 0);
+  style.cap = LineCap::kButt;
+  CHECK(draw() && At(pixels, 4, 11) == 0 && At(pixels, 10, 11) == 0);
+
+  pattern = {.dashes = {6, 4},
+             .dash_count = 2,
+             .dash_offset = 2,
+             .trim_start = 0.375f,
+             .trim_end = 0.75f,
+             .trim_offset = 1.5f};
+  CHECK(draw());
+  CHECK(At(pixels, 32, 11) == 255 && At(pixels, 35, 11) == 255 && At(pixels, 31, 11) == 0);
+  CHECK(At(pixels, 4, 11) == 255 && At(pixels, 7, 11) == 255 && At(pixels, 8, 11) == 0);
+
+  path.builder.Clear();
+  CHECK(path.builder.AddSvgPath("M8 8H24V24H8Z"));
+  style.width = 4;
+  pattern = {.dashes = {10, 4},
+             .dash_count = 2,
+             .dash_offset = 2,
+             .trim_start = 0.375f,
+             .trim_end = 0.625f,
+             .trim_offset = 1.5625f};
+  CHECK(draw() && At(pixels, 6, 6) == 255 && At(pixels, 7, 10) == 255);
+  CHECK(At(pixels, 11, 8) == 255 && At(pixels, 14, 8) == 0 && At(pixels, 16, 8) == 255);
+  pattern.dash_count = 0;
+  pattern.trim_start = 1;
+  pattern.trim_end = 0;
+  CHECK(draw() && At(pixels, 6, 6) == 255 && At(pixels, 23, 25) == 255);
+  pattern.trim_end = 1;
+  CHECK(draw() && f.list.Count() == 0);
+  pattern.dash_count = 9;
+  CHECK(!draw());
+  pattern.dash_count = 2;
+  pattern.dashes[0] = -1;
+  CHECK(!draw());
+  pattern.dashes[0] = 0;
+  pattern.dashes[1] = 0;
+  CHECK(!draw());
+  pattern.dashes[0] = std::numeric_limits<float>::max();
+  pattern.dashes[1] = pattern.dashes[0];
+  CHECK(!draw());
+  pattern.dashes[0] = 1;
+  pattern.dashes[1] = 1;
+  pattern.trim_offset = std::numeric_limits<float>::quiet_NaN();
+  CHECK(!draw());
+  return true;
+}
+
+bool CapsPatternIntervals() {
+  VectorFixture f;
+  PathBuffer path;
+  CHECK(path.builder.AddSvgPath("M4 14H36"));
+  StrokePattern pattern{.dashes = {0.0078125f, 0.0078125f}, .dash_count = 2};
+  const auto record = [&] {
+    f.list.Clear();
+    return f.canvas.StrokePath(1, path.View(), kSolid, {.pattern = &pattern});
+  };
+  alignas(std::max_align_t) std::byte scratch[192 * 1024];
+  f.rasterizer.SetVectorScratch({scratch, sizeof(scratch)});
+  AlphaImage pixels{};
+  CHECK(record() && f.Render(AlphaTarget(pixels)) == RenderStatus::kOk);
+  pattern.dashes[0] = pattern.dashes[1] = 0.0078f;
+  CHECK(record() && f.Render(AlphaTarget(pixels)) == RenderStatus::kScratchExhausted);
+  return true;
+}
+
 bool SamplesGradientsAndDithers() {
   VectorFixture f;
   PathBuffer path;
@@ -250,6 +529,69 @@ bool SamplesGradientsAndDithers() {
   CHECK(At(rgb, 0, 0) == Color::FromHex(0x7a7a7a).ToRgb565());
   CHECK(At(rgb, 1, 0) == Color::FromRgb(126, 124, 126).ToRgb565());
   CHECK(At(rgb, 1, 1) == Color::FromRgb(124, 123, 124).ToRgb565());
+  return true;
+}
+
+bool SamplesConicGradient() {
+  constexpr float kPi = std::numbers::pi_v<float>;
+  VectorFixture f;
+  PathBuffer path;
+  CHECK(path.builder.AddRect(0, 0, kView.width, kView.height));
+  ConicGradient gradient{.center = {10.5f, 10.5f},
+                         .sweep_angle_rad = kPi,
+                         .stops = {{1, kWhite}, {0, kBlack}},
+                         .stop_count = 2};
+  const auto record = [&](bool dither = false) {
+    f.list.Clear();
+    return f.canvas.FillPath(1, path.View(), Paint::Conic(&gradient), FillRule::kNonZero, {}, 0,
+                             BlendMode::kSrc, 255, dither);
+  };
+  ArgbImage argb{};
+  const auto draw = [&] { return record() && f.Render(ArgbTarget(argb)) == RenderStatus::kOk; };
+  CHECK(draw() && At(argb, 10, 10) == 0xff000000 && At(argb, 18, 10) == 0xff000000);
+  CHECK(At(argb, 10, 18) == 0xff808080 && At(argb, 2, 10) == 0xffffffff);
+  CHECK(At(argb, 10, 2) == 0xffffffff);
+  gradient.sweep_angle_rad = -kPi;
+  CHECK(draw() && At(argb, 10, 2) == 0xff808080 && At(argb, 10, 18) == 0xffffffff);
+  gradient.sweep_angle_rad = -0.0f;
+  CHECK(draw() && At(argb, 10, 10) == 0xffffffff && At(argb, 10, 18) == 0xffffffff);
+  gradient.sweep_angle_rad = 2 * kPi;
+  CHECK(draw());
+  CHECK((At(argb, 10, 18) & 0xff) == 64);
+  CHECK((At(argb, 2, 10) & 0xff) == 128);
+  CHECK((At(argb, 38, 11) & 0xff) <= 2 && (At(argb, 38, 9) & 0xff) >= 253);
+  gradient.start_angle_rad = kPi;
+  CHECK(draw() && At(argb, 2, 10) == 0xff000000);
+  CHECK((At(argb, 0, 9) & 0xff) <= 5 && (At(argb, 0, 11) & 0xff) >= 250);
+  gradient.start_angle_rad = 0;
+  gradient.sweep_angle_rad = kPi / 2;
+  gradient.spread = SpreadMode::kRepeat;
+  CHECK(draw() && At(argb, 10, 2) == 0xff000000);
+  gradient.spread = SpreadMode::kReflect;
+  CHECK(draw() && At(argb, 10, 2) == 0xffffffff && At(argb, 2, 10) == 0xff000000);
+  gradient.spread = SpreadMode::kClamp;
+  gradient.sweep_angle_rad = 2 * kPi;
+  gradient.center = {};
+  gradient.local_transform =
+      Matrix2D::Multiply(Matrix2D::Translate(12.5f, 13.5f), Matrix2D::Rotate(kPi / 2));
+  CHECK(draw() && At(argb, 6, 13) == 0xff404040);
+  gradient.local_transform = {};
+  gradient.stops[0].color = gradient.stops[1].color = Color::FromHex(0x7a7a7a);
+  std::array<uint16_t, kView.Area()> rgb{}, swapped{};
+  CHECK(record(true));
+  CHECK(f.Render({rgb.data(), kView.width, kView.height, kView.width}) == RenderStatus::kOk);
+  CHECK(f.Render({swapped.data(), kView.width, kView.height, kView.width,
+                  PixelFormat::kRgb565Swapped}) == RenderStatus::kOk);
+  CHECK(At(rgb, 0, 0) == Color::FromHex(0x7a7a7a).ToRgb565());
+  CHECK(At(rgb, 1, 0) == Color::FromRgb(126, 124, 126).ToRgb565());
+  CHECK(At(rgb, 1, 1) == Color::FromRgb(124, 123, 124).ToRgb565());
+  for (std::size_t i = 0; i < rgb.size(); ++i) {
+    CHECK(swapped[i] == static_cast<uint16_t>((rgb[i] << 8) | (rgb[i] >> 8)));
+  }
+  gradient.stops[0].color = gradient.stops[1].color = Color::FromHex(0xa06020, 128);
+  CHECK(draw() && At(argb, 10, 10) == 0x80503010);
+  gradient.start_angle_rad = std::numeric_limits<float>::infinity();
+  CHECK(!record() && !f.canvas.FillPath(1, path.View(), Paint::Conic(nullptr)));
   return true;
 }
 
@@ -426,6 +768,64 @@ bool DiffsOldAndNewBoundsWithoutReadingHistoricalResources() {
   return true;
 }
 
+bool DiffsNewPaintsWithoutReadingHistoricalResources() {
+  VectorFixture f;
+  PathBuffer path;
+  CHECK(path.builder.AddSvgPath("M6 6H26V26H6Z"));
+  DrawCmd history[12]{};
+  std::array<uint16_t, kView.Area()> backbuffer{};
+  HeadlessBackend backend({.width = kView.width, .height = kView.height});
+  Compositor compositor(
+      backend, f.rasterizer,
+      {.primary_surface = {backbuffer.data(), kView.width, kView.height, kView.width},
+       .prev_cmd_storage = history,
+       .prev_cmd_capacity = std::size(history)});
+  const StrokePattern original{.dashes = {6, 4}, .dash_count = 2};
+  const ConicGradient sweep{.center = {16, 16}, .stops = {{0, kBlue}, {1, kRed}}, .stop_count = 2};
+  const auto record = [&](const StrokePattern& pattern, const ConicGradient& gradient) {
+    f.list.Clear();
+    return f.canvas.StrokePath(1, path.View(), Paint::Conic(&gradient),
+                               {.width = 4, .pattern = &pattern});
+  };
+  {
+    const StrokePattern pattern = original;
+    const ConicGradient gradient = sweep;
+    CHECK(record(pattern, gradient));
+    CHECK(compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+    CHECK(backend.Framebuffer()[5 * kView.width + 8] != kBlack.ToRgb565());
+  }
+  auto heap_pattern = std::make_unique<StrokePattern>(original);
+  auto heap_gradient = std::make_unique<ConicGradient>(sweep);
+  CHECK(record(*heap_pattern, *heap_gradient));
+  CHECK(compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+  heap_gradient.reset();
+  heap_pattern.reset();
+
+  auto pattern = original;
+  auto gradient = sweep;
+  CHECK(record(pattern, gradient) && compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+  pattern.dashes[7] = std::numeric_limits<float>::quiet_NaN();
+  CHECK(record(pattern, gradient) && compositor.RenderFrame(f.list).status == RenderStatus::kIdle);
+  const StrokePattern same = pattern;
+  CHECK(record(same, gradient) && compositor.RenderFrame(f.list).status == RenderStatus::kIdle);
+  for (float StrokePattern::* member : {&StrokePattern::dash_offset, &StrokePattern::trim_start,
+                                        &StrokePattern::trim_end, &StrokePattern::trim_offset}) {
+    pattern.*member = 0.25f;
+    CHECK(record(pattern, gradient) && compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+    pattern.*member = original.*member;
+    CHECK(record(pattern, gradient) && compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+  }
+  pattern.dashes[1] = 5;
+  CHECK(record(pattern, gradient) && compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+  pattern.dash_count = 1;
+  CHECK(record(pattern, gradient) && compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+  gradient.start_angle_rad = 0.5f;
+  CHECK(record(pattern, gradient) && compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+  gradient.sweep_angle_rad = -1.0f;
+  CHECK(record(pattern, gradient) && compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+  return true;
+}
+
 bool MatchesDirectAndTiledFrames() {
   constexpr int16_t kWidth = 320;
   constexpr int16_t kHeight = 48;
@@ -442,18 +842,30 @@ bool MatchesDirectAndTiledFrames() {
     coverage[i] = 80 + i % 176;
   }
   CHECK(canvas.SetAlphaMask(SurfaceView::FromAlpha8(coverage.data(), kWidth, kHeight, kWidth)));
-  RadialGradient gradient{
-      .center = {130, 18}, .radius = 97, .stops = {{0, kRed}, {1, kBlue}}, .stop_count = 2};
-  CHECK(canvas.FillPath(1, path.View(), Paint::Radial(&gradient), FillRule::kEvenOdd, {}, 0,
+  ConicGradient gradient{.center = {130, 18}, .stops = {{0, kRed}, {1, kBlue}}, .stop_count = 2};
+  CHECK(canvas.FillPath(1, path.View(), Paint::Conic(&gradient), FillRule::kEvenOdd, {}, 0,
                         BlendMode::kSrcOver, 255, true));
-  CHECK(canvas.StrokePath(2, path.View(), kSolid, {3.5f, 3, LineCap::kRound, LineJoin::kRound}, {},
-                          0, BlendMode::kSrcOver, 176, true));
+  const StrokePattern pattern{.dashes = {7, 4, 3},
+                              .dash_count = 3,
+                              .dash_offset = -5,
+                              .trim_start = 0.125f,
+                              .trim_end = 0.875f,
+                              .trim_offset = 0.75f};
+  const StrokeStyle style{3.5f, 3, LineCap::kRound, LineJoin::kRound, &pattern};
+  CHECK(canvas.StrokePath(2, path.View(), kSolid, style, Matrix2D::Scale(0.94f, 1.05f), 0,
+                          BlendMode::kSrcOver, 176, true));
   CHECK(f.rasterizer.PrepareFrame(f.list, view) == RenderStatus::kOk);
   const std::size_t required_scratch = f.rasterizer.LastVectorScratchPeakBytes();
   f.rasterizer.SetVectorScratch({f.scratch, required_scratch});
   DrawCmd prev_a[12]{}, prev_b[12]{}, prev_c[12]{};
   uint16_t direct_pixels[kWidth * kHeight]{}, strip_a[kWidth * kStrip]{},
       strip_b[kWidth * kStrip]{}, narrow[kNarrow * kStrip]{};
+  uint16_t reference[kWidth * kHeight]{};
+  alignas(std::max_align_t) std::byte reference_scratch[48 * 1024];
+  SoftwareRasterizer reference_rasterizer;
+  reference_rasterizer.SetVectorScratch({reference_scratch, sizeof(reference_scratch)});
+  CHECK(RenderToSurface(reference_rasterizer, {reference, kWidth, kHeight, kWidth}, f.list,
+                        kBlack) == RenderStatus::kOk);
   const DisplayCaps caps{.width = kWidth, .height = kHeight, .align_x = 2, .align_y = 2};
   HeadlessBackend direct(caps), strips(caps), tiles(caps);
   Compositor a(direct, f.rasterizer,
@@ -480,8 +892,83 @@ bool MatchesDirectAndTiledFrames() {
   CHECK(b.RenderFrame(f.list).status == RenderStatus::kOk);
   CHECK(c.RenderFrame(f.list).status == RenderStatus::kOk);
   CHECK(strips.PresentCallCount() == 3 && tiles.PresentCallCount() == 12);
+  CHECK(std::equal(std::begin(reference), std::end(reference), direct_pixels));
   CHECK(std::equal(std::begin(direct_pixels), std::end(direct_pixels), strips.Framebuffer()));
   CHECK(std::equal(std::begin(direct_pixels), std::end(direct_pixels), tiles.Framebuffer()));
+  return true;
+}
+
+bool MatchesConicAcrossTargetFormats() {
+  constexpr int16_t kWidth = 48;
+  constexpr int16_t kHeight = 48;
+  constexpr int16_t kStrip = 16;
+  const Rect screen{0, 0, kWidth, kHeight};
+  VectorFixture f;
+  Canvas canvas(f.list, screen);
+  PathBuffer path;
+  CHECK(path.builder.AddEllipse(24.4f, 25, 22, 19));
+  const ConicGradient gradient{
+      .center = {18.5f, 23.5f},
+      .start_angle_rad = -0.63f,
+      .sweep_angle_rad = -2.8f,
+      .stops = {{0, Color::FromHex(0xdd8534, 123)}, {1, Color::FromHex(0x29777c)}},
+      .stop_count = 2,
+      .spread = SpreadMode::kReflect};
+  CHECK(canvas.FillPath(1, path.View(), Paint::Conic(&gradient), FillRule::kNonZero, {}, 0,
+                        BlendMode::kSrcOver, 255, true));
+  for (const PixelFormat format :
+       {PixelFormat::kRgb565, PixelFormat::kRgb565Swapped, PixelFormat::kArgb8888}) {
+    const int32_t stride = kWidth * BytesPerPixel(format);
+    std::array<uint32_t, kWidth * kHeight> whole{}, tiled{};
+    CHECK(RenderToSurface(f.rasterizer,
+                          Surface::FromBytes(whole.data(), kWidth, kHeight, stride, format), f.list,
+                          kTransparent) == RenderStatus::kOk);
+    auto* bytes = reinterpret_cast<uint8_t*>(tiled.data());
+    for (int16_t y = 0; y < kHeight; y += kStrip) {
+      const Rect clip{0, y, kWidth, kStrip};
+      const Surface target = Surface::FromBytes(bytes + stride * y, kWidth, kStrip, stride, format);
+      f.rasterizer.Draw(target, {0, y}, clip, f.commands[0], nullptr);
+    }
+    CHECK(whole == tiled);
+  }
+  return true;
+}
+
+bool MeasuresExactPatternScratch() {
+  VectorFixture f;
+  PathBuffer path;
+  CHECK(path.builder.AddSvgPath("M3 20C8 0 30 42 37 19 A12 12 0 0 1 15 30"));
+  const StrokePattern pattern{.dashes = {2, 1, 3},
+                              .dash_count = 3,
+                              .trim_start = 0.2f,
+                              .trim_end = 0.95f,
+                              .trim_offset = 0.625f};
+  CHECK(f.canvas.StrokePath(1, path.View(), kSolid,
+                            {3, 4, LineCap::kRound, LineJoin::kRound, &pattern}));
+  std::array<uint16_t, kView.Area()> backbuffer;
+  backbuffer.fill(0x1234);
+  const auto before = backbuffer;
+  DrawCmd previous[12]{};
+  HeadlessBackend backend({.width = kView.width, .height = kView.height});
+  const Surface target{backbuffer.data(), kView.width, kView.height, kView.width};
+  Compositor compositor(backend, f.rasterizer,
+                        {.primary_surface = target,
+                         .prev_cmd_storage = previous,
+                         .prev_cmd_capacity = std::size(previous)});
+  CHECK(f.rasterizer.PrepareFrame(f.list, kView) == RenderStatus::kOk);
+  const std::size_t peak = f.rasterizer.LastVectorScratchPeakBytes();
+  CHECK(peak > 1);
+  f.rasterizer.SetVectorScratch({f.scratch, peak - 1});
+  CHECK(compositor.RenderFrame(f.list).status == RenderStatus::kScratchExhausted);
+  CHECK(backend.BeginFrameCount() == 0 && backend.PresentCallCount() == 0);
+  CHECK(backend.EndFrameCount() == 0 && backbuffer == before);
+  CHECK(f.Render(target, kBlack) == RenderStatus::kScratchExhausted && backbuffer == before);
+  f.rasterizer.SetVectorScratch({f.scratch, peak});
+  CHECK(compositor.RenderFrame(f.list).status == RenderStatus::kOk);
+  CHECK(backend.BeginFrameCount() == 1 && backend.PresentCallCount() == 1);
+  const auto direct = backbuffer;
+  CHECK(f.Render(target, kBlack) == RenderStatus::kOk && backbuffer == direct);
+  std::cout << "Pattern scratch peak=" << peak << ", peak-1 rejected before BeginFrame/Present\n";
   return true;
 }
 
@@ -554,10 +1041,28 @@ bool ExhaustionHasNoOutputSideEffects() {
 }
 
 bool RunTests() {
-  return ValidatesPathsAndBuildsGeometry() && FillsByLocalWinding() &&
-         StrokesCapsJoinsAndDegeneracies() && SamplesGradientsAndDithers() &&
-         TilesPatternInLocalSpace() && CompositesIntoFourFormats() &&
-         AppliesMaskAndRejectsAliases() && RejectsInvalidRecordingAndSkipsInvisiblePaths() &&
-         DiffsOldAndNewBoundsWithoutReadingHistoricalResources() && MatchesDirectAndTiledFrames() &&
+  std::cout << "VECTOR=ON, pointer=" << sizeof(void*) << " B, DrawCmd=" << sizeof(DrawCmd)
+            << " B\n";
+  return ValidatesPathsAndBuildsGeometry() && ParsesSvgPathData() && RollsBackSvgPathData() &&
+         OwnsSvgPathsTransactionally() && FillsByLocalWinding() &&
+         StrokesCapsJoinsAndDegeneracies() && CutsPatternInLocalSpace() && CapsPatternIntervals() &&
+         SamplesGradientsAndDithers() && SamplesConicGradient() && TilesPatternInLocalSpace() &&
+         CompositesIntoFourFormats() && AppliesMaskAndRejectsAliases() &&
+         RejectsInvalidRecordingAndSkipsInvisiblePaths() &&
+         DiffsOldAndNewBoundsWithoutReadingHistoricalResources() &&
+         DiffsNewPaintsWithoutReadingHistoricalResources() && MatchesDirectAndTiledFrames() &&
+         MatchesConicAcrossTargetFormats() && MeasuresExactPatternScratch() &&
          VerticalClipKeepsSpanningEdgesWithinScratch() && ExhaustionHasNoOutputSideEffects();
 }
+
+#else
+
+#include <iostream>
+
+bool RunTests() {
+  std::cout << "VECTOR=OFF, pointer=" << sizeof(void*)
+            << " B, DrawCmd=" << sizeof(mcui::render::DrawCmd) << " B\n";
+  return true;
+}
+
+#endif

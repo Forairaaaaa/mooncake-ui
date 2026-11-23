@@ -772,6 +772,8 @@ void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
 }
 
 #if defined(MCUI_RENDER_VECTOR)
+constexpr float kFullTurnRad = 2.0f * std::numbers::pi_v<float>;
+
 float Spread(float value, SpreadMode mode) {
   switch (mode) {
     case SpreadMode::kClamp:
@@ -872,6 +874,19 @@ class VectorShader {
       case PaintType::kPattern:
         return paint.shader.pattern != nullptr && paint.shader.pattern->surface.Valid() &&
                Invert(paint.shader.pattern->local_transform);
+      case PaintType::kConicGradient: {
+        if (paint.shader.conic == nullptr) {
+          return false;
+        }
+        const auto& gradient = *paint.shader.conic;
+        if (!std::isfinite(gradient.start_angle_rad) || !std::isfinite(gradient.sweep_angle_rad)) {
+          return false;
+        }
+        start_ = gradient.center;
+        conic_start_ = remainderf(gradient.start_angle_rad, kFullTurnRad);
+        conic_sweep_ = gradient.sweep_angle_rad;
+        return InitGradient(gradient) && Invert(gradient.local_transform);
+      }
     }
     return false;
   }
@@ -894,7 +909,10 @@ class VectorShader {
       }
       return;
     }
-    const Color color = GradientColor(type, sample_point.x - start_.x, sample_point.y - start_.y);
+    const Color color =
+        type == PaintType::kConicGradient
+            ? ConicColor(sample_point)
+            : GradientColor(type, sample_point.x - start_.x, sample_point.y - start_.y);
     area.PutColor(pixels, x - first, x, y, WithCoverage(color, coverage));
   }
 
@@ -945,7 +963,45 @@ class VectorShader {
       value =
           std::isfinite(inverse_radius_) ? distance * inverse_radius_ : distance / radial_radius_;
     }
-    const float t = Spread(value, spread_);
+    return InterpolateStops(Spread(value, spread_));
+  }
+
+  Color ConicColor(PointF point) const {
+    if (conic_sweep_ == 0) {
+      return stops_[stop_count_ - 1].color;
+    }
+    float dx = point.x - start_.x;
+    float dy = point.y - start_.y;
+    if (dx == 0 && dy == 0) {
+      return stops_[0].color;
+    }
+    if ((!std::isfinite(dx) || !std::isfinite(dy)) && std::isfinite(point.x) &&
+        std::isfinite(point.y)) {
+      dx = point.x * 0.5f - start_.x * 0.5f;
+      dy = point.y * 0.5f - start_.y * 0.5f;
+    }
+    constexpr float kPi = std::numbers::pi_v<float>;
+    const float theta = dy == 0   ? (dx < 0 ? copysignf(kPi, dy) : dy)
+                        : dx == 0 ? copysignf(kPi / 2, dy)
+                                  : atan2f(dy, dx);
+    float delta = conic_sweep_ > 0 ? theta - conic_start_ : conic_start_ - theta;
+    if (delta < 0) {
+      delta = delta == -kFullTurnRad
+                  ? 0.0f
+                  : std::min(delta + kFullTurnRad, std::nextafter(kFullTurnRad, 0.0f));
+    } else if (delta >= kFullTurnRad) {
+      delta = 0;
+    }
+    const float sweep = std::abs(conic_sweep_);
+    float value = delta / sweep;
+    if (std::isinf(value) && spread_ != SpreadMode::kClamp) {
+      const float period = spread_ == SpreadMode::kRepeat ? sweep : 2 * sweep;
+      value = fmodf(delta, period) / sweep;
+    }
+    return InterpolateStops(Spread(value, spread_));
+  }
+
+  Color InterpolateStops(float t) const {
     if (t < stops_[0].offset) {
       return stops_[0].color;
     }
@@ -980,6 +1036,8 @@ class VectorShader {
   float inverse_scale_ = 0;
   float radial_radius_ = 0;
   float inverse_radius_ = 0;
+  float conic_start_ = 0;
+  float conic_sweep_ = 0;
 };
 
 struct VectorPaintRows {

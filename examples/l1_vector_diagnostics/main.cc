@@ -49,13 +49,20 @@ constexpr Color kTransparent = Color::FromHex(0, 0);
 
 constexpr StrokeStyle kGaugeStroke{6, 4, LineCap::kRound, LineJoin::kRound};
 constexpr StrokeStyle kWaveStroke{2, 4, LineCap::kRound, LineJoin::kRound};
-constexpr LinearGradient kGaugeGradient{
-    .p0 = {-39, 12},
-    .p1 = {35, -27},
-    .stops = {{0, Color::FromHex(0x4b779d)},
-              {0.52f, Color::FromHex(0x66b8c3)},
-              {1, Color::FromHex(0xb9e7d4)}},
-    .stop_count = 3,
+constexpr float Radians(float degrees) { return degrees * std::numbers::pi_v<float> / 180; }
+
+constexpr ConicGradient kGaugeGradient{
+    .start_angle_rad = Radians(135),
+    .sweep_angle_rad = Radians(250),
+    .stops = {{0, Color::FromHex(0x5a85a8)},
+              {0.48f, Color::FromHex(0x66b8c3)},
+              {0.78f, Color::FromHex(0xb9e7d4)},
+              {1, Color::FromHex(0xe3eac7)}},
+    .stop_count = 4,
+};
+constexpr StrokePattern kGaugeTickTrack{
+    .dashes = {2.0f, 5.0f},
+    .dash_count = 2,
 };
 constexpr RadialGradient kHubGradient{
     .center = {-2, -2},
@@ -81,32 +88,8 @@ struct PathStorage {
   PathView View() const { return path.View(); }
 };
 
-constexpr float Radians(float degrees) { return degrees * std::numbers::pi_v<float> / 180; }
-
 Matrix2D Pose(Point origin, float angle = 0) {
   return Matrix2D::Multiply(Matrix2D::Translate(origin.x, origin.y), Matrix2D::Rotate(angle));
-}
-
-bool BuildArc(PathBuilder& path, float radius, float start_degrees, float end_degrees) {
-  const int spans = static_cast<int>(std::ceil((end_degrees - start_degrees) / 75));
-  const float step = Radians(end_degrees - start_degrees) / spans;
-  const float tangent = (4.0f / 3) * std::tan(step / 4);
-  float start = Radians(start_degrees);
-  PointF from{radius * std::cos(start), radius * std::sin(start)};
-  if (!path.MoveTo(from.x, from.y)) {
-    return false;
-  }
-  for (int i = 0; i < spans; ++i) {
-    const float end = start + step;
-    const PointF to{radius * std::cos(end), radius * std::sin(end)};
-    if (!path.CubicTo(from.x - tangent * from.y, from.y + tangent * from.x, to.x + tangent * to.y,
-                      to.y - tangent * to.x, to.x, to.y)) {
-      return false;
-    }
-    start = end;
-    from = to;
-  }
-  return true;
 }
 
 bool BuildStar(PathBuilder& path) {
@@ -135,9 +118,8 @@ class VectorShowcase {
   bool Prepare(SoftwareRasterizer& rasterizer, std::size_t& scratch_peak) {
     constexpr PointF kNeedle[] = {{-9, -4.5f}, {31, 0}, {-9, 4.5f}};
     constexpr PointF kJoin[] = {{-8, 6}, {0, -7}, {8, 6}};
-    if (!(BuildArc(track_.path, 42, 145, 395) && BuildArc(progress_.path, 42, 145, 327) &&
-          minor_tick_.path.MoveTo(35, 0) && minor_tick_.path.LineTo(37, 0) &&
-          major_tick_.path.MoveTo(32, 0) && major_tick_.path.LineTo(37, 0) &&
+    if (!(track_.path.AddSvgPath("M-34.404 22.943 A42 40 0 1 1 34.404 22.943") &&
+          ticks_.path.AddSvgPath("M-28.670 18.928 A35 33 0 1 1 28.670 18.928") &&
           needle_.path.AddPolygon(kNeedle, std::size(kNeedle)) && hub_.path.AddCircle(0, 0, 7) &&
           BuildStar(star_.path) && cap_.path.MoveTo(-11, 0) && cap_.path.LineTo(11, 0) &&
           BuildCapGuides(cap_guides_.path) &&
@@ -168,7 +150,7 @@ class VectorShowcase {
       wave_.points[7].y = 11;
       wave_.points[8].y = 3;
       ++wave_version_;
-      needle_angle_ = Radians(317);
+      progress_.trim_end = tick_progress_.trim_end = 0.75f;
     } else if (frame == 3) {
       pattern_.local_transform = Pose({5, 2}, Radians(13));
       reflect_.local_transform = Matrix2D::Translate(6, 0);
@@ -238,24 +220,21 @@ class VectorShowcase {
 
   bool DrawGauge(Canvas& canvas, uint32_t& id) const {
     const Matrix2D center = Pose(kGaugeCenter);
-    if (!(DrawCard(canvas, id, kGaugeCard, "Gauge") &&
-          canvas.StrokePath(id++, track_.View(), Paint::Solid(kTrack), kGaugeStroke, center) &&
-          canvas.StrokePath(id++, progress_.View(), Paint::Linear(&kGaugeGradient), kGaugeStroke,
-                            center, 0, BlendMode::kSrcOver, 255, true))) {
-      return false;
-    }
-
-    for (int i = 0; i <= 10; ++i) {
-      const bool major = i % 5 == 0;
-      const PathView tick = major ? major_tick_.View() : minor_tick_.View();
-      const Matrix2D pose = Pose(kGaugeCenter, Radians(145.0f + 25 * i));
-      if (!canvas.StrokePath(id++, tick, Paint::Solid(major ? kSecondary : kGuide), {1}, pose)) {
-        return false;
-      }
-    }
-    const Matrix2D rotation = Pose(kGaugeCenter, needle_angle_);
+    StrokeStyle sweep = kGaugeStroke;
+    sweep.pattern = &progress_;
+    const StrokeStyle ticks{2, 4, LineCap::kButt, LineJoin::kRound, &kGaugeTickTrack};
+    StrokeStyle active_ticks = ticks;
+    active_ticks.pattern = &tick_progress_;
+    const Matrix2D rotation = Pose(kGaugeCenter, Radians(145 + 250 * progress_.trim_end));
     const StrokeStyle sharp{1.2f, 10, LineCap::kButt, LineJoin::kMiter};
-    return canvas.FillPath(id++, needle_.View(), Paint::Solid(kPrimary), FillRule::kNonZero,
+    return DrawCard(canvas, id, kGaugeCard, "Sweep") &&
+           canvas.Text(id++, {103, 42}, "SVG arc", kStudioCaptionFont, kSecondary) &&
+           canvas.StrokePath(id++, track_.View(), Paint::Solid(kTrack), kGaugeStroke, center) &&
+           canvas.StrokePath(id++, track_.View(), Paint::Conic(&kGaugeGradient), sweep, center, 0,
+                             BlendMode::kSrcOver, 255, true) &&
+           canvas.StrokePath(id++, ticks_.View(), Paint::Solid(kGuide), ticks, center) &&
+           canvas.StrokePath(id++, ticks_.View(), Paint::Solid(kSecondary), active_ticks, center) &&
+           canvas.FillPath(id++, needle_.View(), Paint::Solid(kPrimary), FillRule::kNonZero,
                            rotation) &&
            canvas.StrokePath(id++, needle_.View(), Paint::Solid(kPrimary), sharp, rotation) &&
            canvas.FillPath(id++, hub_.View(), Paint::Radial(&kHubGradient), FillRule::kNonZero,
@@ -332,8 +311,8 @@ class VectorShowcase {
            CenterCaption(canvas, id, kReflectBox.x + kReflectBox.width / 2, 215, "Reflect");
   }
 
-  PathStorage<18> track_, progress_, hub_, plot_outline_, swatch_;
-  PathStorage<8> minor_tick_, major_tick_, needle_, star_, cap_, cap_guides_, join_, plot_;
+  PathStorage<18> track_, ticks_, hub_, plot_outline_, swatch_;
+  PathStorage<8> needle_, star_, cap_, cap_guides_, join_, plot_;
   PathStorage<16> wave_;
   PathView wave_line_{};
   std::array<uint8_t, kWaveBox.Area()> wave_mask_{};
@@ -353,7 +332,8 @@ class VectorShowcase {
       .stop_count = 3,
       .spread = SpreadMode::kReflect,
   };
-  float needle_angle_ = Radians(221);
+  StrokePattern progress_{.trim_end = 0.46f};
+  StrokePattern tick_progress_{.dashes = {2.0f, 5.0f}, .dash_count = 2, .trim_end = 0.46f};
   uint32_t wave_version_ = 0;
   uint32_t paint_version_ = 0;
 };
@@ -526,7 +506,7 @@ bool SaveFrame(const HeadlessBackend& backend, const FrameReport& report, const 
        << ",\"outside_replayed_pixels\":" << report.audit.outside_replayed
        << ",\"strip_outside_replayed_pixels\":" << tiled.audit.outside_replayed
        << ",\"scratch_peak_bytes\":" << report.audit.scratch_peak
-       << ",\"direct_strip_equal\":true,\"dirty_rects\":[";
+       << ",\"direct_strip_equal\":true,\"full_reference_equal\":true,\"dirty_rects\":[";
   for (std::size_t i = 0; i < report.presents; ++i) {
     const Rect rect = backend.LastFrameDirtyRects()[i];
     json << (i == 0 ? "" : ",") << "{\"x\":" << rect.x << ",\"y\":" << rect.y
@@ -558,8 +538,13 @@ int main(int argc, char** argv) {
   SoftwareRasterizer software;
   alignas(std::max_align_t) std::byte scratch[kScratchCapacity];
   software.SetVectorScratch({scratch, sizeof(scratch)});
+  SoftwareRasterizer reference;
+  alignas(std::max_align_t) std::byte reference_scratch[kScratchCapacity];
+  reference.SetVectorScratch({reference_scratch, sizeof(reference_scratch)});
   AuditedRasterizer rasterizer(software);
   uint16_t direct_pixels[kScreen.Area()]{}, previous_pixels[kScreen.Area()]{};
+  uint16_t reference_pixels[kScreen.Area()]{};
+  const Surface reference_target{reference_pixels, kScreen.width, kScreen.height, kScreen.width};
   uint16_t strip_a[kScreen.width * kStripHeight]{}, strip_b[kScreen.width * kStripHeight]{};
   DrawCmd direct_history[kCommandCapacity]{}, strip_history[kCommandCapacity]{};
   DrawCmd commands[kCommandCapacity]{};
@@ -600,6 +585,8 @@ int main(int argc, char** argv) {
         a.audit.scratch_peak != b.audit.scratch_peak ||
         (frame == 2 && (a.audit.right_replayed != 0 || b.audit.right_replayed != 0)) ||
         !std::equal(pixels, pixels + kScreen.Area(), strips.Framebuffer()) ||
+        RenderToSurface(reference, reference_target, list, kBackground) != RenderStatus::kOk ||
+        !std::equal(std::begin(reference_pixels), std::end(reference_pixels), pixels) ||
         !CheckChangedPixels(previous_pixels, pixels, expected) ||
         !SaveFrame(direct, a, b, dir, frame)) {
       std::cerr << "Frame " << frame << " failed: " << StatusName(a.stats.status) << "/"
@@ -612,7 +599,7 @@ int main(int argc, char** argv) {
     peak = std::max(peak, a.audit.scratch_peak);
   }
 
-  std::cout << "4 frames matched byte for byte, frame 4 idle, peak vector scratch " << peak
-            << " bytes\n";
+  std::cout << "4 frames matched direct, 320x16 strips and full reference byte for byte, "
+            << "frame 4 idle, peak vector scratch " << peak << " bytes\n";
   return 0;
 }

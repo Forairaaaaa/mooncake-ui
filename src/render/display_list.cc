@@ -32,6 +32,8 @@ bool EqualPaint(const Paint& a, const Paint& b) {
       return a.shader.radial == b.shader.radial;
     case PaintType::kPattern:
       return a.shader.pattern == b.shader.pattern;
+    case PaintType::kConicGradient:
+      return a.shader.conic == b.shader.conic;
   }
   return false;
 }
@@ -51,9 +53,10 @@ bool EqualVector(const DrawCmd& a, const DrawCmd& b) {
          lhs.path.point_count == rhs.path.point_count && am.a == bm.a && am.b == bm.b &&
          am.c == bm.c && am.d == bm.d && am.tx == bm.tx && am.ty == bm.ty && as.width == bs.width &&
          as.miter_limit == bs.miter_limit && as.cap == bs.cap && as.join == bs.join &&
-         lhs.fill_rule == rhs.fill_rule && lhs.opacity == rhs.opacity && ax.data == bx.data &&
-         ax.width == bx.width && ax.height == bx.height && ax.stride_bytes == bx.stride_bytes &&
-         ax.format == bx.format && Equal(lhs.alpha_mask_origin, rhs.alpha_mask_origin) &&
+         (as.pattern != nullptr) == (bs.pattern != nullptr) && lhs.fill_rule == rhs.fill_rule &&
+         lhs.opacity == rhs.opacity && ax.data == bx.data && ax.width == bx.width &&
+         ax.height == bx.height && ax.stride_bytes == bx.stride_bytes && ax.format == bx.format &&
+         Equal(lhs.alpha_mask_origin, rhs.alpha_mask_origin) &&
          lhs.alpha_mask_version == rhs.alpha_mask_version;
 }
 #endif
