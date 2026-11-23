@@ -1,7 +1,7 @@
 # Spec 17: L1 分层内存便利层、作用域稳定 ID 与原子九宫格
 
 * **Spec 编号**：17
-* **状态**：`Ready`
+* **状态**：`Accepted`
 * **所属 Phase**：L1 v1.x Phase 1（v1.1）
 * **前置阅读**：`AGENTS.md`、`docs/SPEC_PROTOCOL.md`、`docs/L1_ENHANCEMENT_PROPOSAL.md`（Rev 4）、`docs/ARCHITECTURE.md`（v1.0）
 * **依赖的已验收 Spec**：`docs/specs/archive/13-l1-v2-foundation.md`（Core 基线，commit `68749a0`）；所有新增 Core 能力均不依赖可选模块开关
@@ -169,12 +169,15 @@ class FrameArena {
     return raw == nullptr ? nullptr : ::new (raw) T[count]();
   }
 
+  void* CopyBytes(const void* src, std::size_t bytes, std::size_t alignment = alignof(std::max_align_t));
   const char* CopyString(const char* str, std::size_t len);
 };
 ```
 
 * **不变量**：
   * `AllocRaw` 永不调用 `IAllocator::Allocate`（仅在单块固定缓冲内线性前进）；
+  * `CopyBytes(src, bytes, alignment)`：`src == nullptr || bytes == 0` 或 `AllocRaw(bytes, alignment)` 失败（非法对齐或空间不足）时返回 `nullptr` 且游标 `used_` 保持原位不变；成功时拷贝 `bytes` 字节并返回对齐指针。
+  * `CopyString(str, len)`：`len > 0 && str == nullptr` 或空间不足（需 `len + 1` 字节存放空终止符）时返回 `nullptr` 且游标 `used_` 保持原位不变；`len == 0` 时分配 1 字节空串并返回指向该空串的指针。
   * `Reset()` 仅重置游标 `used_ = 0`（保留 `peak_` 统计），必须由调用方在最后一次屏幕或离屏回放完成后显式调用；
   * `Rollback(mark)` 仅当 `mark <= used_` 时回退游标，用于原子录制失败回滚；
   * `Init(...)` 对已拥有缓冲的 `FrameArena` 重新初始化时，先申请新块成功后再释放旧块（失败保持旧块有效不变）。
@@ -280,7 +283,7 @@ bool BlitNineSlice(uint32_t id_base, const SurfaceView& src, const Rect& src_rec
   * **目标小于两侧 insets 之和的唯一折算规则**：
     * 若 `dst_rect.width < insets.left + insets.right`：`dl = (int32_t{dst_rect.width} * insets.left) / (insets.left + insets.right)`，`dr = dst_rect.width - dl`，`dc_w = 0`；否则 `dl = insets.left`，`dr = insets.right`，`dc_w = dst_rect.width - dl - dr`。
     * 垂直方向 `dt`、`db`、`dc_h` 同理。
-  * **3×3 网格与稳定 ID**：按行主序 `cell = row * 3 + col`（`0..8`），仅当该格源矩形与目标矩形均非空时录制一条 `kBlitSurface`（`id = id_base + cell`，`EdgeMode::kClamp`）；**先统计所需非空格数并验证 `list_.Count() + needed <= list_.Capacity()` 且所有待用 `id_base + cell` 均不重复**，全通过后再一次性追加（原子失败，零残留）。
+  * **3×3 网格、变换语义、可见性与零透明度**：沿用当前 `Canvas::Transform()` 变换栈语义。按行主序 `cell = row * 3 + col`（`0..8`），对所有几何非空格（`cell_src` 与 `cell_dst` 均非空）**先执行原子预检**：① 全部几何非空格的合成矩阵 `Matrix2D::Multiply(transform_, cell_local)` 均有限且可逆（任一不可逆则整组返回 `false`、零写入）；② 若 `opacity == 0`（`BlitNineSlice` 自身契约，不改变 `BlitTransform` 既有行为），在通过参数与矩阵校验后直接返回 `true` 且不写入命令；③ 仅当某格设备空间 `bounds.Intersect(Clip())` 非空时视为**可见格**（与回放期 `CommandClip` 使用完全一致的 `SetClip()` 后有效裁剪区），仅可见格参与后续追加、槽位计数（`visible_count <= list_.Capacity() - list_.Count()`）及重复 ID 检查（各格 ID 始终保持稳定 `id_base + cell`）。全部预检通过后再一次性追加全部可见格。
 
 ---
 
@@ -308,7 +311,7 @@ bool BlitNineSlice(uint32_t id_base, const SurfaceView& src, const Rect& src_rec
 3. **`FrameArena`**：验证外部静态缓冲与 `IAllocator` 两种模式、`Alloc<T>` 对齐、`CopyString` 终止符、`Checkpoint`/`Rollback`、`PeakBytes`、溢出返回 `nullptr` 及多消费者连续回放。
 4. **`OwnedSurface`**：验证 `Create`/`Destroy`/移动语义、只读 `View()` 不递增版本、`RenderTo` 成功递增版本、失败（别名或 scratch 耗尽）不递增版本、`MarkDirty()` 显式递增及重建失败保留旧画布。
 5. **`DrawIdGen` & `DisplayList::TryPush`**：验证同项稳定 ID、插入无关项不影响既有 ID、`PushStatus::kFull` 与 `kDuplicateId` 精确区分。
-6. **`BlitSubSurface` & `BlitNineSlice`**：验证越界拒绝、ID 回绕拒绝、槽位不足与重复 ID 时原子零写入、目标小于 insets 之和的比例折算、半透明 `kArgb8888` 九宫格 `kBilinear` 拉伸无暗线/无重叠双混，以及**独立整帧全量参考图 vs 局部直写 vs `320×16` 双条带**逐字节一致。
+6. **`BlitSubSurface` & `BlitNineSlice`**：验证越界拒绝、ID 回绕拒绝、奇异变换拒绝、`SetClip()` 将部分格完全裁掉时不占槽位且不参与重复 ID 检查、槽位不足与重复 ID 时原子零写入、目标小于 insets 之和的比例折算、半透明 `kArgb8888` 九宫格 `kBilinear` 拉伸无暗线/无重叠双混，以及**独立整帧全量参考图 vs 局部直写 vs `320×16` 双条带**逐字节一致。
 7. **`l1_nineslice_demo`**：运行并输出 4 帧（含动态缩放九宫格与第 4 帧 `kIdle`），校验直写与双条带及全帧参考一致，并用 `$impeccable` 复核截图。
 
 ### 5.3 代码规范红线
@@ -319,4 +322,8 @@ bool BlitNineSlice(uint32_t id_base, const SurfaceView& src, const Rect& src_rec
 
 ## 6. 变更日志（Changelog）
 
+* **2026-11-22 (Accepted)**：通过 Architect 独立验收（Headless OFF 12/12、ALL ON 16/16、ASan/UBSan 16/16、WASM、ESP-IDF esp32 无 PSRAM 与核心静态库零堆复核全绿，归档至 `docs/specs/archive/`）。
+* **2026-11-22 (Rev 4)**：采纳 `[SPEC_BLOCKER]` 方案 1：将 §3.5 九宫格可见格判定式由 `bounds.Intersect(ClipBounds())` 修正为 `bounds.Intersect(Clip())`（与回放裁剪区完全一致），并在 §5.2 补齐 `SetClip()` 完全裁掉单格的验收用例。
+* **2026-11-22 (Rev 3)**：采纳两项 `[SPEC_BLOCKER]` 方案 1：在 §3.5 明确 `opacity == 0` 跳过录制为 `BlitNineSlice` 自身契约（保持 `BlitTransform` 既有行为不变），并明确仅设备空间 `bounds ∩ clip` 非空的可见格参与追加、槽位计数与重复 ID 检查（全部几何非空格仍先做矩阵可逆性预检）。
+* **2026-11-22 (Rev 2)**：采纳两项 `[SPEC_BLOCKER]` 方案 1：在 §3.2 补齐 `FrameArena::CopyBytes` 精确签名与失败游标不变契约（同步明确 `CopyString` 空串与失败边界）；在 §3.5 明确 `BlitNineSlice` 沿用 `Canvas::Transform()` 并将全部非空格合成矩阵可逆性纳入原子预检。
 * **2026-11-22 (Rev 1)**：初版冻结为 `Ready`，落实 `docs/L1_ENHANCEMENT_PROPOSAL.md`（Rev 4）Spec 17 全部契约与 Astra 评审 P0/P1 要求。

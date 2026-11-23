@@ -308,6 +308,7 @@ bool CullsByDrawOrderWithoutClearing() {
 
 bool HandlesHistoryOverflowAndInvalidSurfaces() {
   std::array<uint16_t, 64> pixels{};
+  pixels.fill(kSentinel);
   std::array<DrawCmd, 2> guarded_history{DrawCmd{.id = 900}, DrawCmd{.id = 901}};
   std::array<DrawCmd, 2> commands{};
   DisplayList list(commands.data(), commands.size());
@@ -321,20 +322,35 @@ bool HandlesHistoryOverflowAndInvalidSurfaces() {
                          .prev_cmd_storage = guarded_history.data(),
                          .prev_cmd_capacity = 1});
   const FrameStats overflow = compositor.RenderFrame(list);
-  CHECK(overflow.full_frame && overflow.status == RenderStatus::kScratchExhausted);
-  CHECK(Pixel(backend, 7, 7) == kBlue.ToRgb565());
+  CHECK(overflow.status == RenderStatus::kScratchExhausted);
+  CHECK(compositor.RenderFrame(list).status == RenderStatus::kScratchExhausted);
+  CHECK(backend.BeginFrameCount() == 0 && backend.PresentCallCount() == 0);
+  CHECK(backend.EndFrameCount() == 0);
+  CHECK(std::all_of(pixels.begin(), pixels.end(),
+                    [](uint16_t pixel) { return pixel == kSentinel; }));
+  CHECK(std::all_of(backend.Framebuffer(), backend.Framebuffer() + backend.FramebufferPixelCount(),
+                    [](uint16_t pixel) { return pixel == 0; }));
   CHECK(guarded_history[0].id == 900 && guarded_history[1].id == 901);
-  CHECK(compositor.RenderFrame(list).full_frame && backend.BeginFrameCount() == 2);
   list.Clear();
   CHECK(canvas.FillRect(1, {0, 0, 5, 5}, kRed));
   CHECK(compositor.RenderFrame(list).full_frame);
-  CHECK(compositor.RenderFrame(list).dirty_rect_count == 0 && backend.BeginFrameCount() == 3);
+  CHECK(compositor.RenderFrame(list).dirty_rect_count == 0 && backend.BeginFrameCount() == 1);
   CHECK(guarded_history[0].id == 1 && guarded_history[1].id == 901);
+
+  compositor.Invalidate({7, 7, 1, 1});
+  CHECK(canvas.FillRect(2, {4, 4, 4, 4}, kBlue));
+  CHECK(compositor.RenderFrame(list).status == RenderStatus::kScratchExhausted);
+  CHECK(backend.BeginFrameCount() == 1 && backend.PresentCallCount() == 1);
+  list.Clear();
+  CHECK(canvas.FillRect(1, {0, 0, 5, 5}, kRed));
+  const FrameStats recovered = compositor.RenderFrame(list);
+  CHECK(recovered.status == RenderStatus::kOk && !recovered.full_frame);
+  CHECK(recovered.dirty_pixels == 1 && backend.BeginFrameCount() == 2);
 
   Compositor no_history(backend, rasterizer, {.primary_surface = {pixels.data(), 8, 8, 8}});
   CHECK(no_history.RenderFrame(list).full_frame && no_history.RenderFrame(list).full_frame);
   Compositor invalid(backend, rasterizer, {.primary_surface = {pixels.data(), 7, 8, 8}});
-  CHECK(invalid.RenderFrame(list).dirty_rect_count == 0 && backend.BeginFrameCount() == 5);
+  CHECK(invalid.RenderFrame(list).dirty_rect_count == 0 && backend.BeginFrameCount() == 4);
   return true;
 }
 

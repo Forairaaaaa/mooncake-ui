@@ -1,6 +1,7 @@
 #include "mooncake_ui/render/canvas.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -12,7 +13,6 @@
 namespace mcui::render {
 namespace {
 
-#if defined(MCUI_RENDER_EFFECTS) || defined(MCUI_RENDER_VECTOR) || defined(MCUI_RENDER_TTF)
 constexpr bool ValidBlend(BlendMode blend) {
 #if defined(MCUI_RENDER_EFFECTS)
   return blend <= BlendMode::kSrcIn;
@@ -20,7 +20,19 @@ constexpr bool ValidBlend(BlendMode blend) {
   return blend <= BlendMode::kSrc;
 #endif
 }
-#endif
+
+SurfaceView SubSurfaceView(const SurfaceView& src, const Rect& rect) {
+  const uint8_t* pixels = src.RowBytes(rect.y) + int32_t{rect.x} * BytesPerPixel(src.format);
+  return {pixels, rect.width, rect.height, src.stride_bytes, src.format};
+}
+
+std::array<int32_t, 4> SliceEdges(int32_t origin, int32_t size, int32_t first, int32_t last) {
+  if (size < first + last) {
+    first = size * first / (first + last);
+    last = size - first;
+  }
+  return {origin, origin + first, origin + size - last, origin + size};
+}
 
 auto CopyText(Point origin, const char* str, uint8_t scale, const BitmapFont* font) {
   decltype(DrawCmd{}.payload.text) text{
@@ -344,14 +356,90 @@ bool Canvas::BlitSurface(uint32_t id, const SurfaceView& src, Point dst, uint32_
                        255, dither, dirty_hint);
 }
 
+bool Canvas::BlitSubSurface(uint32_t id, const SurfaceView& src, const Rect& src_rect, Point dst,
+                            uint32_t content_version, BlendMode blend, bool dither,
+                            const Rect& dirty_hint) {
+  return src.Valid() && Rect{0, 0, src.width, src.height}.Contains(src_rect) &&
+         BlitSurface(id, SubSurfaceView(src, src_rect), dst, content_version, blend, dither,
+                     dirty_hint);
+}
+
+bool Canvas::BlitNineSlice(uint32_t id_base, const SurfaceView& src, const Rect& src_rect,
+                          const NineSliceInsets& insets, const Rect& dst_rect, SampleMode sample,
+                          uint32_t content_version, BlendMode blend, uint8_t opacity, bool dither) {
+  if (!src.Valid() || !Rect{0, 0, src.width, src.height}.Contains(src_rect) || dst_rect.Empty() ||
+      insets.left < 0 || insets.top < 0 || insets.right < 0 || insets.bottom < 0 ||
+      int32_t{insets.left} + insets.right > src_rect.width ||
+      int32_t{insets.top} + insets.bottom > src_rect.height ||
+      id_base > std::numeric_limits<uint32_t>::max() - 8 || !ValidBlend(blend) ||
+      sample > SampleMode::kBilinear) {
+    return false;
+  }
+
+  const auto src_x = SliceEdges(src_rect.x, src_rect.width, insets.left, insets.right);
+  const auto src_y = SliceEdges(src_rect.y, src_rect.height, insets.top, insets.bottom);
+  const auto dst_x = SliceEdges(dst_rect.x, dst_rect.width, insets.left, insets.right);
+  const auto dst_y = SliceEdges(dst_rect.y, dst_rect.height, insets.top, insets.bottom);
+  std::array<DrawCmd, 9> commands{};
+  std::size_t visible_count = 0;
+  for (uint32_t cell = 0; cell < commands.size(); ++cell) {
+    const uint32_t col = cell % 3;
+    const uint32_t row = cell / 3;
+    const Rect cell_src{static_cast<int16_t>(src_x[col]), static_cast<int16_t>(src_y[row]),
+                        static_cast<int16_t>(src_x[col + 1] - src_x[col]),
+                        static_cast<int16_t>(src_y[row + 1] - src_y[row])};
+    const int32_t width = dst_x[col + 1] - dst_x[col];
+    const int32_t height = dst_y[row + 1] - dst_y[row];
+    if (cell_src.Empty() || width == 0 || height == 0) {
+      continue;
+    }
+    const Matrix2D cell_local{.a = static_cast<float>(width) / cell_src.width,
+                              .d = static_cast<float>(height) / cell_src.height,
+                              .tx = static_cast<float>(dst_x[col]),
+                              .ty = static_cast<float>(dst_y[row])};
+    const Matrix2D combined = Matrix2D::Multiply(transform_, cell_local);
+    Matrix2D inverse;
+    if (!combined.Invert(inverse)) {
+      return false;
+    }
+    if (opacity == 0) {
+      continue;
+    }
+    DrawCmd cmd = MakeCommand(id_base + cell, CmdType::kBlitSurface, {}, Color::FromHex(0xffffff),
+                              {});
+    cmd.content_version = content_version;
+    cmd.blend_mode = blend;
+    cmd.dither = dither;
+    SetSurfaceGeometry(cmd, SubSurfaceView(src, cell_src), combined, sample, opacity,
+                       EdgeMode::kClamp);
+    if (!cmd.bounds.Intersect(Clip()).Empty()) {
+      commands[visible_count++] = cmd;
+    }
+  }
+  if (visible_count == 0) {
+    return true;
+  }
+  if (list_.Data() == nullptr || visible_count > list_.Capacity() - list_.Count()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < visible_count; ++i) {
+    if (list_.FindById(commands[i].id) != nullptr) {
+      return false;
+    }
+  }
+  list_.Append(commands.data(), visible_count);
+  return true;
+}
+
 bool Canvas::BlitTransform(uint32_t id, const SurfaceView& src, const Matrix2D& local_transform,
                            SampleMode sample, uint32_t content_version, BlendMode blend,
-                           uint8_t opacity, bool dither, const Rect& dirty_hint) {
+                           uint8_t opacity, bool dither, const Rect& dirty_hint,
+                           EdgeMode edge_mode) {
   DrawCmd cmd = MakeCommand(id, CmdType::kBlitSurface, {}, Color::FromHex(0xffffff), dirty_hint);
   cmd.content_version = content_version;
   cmd.blend_mode = blend;
   cmd.dither = dither;
-  return PushSurfaceCommand(cmd, src, local_transform, sample, opacity);
+  return PushSurfaceCommand(cmd, src, local_transform, sample, opacity, edge_mode);
 }
 
 bool Canvas::AlphaMaskTransform(uint32_t id, const SurfaceView& alpha8_src,
@@ -365,7 +453,8 @@ bool Canvas::AlphaMaskTransform(uint32_t id, const SurfaceView& alpha8_src,
   cmd.content_version = content_version;
   cmd.blend_mode = blend;
   cmd.dither = dither;
-  return PushSurfaceCommand(cmd, alpha8_src, local_transform, sample, 255);
+  return PushSurfaceCommand(cmd, alpha8_src, local_transform, sample, 255,
+                            EdgeMode::kTransparent);
 }
 
 #if defined(MCUI_RENDER_EFFECTS)
@@ -521,7 +610,7 @@ bool Canvas::PushPathCommand(DrawCmd cmd, const PathView& path, const Paint& pai
 
 bool Canvas::PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src,
                                 const Matrix2D& local_transform, SampleMode sample,
-                                uint8_t opacity) {
+                                uint8_t opacity, EdgeMode edge_mode) {
 #if defined(MCUI_RENDER_EFFECTS)
   if (!ValidBlend(cmd.blend_mode)) {
     return false;
@@ -532,6 +621,16 @@ bool Canvas::PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src,
   }
   const Matrix2D combined =
       transform_.IsIdentity() ? local_transform : Matrix2D::Multiply(transform_, local_transform);
+  Matrix2D inverse;
+  if (!detail::IsIntegerTranslation(combined) && !combined.Invert(inverse)) {
+    return false;
+  }
+  SetSurfaceGeometry(cmd, src, combined, sample, opacity, edge_mode);
+  return list_.Push(cmd);
+}
+
+void Canvas::SetSurfaceGeometry(DrawCmd& cmd, const SurfaceView& src, const Matrix2D& combined,
+                                SampleMode sample, uint8_t opacity, EdgeMode edge_mode) const {
   constexpr float kMin = std::numeric_limits<int16_t>::min();
   constexpr float kMax = std::numeric_limits<int16_t>::max();
   const bool translated = detail::IsIntegerTranslation(combined);
@@ -540,11 +639,10 @@ bool Canvas::PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src,
     cmd.bounds = {static_cast<int16_t>(combined.tx), static_cast<int16_t>(combined.ty), src.width,
                   src.height};
   } else {
-    Matrix2D inverse;
-    if (!translated && !combined.Invert(inverse)) {
-      return false;
-    }
-    const float padding = !translated && sample == SampleMode::kBilinear ? 0.5f : 0.0f;
+    const float padding =
+        !translated && sample == SampleMode::kBilinear && edge_mode == EdgeMode::kTransparent
+            ? 0.5f
+            : 0.0f;
     cmd.bounds = detail::AffineBounds(
         combined, {-padding, -padding}, {src.width + padding, src.height + padding},
         {static_cast<float>(viewport_.x), static_cast<float>(viewport_.y)},
@@ -553,7 +651,6 @@ bool Canvas::PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src,
   }
   cmd.opaque = translated && opacity == 255 && BytesPerPixel(src.format) == 2;
   std::construct_at(&cmd.payload.blit_surface,
-                    decltype(cmd.payload.blit_surface){src, combined, sample, opacity});
-  return list_.Push(cmd);
+                    decltype(cmd.payload.blit_surface){src, combined, sample, opacity, edge_mode});
 }
 }

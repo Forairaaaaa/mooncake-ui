@@ -661,13 +661,20 @@ PremulPixel InterpolateTexels(PremulPixel p00, PremulPixel p10, PremulPixel p01,
   return {mix(&PremulPixel::r), mix(&PremulPixel::g), mix(&PremulPixel::b), mix(&PremulPixel::a)};
 }
 
-PremulPixel SampleBilinear(const SurfaceView& src, PointF p) {
-  const float texel_x = p.x - 0.5f;
-  const float texel_y = p.y - 0.5f;
+PremulPixel SampleBilinear(const SurfaceView& src, PointF p, bool clamp) {
+  float texel_x = p.x - 0.5f;
+  float texel_y = p.y - 0.5f;
+  if (clamp) {
+    texel_x = std::clamp(texel_x, 0.0f, static_cast<float>(src.width - 1));
+    texel_y = std::clamp(texel_y, 0.0f, static_cast<float>(src.height - 1));
+  }
   const int x = static_cast<int>(std::floor(texel_x));
   const int y = static_cast<int>(std::floor(texel_y));
-  return InterpolateTexels(ReadTexel(src, x, y), ReadTexel(src, x + 1, y), ReadTexel(src, x, y + 1),
-                           ReadTexel(src, x + 1, y + 1), texel_x - x, texel_y - y);
+  const int next_x = clamp ? std::min(x + 1, src.width - 1) : x + 1;
+  const int next_y = clamp ? std::min(y + 1, src.height - 1) : y + 1;
+  return InterpolateTexels(ReadTexel(src, x, y), ReadTexel(src, next_x, y),
+                           ReadTexel(src, x, next_y), ReadTexel(src, next_x, next_y),
+                           texel_x - x, texel_y - y);
 }
 
 struct SurfacePaint {
@@ -741,20 +748,22 @@ void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
     return;
   }
   const bool bilinear = blit.sample_mode == SampleMode::kBilinear;
-  const float padding = bilinear ? 0.5f : 0.0f;
+  const bool clamp = blit.edge_mode == EdgeMode::kClamp;
+  const bool expanded = bilinear && !clamp;
+  const float padding = expanded ? 0.5f : 0.0f;
   area.VisitRows([&](uint8_t* pixels, int first, int last, int y) {
     for (int x = first; x < last; ++x) {
       const PointF p = inverse.TransformPoint({x + 0.5f, y + 0.5f});
       const bool inside_lower_edge =
-          bilinear ? p.x > -padding && p.y > -padding : p.x >= 0.0f && p.y >= 0.0f;
+          expanded ? p.x > -padding && p.y > -padding : p.x >= 0.0f && p.y >= 0.0f;
       if (inside_lower_edge && p.x < src.width + padding && p.y < src.height + padding) {
         const PremulPixel sample =
-            bilinear ? SampleBilinear(src, p)
+            bilinear ? SampleBilinear(src, p, clamp)
                      : ReadTexel(src, static_cast<int>(p.x), static_cast<int>(p.y));
         paint.Put(pixels, x - first, x, y, sample);
       }
 #if defined(MCUI_RENDER_EFFECTS)
-      else if (BlendsZeroCoverage(cmd.blend_mode)) {
+      else if (!clamp && BlendsZeroCoverage(cmd.blend_mode)) {
         paint.Put(pixels, x - first, x, y, {});
       }
 #endif

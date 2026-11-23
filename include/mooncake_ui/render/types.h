@@ -43,6 +43,18 @@ enum class SampleMode : uint8_t {
   kBilinear = 1,
 };
 
+enum class EdgeMode : uint8_t {
+  kTransparent = 0,
+  kClamp = 1,
+};
+
+struct NineSliceInsets {
+  int16_t left = 0;
+  int16_t top = 0;
+  int16_t right = 0;
+  int16_t bottom = 0;
+};
+
 enum class QualityHint : uint8_t {
   kSmooth = 0,
   kFast = 1,

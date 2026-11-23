@@ -765,6 +765,9 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
 #if defined(MCUI_RENDER_EFFECTS)
   last_effects_scratch_peak_bytes_ = 0;
 #endif
+  if (config_.prev_cmd_storage != nullptr && curr.Count() > config_.prev_cmd_capacity) {
+    return {.status = RenderStatus::kScratchExhausted};
+  }
   const DisplayCaps caps = backend_.Caps();
   const Size alignment{std::max<int16_t>(1, caps.align_x), std::max<int16_t>(1, caps.align_y)};
   if (!CanRender(config_, caps, alignment)) {
@@ -844,9 +847,6 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
 
   if (!prev_.CopyFrom(curr)) {
     InvalidateAll();
-    if (dirty.count != 0 && config_.prev_cmd_storage != nullptr) {
-      stats.status = RenderStatus::kScratchExhausted;
-    }
   }
   return stats;
 }

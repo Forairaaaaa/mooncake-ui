@@ -137,8 +137,9 @@ bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
              left.src.height == right.src.height &&
              left.src.stride_bytes == right.src.stride_bytes &&
              left.src.format == right.src.format && left.sample_mode == right.sample_mode &&
-             left.opacity == right.opacity && lhs.a == rhs.a && lhs.b == rhs.b && lhs.c == rhs.c &&
-             lhs.d == rhs.d && lhs.tx == rhs.tx && lhs.ty == rhs.ty;
+             left.opacity == right.opacity && left.edge_mode == right.edge_mode &&
+             lhs.a == rhs.a && lhs.b == rhs.b && lhs.c == rhs.c && lhs.d == rhs.d &&
+             lhs.tx == rhs.tx && lhs.ty == rhs.ty;
     }
 #if defined(MCUI_RENDER_VECTOR)
     case CmdType::kFillPath:
@@ -160,11 +161,25 @@ DisplayList::DisplayList(DrawCmd* storage, std::size_t capacity)
 void DisplayList::Clear() { count_ = 0; }
 
 bool DisplayList::Push(const DrawCmd& cmd) {
-  if (storage_ == nullptr || count_ == capacity_ || FindById(cmd.id) != nullptr) {
-    return false;
+  return TryPush(cmd) == PushStatus::kOk;
+}
+
+PushStatus DisplayList::TryPush(const DrawCmd& cmd) {
+  if (storage_ == nullptr || count_ == capacity_) {
+    return PushStatus::kFull;
+  }
+  if (FindById(cmd.id) != nullptr) {
+    return PushStatus::kDuplicateId;
   }
   storage_[count_++] = cmd;
-  return true;
+  return PushStatus::kOk;
+}
+
+void DisplayList::Append(const DrawCmd* commands, std::size_t count) {
+  if (count != 0) {
+    std::copy_n(commands, count, storage_ + count_);
+    count_ += count;
+  }
 }
 
 std::size_t DisplayList::Count() const { return count_; }

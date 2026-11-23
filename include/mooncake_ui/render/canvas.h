@@ -84,10 +84,19 @@ class Canvas {
   bool BlitSurface(uint32_t id, const SurfaceView& src, Point dst, uint32_t content_version = 0,
                    BlendMode blend = BlendMode::kSrcOver, bool dither = false,
                    const Rect& dirty_hint = {});
+  bool BlitSubSurface(uint32_t id, const SurfaceView& src, const Rect& src_rect, Point dst,
+                      uint32_t content_version = 0, BlendMode blend = BlendMode::kSrcOver,
+                      bool dither = false, const Rect& dirty_hint = {});
+  bool BlitNineSlice(uint32_t id_base, const SurfaceView& src, const Rect& src_rect,
+                    const NineSliceInsets& insets, const Rect& dst_rect,
+                    SampleMode sample = SampleMode::kBilinear, uint32_t content_version = 0,
+                    BlendMode blend = BlendMode::kSrcOver, uint8_t opacity = 255,
+                    bool dither = false);
   bool BlitTransform(uint32_t id, const SurfaceView& src, const Matrix2D& local_transform,
                      SampleMode sample = SampleMode::kBilinear, uint32_t content_version = 0,
                      BlendMode blend = BlendMode::kSrcOver, uint8_t opacity = 255,
-                     bool dither = false, const Rect& dirty_hint = {});
+                     bool dither = false, const Rect& dirty_hint = {},
+                     EdgeMode edge_mode = EdgeMode::kTransparent);
   bool AlphaMaskTransform(uint32_t id, const SurfaceView& alpha8_src,
                           const Matrix2D& local_transform, Color color,
                           SampleMode sample = SampleMode::kBilinear, uint32_t content_version = 0,
@@ -125,7 +134,9 @@ class Canvas {
                       const Rect& dirty_hint) const;
   Rect GeometryBounds(int left, int top, int right, int bottom) const;
   bool PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src, const Matrix2D& local_transform,
-                          SampleMode sample, uint8_t opacity);
+                          SampleMode sample, uint8_t opacity, EdgeMode edge_mode);
+  void SetSurfaceGeometry(DrawCmd& cmd, const SurfaceView& src, const Matrix2D& combined,
+                          SampleMode sample, uint8_t opacity, EdgeMode edge_mode) const;
 #if defined(MCUI_RENDER_VECTOR)
   static bool HashVectorPaint(const Paint& paint, uint64_t& hash);
   bool PushPathCommand(DrawCmd cmd, const PathView& path, const Paint& paint,

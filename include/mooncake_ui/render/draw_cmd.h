@@ -109,6 +109,7 @@ struct DrawCmd {
       Matrix2D transform;
       SampleMode sample_mode;
       uint8_t opacity;
+      EdgeMode edge_mode = EdgeMode::kTransparent;
     } blit_surface;
 #if defined(MCUI_RENDER_VECTOR)
     struct {

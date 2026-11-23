@@ -7,6 +7,12 @@
 
 namespace mcui::render {
 
+enum class PushStatus : uint8_t {
+  kOk,
+  kFull,
+  kDuplicateId,
+};
+
 class DisplayList {
  public:
   DisplayList() = default;
@@ -14,6 +20,7 @@ class DisplayList {
 
   void Clear();
   bool Push(const DrawCmd& cmd);
+  PushStatus TryPush(const DrawCmd& cmd);
   std::size_t Count() const;
   std::size_t Capacity() const;
   const DrawCmd* Data() const;
@@ -22,8 +29,10 @@ class DisplayList {
   int32_t FindIndexById(uint32_t id) const;
 
  private:
+  friend class Canvas;
   friend class Compositor;
 
+  void Append(const DrawCmd* commands, std::size_t count);
   bool CopyFrom(const DisplayList& source);
 
   DrawCmd* storage_ = nullptr;

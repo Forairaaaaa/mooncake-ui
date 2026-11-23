@@ -61,6 +61,8 @@ if(ESP_PLATFORM)
     src/render/display_list.cc
     src/render/dirty_tracker.cc
     src/render/font.cc
+    src/render/frame_arena.cc
+    src/render/owned_surface.cc
     src/render/software_rasterizer.cc
     src/render/canvas.cc
     src/render/compositor.cc
@@ -119,6 +121,8 @@ add_library(mcui_render
   src/render/display_list.cc
   src/render/dirty_tracker.cc
   src/render/font.cc
+  src/render/frame_arena.cc
+  src/render/owned_surface.cc
   src/render/software_rasterizer.cc
   src/render/canvas.cc
   src/render/compositor.cc
@@ -181,6 +185,10 @@ if(MCUI_BUILD_HEADLESS)
   target_link_libraries(l1_basic_dial PRIVATE mcui_headless)
   mcui_compile_settings(l1_basic_dial)
 
+  add_executable(l1_nineslice_demo examples/l1_nineslice_demo/main.cc)
+  target_link_libraries(l1_nineslice_demo PRIVATE mcui_headless)
+  mcui_compile_settings(l1_nineslice_demo)
+
   add_executable(l2_headless_panel examples/l2_headless_panel/main.cc)
   target_link_libraries(l2_headless_panel PRIVATE mcui::core mcui_headless)
   mcui_compile_settings(l2_headless_panel)
@@ -235,13 +243,15 @@ endif()
 if(PROJECT_IS_TOP_LEVEL)
   include(CTest)
   if(BUILD_TESTING AND MCUI_BUILD_HEADLESS)
-    foreach(test IN ITEMS dirty_tracker compositor font m5gfx_backend wasm_backend raster_quality)
+    foreach(test IN ITEMS dirty_tracker compositor ergonomics font m5gfx_backend wasm_backend
+                          raster_quality)
       add_executable(test_${test} tests/unit/test_main.cc tests/unit/test_${test}.cc)
       mcui_compile_settings(test_${test})
       add_test(NAME test_${test} COMMAND test_${test})
     endforeach()
     target_link_libraries(test_dirty_tracker PRIVATE mcui::render)
     target_link_libraries(test_compositor PRIVATE mcui_headless)
+    target_link_libraries(test_ergonomics PRIVATE mcui_headless)
     target_link_libraries(test_font PRIVATE mcui::render)
     target_include_directories(test_m5gfx_backend PRIVATE backends/m5gfx)
     target_link_libraries(test_m5gfx_backend PRIVATE mcui::render)
