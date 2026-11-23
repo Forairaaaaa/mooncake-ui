@@ -3,6 +3,7 @@
 #if MCUI_RENDER_EFFECTS
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -37,13 +38,7 @@ Color ReadColor(const uint8_t* data, PixelFormat format) {
     case PixelFormat::kRgb565:
     case PixelFormat::kRgb565Swapped: {
       const uint16_t raw = Load<uint16_t>(data);
-      const uint16_t value = format == PixelFormat::kRgb565Swapped ? SwapBytes(raw) : raw;
-      const int r = (value >> 11) & 31;
-      const int g = (value >> 5) & 63;
-      const int b = value & 31;
-      return {static_cast<uint8_t>((r << 3) | (r >> 2)),
-              static_cast<uint8_t>((g << 2) | (g >> 4)),
-              static_cast<uint8_t>((b << 3) | (b >> 2)), 255};
+      return detail::DecodeRgb565(format == PixelFormat::kRgb565Swapped ? SwapBytes(raw) : raw);
     }
     case PixelFormat::kArgb8888: {
       const uint32_t value = Load<uint32_t>(data);
@@ -86,84 +81,160 @@ ByteRange ScratchRange(EffectsScratch scratch, std::size_t used_bytes) {
   return {base, base + used_bytes};
 }
 
-template <typename Read, typename Write>
-void BlurLine(int length, int radius, int first, int count, const Read& read, const Write& write) {
-  const auto sample = [&](int i) { return int64_t{read(std::clamp(i, 0, length - 1))}; };
-  const int64_t reach = radius + 1;
-  const int64_t divisor = reach * reach;
-  const int64_t leading = sample(0);
-  int64_t trailing_sum = leading * reach;
-  int64_t leading_sum = 0;
-  int64_t weighted = leading * reach * (reach + 1) / 2;
-  const int unique = std::min(radius, length - 1);
-  for (int i = 1; i <= unique; ++i) {
-    const int64_t value = sample(i);
-    weighted += value * (reach - i);
-    leading_sum += value;
-  }
-  const int64_t tail = reach - unique;
-  const int64_t last = sample(unique + 1);
-  weighted += last * tail * (tail - 1) / 2;
-  leading_sum += last * tail;
-
-  for (int i = 0; i < first + count; ++i) {
-    if (i >= first) {
-      write(i - first, static_cast<uint8_t>((weighted + divisor / 2) / divisor));
+template <typename Sum>
+class BlurKernel {
+ public:
+  explicit BlurKernel(int radius) : radius_(radius), reach_(radius + 1), divisor_(reach_ * reach_) {
+    if constexpr (sizeof(Sum) == 4) {
+      reciprocal_ = static_cast<uint32_t>(((uint64_t{1} << 32) + divisor_ - 1) / divisor_);
     }
-    weighted += leading_sum - trailing_sum;
-    trailing_sum += sample(i + 1) - sample(i - radius);
-    leading_sum += sample(i + radius + 2) - sample(i + 1);
   }
-}
 
-void WriteBlurChannel(uint8_t* pixel, PixelFormat format, int channel, uint8_t value) {
-  if (format == PixelFormat::kAlpha8) {
-    *pixel = value;
-  } else if (format == PixelFormat::kArgb8888) {
-    constexpr int kShift[] = {16, 8, 0, 24};
-    const uint32_t previous = channel == 0 ? 0 : Load<uint32_t>(pixel);
-    Store(pixel, previous | (uint32_t{value} << kShift[channel]));
-  } else {
-    constexpr int kShift[] = {11, 5, 0};
-    const bool swapped = format == PixelFormat::kRgb565Swapped;
-    const uint16_t raw = channel == 0 ? 0 : Load<uint16_t>(pixel);
-    const uint16_t previous = swapped ? SwapBytes(raw) : raw;
-    const uint16_t packed = previous | ((value >> (channel == 1 ? 2 : 3)) << kShift[channel]);
-    Store(pixel, swapped ? SwapBytes(packed) : packed);
+  template <std::size_t Channels, typename Read, typename Write>
+  void BlurLine(int length, int first, int count, const Read& read, const Write& write) const {
+    std::array<Sum, Channels> weighted{};
+    std::array<Sum, Channels> trailing{};
+    std::array<Sum, Channels> leading{};
+    const int last = length - 1;
+    const auto add = [&](const auto& pixel, Sum weight, Sum copies, auto& sum) {
+      for (std::size_t c = 0; c < Channels; ++c) {
+        weighted[c] += pixel[c] * weight;
+        sum[c] += pixel[c] * copies;
+      }
+    };
+    add(read(first), reach_, 1, trailing);
+    const int left = std::min(radius_, first);
+    const int right = std::min(radius_, last - first);
+    for (int i = 1; i <= left; ++i) {
+      add(read(first - i), reach_ - i, 1, trailing);
+    }
+    for (int i = 1; i <= right; ++i) {
+      add(read(first + i), reach_ - i, 1, leading);
+    }
+    const Sum left_tail = radius_ - left;
+    const Sum right_tail = radius_ - right;
+    if (left_tail != 0) {
+      add(read(0), left_tail * (left_tail + 1) / 2, left_tail, trailing);
+    }
+    add(read(std::min(first + radius_ + 1, last)), right_tail * (right_tail + 1) / 2,
+        right_tail + 1, leading);
+
+    const int end = first + count;
+    for (int i = first; i < end; ++i) {
+      std::array<uint8_t, Channels> pixel;
+      for (std::size_t c = 0; c < Channels; ++c) {
+        pixel[c] = Normalize(weighted[c]);
+      }
+      write(i - first, pixel);
+      if (i + 1 == end) {
+        break;
+      }
+      const auto center = read(i + 1);
+      const auto leaving = read(std::max(0, i - radius_));
+      const auto entering = read(std::min(i + radius_ + 2, last));
+      for (std::size_t c = 0; c < Channels; ++c) {
+        weighted[c] += leading[c] - trailing[c];
+        trailing[c] += center[c] - leaving[c];
+        leading[c] += entering[c] - center[c];
+      }
+    }
   }
-}
 
-void Blur(const SurfaceView& input, const Surface& output, Point output_offset, int radius,
-          uint8_t* workspace) {
-  const int bpp = BytesPerPixel(input.format);
-  const int channels = BlurChannels(input.format);
-  const std::size_t stride = static_cast<std::size_t>(input.width) * channels;
+ private:
+  uint8_t Normalize(Sum weighted) const {
+    const Sum rounded = weighted + divisor_ / 2;
+    if constexpr (sizeof(Sum) == 4) {
+      // The rounded-up Q32 reciprocal can overestimate by one for rounded < 2^24.
+      const int32_t quotient = (static_cast<uint64_t>(rounded) * reciprocal_) >> 32;
+      return static_cast<uint8_t>(quotient - (quotient * divisor_ > rounded));
+    } else {
+      return static_cast<uint8_t>(rounded / divisor_);
+    }
+  }
+
+  int radius_;
+  Sum reach_;
+  Sum divisor_;
+  uint32_t reciprocal_ = 0;
+};
+
+template <std::size_t Channels, typename Sum>
+void BlurPlanes(const SurfaceView& input, const Surface& output, Point offset,
+                const BlurKernel<Sum>& kernel, uint8_t* workspace) {
+  constexpr int kBpp = Channels == 3 ? 2 : Channels;
+  const bool swapped = input.format == PixelFormat::kRgb565Swapped;
+  const std::size_t stride = static_cast<std::size_t>(output.width) * Channels;
   for (int y = 0; y < input.height; ++y) {
     const uint8_t* row = input.RowBytes(y);
     uint8_t* horizontal = workspace + y * stride;
-    for (int channel = 0; channel < channels; ++channel) {
-      BlurLine(
-          input.width, radius, 0, input.width,
-          [&](int x) {
-            const Color pixel = ReadColor(row + x * bpp, input.format);
-            const uint8_t values[] = {pixel.r, pixel.g, pixel.b, pixel.a};
-            return values[channels == 1 ? 3 : channel];
-          },
-          [&](int x, uint8_t value) { horizontal[x * channels + channel] = value; });
-    }
+    kernel.template BlurLine<Channels>(
+        input.width, offset.x, output.width,
+        [&](int x) -> std::array<uint8_t, Channels> {
+          if constexpr (Channels == 1) {
+            return {row[x]};
+          } else if constexpr (Channels == 3) {
+            const uint16_t raw = Load<uint16_t>(row + x * kBpp);
+            const Color pixel = detail::DecodeRgb565(swapped ? SwapBytes(raw) : raw);
+            return {pixel.r, pixel.g, pixel.b};
+          } else {
+            const uint32_t raw = Load<uint32_t>(row + x * kBpp);
+            return {static_cast<uint8_t>(raw >> 16), static_cast<uint8_t>(raw >> 8),
+                    static_cast<uint8_t>(raw), static_cast<uint8_t>(raw >> 24)};
+          }
+        },
+        [&](int x, const auto& pixel) {
+          std::memcpy(horizontal + x * Channels, pixel.data(), Channels);
+        });
   }
+  const std::size_t output_stride = output.EffectiveStrideBytes();
   for (int x = 0; x < output.width; ++x) {
-    for (int channel = 0; channel < channels; ++channel) {
-      const uint8_t* column = workspace + (x + output_offset.x) * channels + channel;
-      uint8_t* destination = output.BytesData() + x * bpp;
-      const std::size_t output_stride = output.EffectiveStrideBytes();
-      BlurLine(
-          input.height, radius, output_offset.y, output.height,
-          [&](int y) { return column[y * stride]; },
-          [&](int y, uint8_t value) {
-            WriteBlurChannel(destination + y * output_stride, output.format, channel, value);
-          });
-    }
+    const uint8_t* column = workspace + x * Channels;
+    uint8_t* destination = output.BytesData() + x * kBpp;
+    kernel.template BlurLine<Channels>(
+        input.height, offset.y, output.height,
+        [&](int y) {
+          std::array<uint8_t, Channels> pixel;
+          std::memcpy(pixel.data(), column + y * stride, Channels);
+          return pixel;
+        },
+        [&](int y, const auto& pixel) {
+          uint8_t* address = destination + y * output_stride;
+          if constexpr (Channels == 1) {
+            *address = pixel[0];
+          } else if constexpr (Channels == 3) {
+            const uint16_t packed = Color::FromRgb(pixel[0], pixel[1], pixel[2]).ToRgb565();
+            Store(address, swapped ? SwapBytes(packed) : packed);
+          } else {
+            Store(address, (uint32_t{pixel[3]} << 24) | (uint32_t{pixel[0]} << 16) |
+                               (uint32_t{pixel[1]} << 8) | pixel[2]);
+          }
+        });
+  }
+}
+
+template <typename Sum>
+void Blur(const SurfaceView& input, const Surface& output, Point offset,
+          const BlurKernel<Sum>& kernel, uint8_t* workspace) {
+  switch (input.format) {
+    case PixelFormat::kAlpha8:
+      BlurPlanes<1>(input, output, offset, kernel, workspace);
+      break;
+    case PixelFormat::kRgb565:
+    case PixelFormat::kRgb565Swapped:
+      BlurPlanes<3>(input, output, offset, kernel, workspace);
+      break;
+    case PixelFormat::kArgb8888:
+      BlurPlanes<4>(input, output, offset, kernel, workspace);
+      break;
+  }
+}
+
+void Blur(const SurfaceView& input, const Surface& output, Point offset, int radius,
+          uint8_t* workspace) {
+  if (radius <= 255) {
+    Blur(input, output, offset, BlurKernel<int32_t>(radius), workspace);
+  } else {
+    Blur(input, output, offset, BlurKernel<int64_t>(radius), workspace);
   }
 }
 
@@ -185,39 +256,6 @@ void TransformPixels(const Surface& surface, const Transform& transform) {
       WriteColor(pixel, surface.format, transform(ReadColor(pixel, surface.format), x, y));
     }
   }
-}
-
-}
-
-namespace detail {
-
-Color BlendEffects(Color src, Color dst, BlendMode blend) {
-  const auto union_alpha = [&] {
-    return static_cast<uint8_t>(src.a + dst.a - ScaleChannel(src.a, dst.a));
-  };
-  const auto mix = [&](int s, int d) -> uint8_t {
-    switch (blend) {
-      case BlendMode::kAdd:
-        return static_cast<uint8_t>(std::min(255, s + d));
-      case BlendMode::kMultiply:
-        return static_cast<uint8_t>(
-            (s * d + s * (255 - dst.a) + d * (255 - src.a) + 127) / 255);
-      case BlendMode::kScreen:
-        return static_cast<uint8_t>(s + d - ScaleChannel(s, d));
-      case BlendMode::kDstIn:
-        return ScaleChannel(d, src.a);
-      case BlendMode::kSrcIn:
-        return ScaleChannel(s, dst.a);
-      case BlendMode::kSrcOver:
-      case BlendMode::kSrc:
-        return static_cast<uint8_t>(s);
-    }
-    return 0;
-  };
-  const uint8_t a = blend == BlendMode::kMultiply || blend == BlendMode::kScreen
-                        ? union_alpha()
-                        : mix(src.a, dst.a);
-  return {mix(src.r, dst.r), mix(src.g, dst.g), mix(src.b, dst.b), a};
 }
 
 }

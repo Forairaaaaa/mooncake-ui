@@ -1,6 +1,7 @@
 #include "mooncake_ui/render/software_rasterizer.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -14,17 +15,18 @@
 #include "mooncake_ui/render/display_list.h"
 #endif
 
+#include "effects_blend.h"
 #include "pixel_encoding.h"
 #include "ttf_internal.h"
 
 namespace mcui::render {
-#if MCUI_RENDER_EFFECTS
-namespace detail {
-Color BlendEffects(Color src, Color dst, BlendMode blend);
-}
-#endif
 
 namespace {
+
+using detail::DecodeRgb565;
+using detail::Div255Round;
+using detail::Quantize;
+using detail::ScaleChannel;
 
 constexpr int kGlyphWidth = 5;
 constexpr int kGlyphHeight = 7;
@@ -84,17 +86,8 @@ constexpr uint16_t SwapBytes(uint16_t value) {
   return static_cast<uint16_t>((value << 8) | (value >> 8));
 }
 
-constexpr Color Decode(uint16_t value) {
-  const int r = (value >> 11) & 31;
-  const int g = (value >> 5) & 63;
-  const int b = value & 31;
-  return Color::FromRgb(static_cast<uint8_t>((r << 3) | (r >> 2)),
-                        static_cast<uint8_t>((g << 2) | (g >> 4)),
-                        static_cast<uint8_t>((b << 3) | (b >> 2)));
-}
-
 constexpr uint8_t BlendChannel(int src, int dst, int alpha) {
-  return static_cast<uint8_t>((src * alpha + dst * (255 - alpha) + 127) / 255);
+  return Div255Round(src * alpha + dst * (255 - alpha));
 }
 
 void PutLegacyPixel(uint16_t& pixel, Color color, bool swapped) {
@@ -102,16 +95,13 @@ void PutLegacyPixel(uint16_t& pixel, Color color, bool swapped) {
     return;
   }
   if (color.a != 255) {
-    const Color dst = Decode(swapped ? SwapBytes(pixel) : pixel);
+    const Color dst = DecodeRgb565(swapped ? SwapBytes(pixel) : pixel);
     color =
         Color::FromRgb(BlendChannel(color.r, dst.r, color.a), BlendChannel(color.g, dst.g, color.a),
                        BlendChannel(color.b, dst.b, color.a));
   }
   pixel = swapped ? color.ToRgb565Swapped() : color.ToRgb565();
 }
-
-using detail::Quantize;
-using detail::ScaleChannel;
 
 struct PremulPixel {
   uint8_t r;
@@ -122,6 +112,10 @@ struct PremulPixel {
   static constexpr PremulPixel FromPacked(uint32_t value) {
     return {static_cast<uint8_t>(value >> 16), static_cast<uint8_t>(value >> 8),
             static_cast<uint8_t>(value), static_cast<uint8_t>(value >> 24)};
+  }
+
+  static constexpr PremulPixel FromColor(Color color) {
+    return PremulPixel{color.r, color.g, color.b, 255}.Scale(color.a);
   }
 
   constexpr uint32_t Pack() const {
@@ -153,6 +147,16 @@ void StorePixel(uint8_t* address, Pixel value) {
   std::memcpy(address, &value, sizeof(value));
 }
 
+Color ReadRgb565(const uint8_t* address, bool swapped) {
+  const uint16_t value = ReadPixel<uint16_t>(address);
+  return DecodeRgb565(swapped ? SwapBytes(value) : value);
+}
+
+void StoreRgb565(uint8_t* address, Color color, bool swapped, int x, int y, bool dither) {
+  const uint16_t value = Quantize(color, PixelFormat::kRgb565, x, y, dither);
+  StorePixel(address, swapped ? SwapBytes(value) : value);
+}
+
 #if MCUI_RENDER_EFFECTS
 constexpr bool BlendsZeroCoverage(BlendMode blend) {
   return blend == BlendMode::kDstIn || blend == BlendMode::kSrcIn;
@@ -160,35 +164,24 @@ constexpr bool BlendsZeroCoverage(BlendMode blend) {
 
 void PutEffectsPixel(uint8_t* address, PixelFormat format, BlendMode blend, bool dither,
                      int x, int y, PremulPixel src) {
-  Color dst;
+  const Color color{src.r, src.g, src.b, src.a};
   switch (format) {
     case PixelFormat::kArgb8888: {
       const auto pixel = PremulPixel::FromPacked(ReadPixel<uint32_t>(address));
-      dst = {pixel.r, pixel.g, pixel.b, pixel.a};
+      const Color out = detail::BlendEffects(color, {pixel.r, pixel.g, pixel.b, pixel.a}, blend);
+      StorePixel(address, PremulPixel{out.r, out.g, out.b, out.a}.Pack());
       break;
     }
     case PixelFormat::kAlpha8:
-      dst = {0, 0, 0, *address};
+      *address = detail::BlendEffects({0, 0, 0, src.a}, {0, 0, 0, *address}, blend).a;
       break;
     case PixelFormat::kRgb565:
     case PixelFormat::kRgb565Swapped: {
-      const uint16_t value = ReadPixel<uint16_t>(address);
-      dst = Decode(format == PixelFormat::kRgb565Swapped ? SwapBytes(value) : value);
+      const bool swapped = format == PixelFormat::kRgb565Swapped;
+      const Color out = detail::BlendEffects<true>(color, ReadRgb565(address, swapped), blend);
+      StoreRgb565(address, out, swapped, x, y, dither);
       break;
     }
-  }
-  const Color out = detail::BlendEffects({src.r, src.g, src.b, src.a}, dst, blend);
-  switch (format) {
-    case PixelFormat::kArgb8888:
-      StorePixel(address, PremulPixel{out.r, out.g, out.b, out.a}.Pack());
-      break;
-    case PixelFormat::kAlpha8:
-      *address = out.a;
-      break;
-    case PixelFormat::kRgb565:
-    case PixelFormat::kRgb565Swapped:
-      StorePixel(address, Quantize(out, format, x, y, dither));
-      break;
   }
 }
 #endif
@@ -219,17 +212,17 @@ void PutPremulPixel(uint8_t* address, PixelFormat format, BlendMode blend, bool 
       break;
     case PixelFormat::kRgb565:
     case PixelFormat::kRgb565Swapped: {
+      const bool swapped = format == PixelFormat::kRgb565Swapped;
       if (!over) {
         const Color straight = Color::FromPremulArgb8888(src.Pack());
-        StorePixel(address, Quantize(straight, format, x, y, dither));
+        StoreRgb565(address, straight, swapped, x, y, dither);
         break;
       }
       if (src.a != 255) {
-        const uint16_t value = ReadPixel<uint16_t>(address);
-        const Color dst = Decode(format == PixelFormat::kRgb565Swapped ? SwapBytes(value) : value);
+        const Color dst = ReadRgb565(address, swapped);
         src = src.Over({dst.r, dst.g, dst.b, 255});
       }
-      StorePixel(address, Quantize({src.r, src.g, src.b, src.a}, format, x, y, dither));
+      StoreRgb565(address, {src.r, src.g, src.b, src.a}, swapped, x, y, dither);
       break;
     }
   }
@@ -342,13 +335,12 @@ struct RasterArea {
     } else {
       uint8_t* address = Advance(row, offset);
       if (alpha_mask != nullptr) {
-        PutPremul(address, x, y, PremulPixel::FromPacked(color.ToPremulArgb8888()));
+        PutPremul(address, x, y, PremulPixel::FromColor(color));
         return;
       }
 #if MCUI_RENDER_EFFECTS
       if (blend > BlendMode::kSrc) {
-        PutEffectsPixel(address, target.format, blend, dither, x, y,
-                        PremulPixel::FromPacked(color.ToPremulArgb8888()));
+        PutEffectsPixel(address, target.format, blend, dither, x, y, PremulPixel::FromColor(color));
         return;
       }
 #endif
@@ -356,17 +348,16 @@ struct RasterArea {
         if (SkipsColor(color)) {
           return;
         }
+        const bool swapped = Swapped();
         if (blend == BlendMode::kSrcOver && color.a != 255) {
-          const uint16_t value = ReadPixel<uint16_t>(address);
-          const Color dst = Decode(Swapped() ? SwapBytes(value) : value);
+          const Color dst = ReadRgb565(address, swapped);
           color.r = BlendChannel(color.r, dst.r, color.a);
           color.g = BlendChannel(color.g, dst.g, color.a);
           color.b = BlendChannel(color.b, dst.b, color.a);
         }
-        StorePixel(address, Quantize(color, target.format, x, y, dither));
+        StoreRgb565(address, color, swapped, x, y, dither);
       } else {
-        PutPremulPixel(address, target.format, blend, dither, x, y,
-                       PremulPixel::FromPacked(color.ToPremulArgb8888()));
+        PutPremulPixel(address, target.format, blend, dither, x, y, PremulPixel::FromColor(color));
       }
     }
   }
@@ -414,7 +405,7 @@ uint8_t Coverage(float distance) {
 }
 
 Color WithCoverage(Color color, int coverage) {
-  color.a = static_cast<uint8_t>((coverage * color.a + 127) / 255);
+  color.a = ScaleChannel(coverage, color.a);
   return color;
 }
 
@@ -660,7 +651,7 @@ void DrawBlit(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
           continue;
         }
       }
-      Color color = Decode(src[i]);
+      Color color = DecodeRgb565(src[i]);
       color.a = cmd.color.a;
       area.PutColor(pixels, i, first + i, y, color);
     }
@@ -671,9 +662,7 @@ PremulPixel ReadTexel(const SurfaceView& src, const uint8_t* row, int x) {
   switch (src.format) {
     case PixelFormat::kRgb565:
     case PixelFormat::kRgb565Swapped: {
-      const uint16_t value = ReadPixel<uint16_t>(row + x * 2);
-      const Color color =
-          Decode(src.format == PixelFormat::kRgb565Swapped ? SwapBytes(value) : value);
+      const Color color = ReadRgb565(row + x * 2, src.format == PixelFormat::kRgb565Swapped);
       return {color.r, color.g, color.b, 255};
     }
     case PixelFormat::kArgb8888:
@@ -734,7 +723,7 @@ struct SurfacePaint {
 
   void Put(uint8_t* row, int offset, int x, int y, PremulPixel sample) const {
     if (src.format == PixelFormat::kAlpha8) {
-      sample = PremulPixel::FromPacked(WithCoverage(cmd.color, sample.a).ToPremulArgb8888());
+      sample = PremulPixel::FromColor(WithCoverage(cmd.color, sample.a));
     }
     if (cmd.payload.blit_surface.opacity != 255) {
       sample = sample.Scale(cmd.payload.blit_surface.opacity);
@@ -878,6 +867,84 @@ PremulPixel SamplePattern(const SurfacePattern& pattern, float x, float y) {
                                 y - top);
 }
 
+struct VectorSpan {
+  const RasterArea<false>& area;
+  uint8_t* row;
+  const float* coverage;
+  int first;
+  int last;
+  int y;
+  uint8_t opacity;
+  bool keep_zero;
+  bool replaces_covered;
+
+  uint8_t CoverageAt(int x) const {
+    return static_cast<uint8_t>(std::clamp(coverage[x - first], 0.0f, 1.0f) * 255 + 0.5f);
+  }
+
+  uint8_t AlphaAt(int x) const {
+    if (coverage[x - first] <= 0 && !keep_zero) {
+      return 0;
+    }
+    uint8_t alpha = CoverageAt(x);
+    if (opacity != 255) {
+      alpha = ScaleChannel(alpha, opacity);
+    }
+    if (alpha == 0 && (keep_zero || replaces_covered)) {
+      PutColor(x, Color::FromHex(0, 0));
+    }
+    return alpha;
+  }
+
+  void PutColor(int x, Color color) const { area.PutColor(row, x - first, x, y, color); }
+
+  void PutSample(int x, PremulPixel sample) const {
+    area.PutPremul(area.Advance(row, x - first), x, y, sample);
+  }
+
+  template <typename Shade>
+  void Paint(int begin, int end, const Shade& shade) const {
+    for (int x = begin; x < end; ++x) {
+      if (const uint8_t alpha = AlphaAt(x); alpha != 0) {
+        shade(x, alpha);
+      }
+    }
+  }
+};
+
+float AdvanceSample(float value, float step) { return value + step; }
+
+PointF AdvanceSample(PointF value, PointF step) { return {value.x + step.x, value.y + step.y}; }
+
+bool Finite(PointF point) { return std::isfinite(point.x) && std::isfinite(point.y); }
+
+template <typename Project, typename Step, typename Valid, typename Shade, typename Fallback>
+void PaintStepped(const VectorSpan& span, const Project& project, Step step, const Valid& valid,
+                  const Shade& shade, const Fallback& fallback) {
+  constexpr int kBlockWidth = 16;
+  for (int first = span.first; first < span.last;) {
+    // Absolute anchors give a pixel the same floating-point samples under any replay clip.
+    const int anchor = first & ~(kBlockWidth - 1);
+    const int boundary = anchor + kBlockWidth;
+    const int last = std::min(span.last, boundary);
+    auto value = project(anchor);
+    if (valid(value, project(boundary - 1))) {
+      for (int x = anchor; x < first; ++x) {
+        value = AdvanceSample(value, step);
+      }
+      for (int x = first; x < last; ++x) {
+        if (const uint8_t alpha = span.AlphaAt(x); alpha != 0) {
+          shade(x, alpha, value);
+        }
+        value = AdvanceSample(value, step);
+      }
+    } else {
+      span.Paint(first, last, fallback);
+    }
+    first = last;
+  }
+}
+
 class VectorShader {
  public:
   explicit VectorShader(const DrawCmd& cmd) : data_(cmd.payload.vector_path) {}
@@ -940,31 +1007,181 @@ class VectorShader {
     return false;
   }
 
-  void Put(const RasterArea<false>& area, uint8_t* pixels, int first, int x, int y,
-           uint8_t coverage) const {
-    const PaintType type = data_.paint.type;
-    if (type == PaintType::kSolid) {
-      area.PutColor(pixels, x - first, x, y, WithCoverage(data_.paint.color, coverage));
-      return;
+  void PaintSpan(const VectorSpan& span) const {
+    switch (data_.paint.type) {
+      case PaintType::kSolid:
+        PaintSolid(span);
+        break;
+      case PaintType::kLinearGradient:
+        PaintLinear(span);
+        break;
+      case PaintType::kRadialGradient:
+        PaintRadial(span);
+        break;
+      case PaintType::kConicGradient:
+        span.Paint(span.first, span.last, [&](int x, uint8_t alpha) {
+          span.PutColor(x, WithCoverage(ConicColor(SamplePoint(x, span.y)), alpha));
+        });
+        break;
+      case PaintType::kPattern:
+        PaintPattern(span);
+        break;
     }
-    const PointF sample_point = inverse_.TransformPoint({x + 0.5f, y + 0.5f});
-    if (type == PaintType::kPattern) {
-      if (std::isfinite(sample_point.x) && std::isfinite(sample_point.y)) {
-        const auto sample =
-            SamplePattern(*data_.paint.shader.pattern, sample_point.x, sample_point.y)
-                .Scale(coverage);
-        area.PutPremul(area.Advance(pixels, x - first), x, y, sample);
-      }
-      return;
-    }
-    const Color color =
-        type == PaintType::kConicGradient
-            ? ConicColor(sample_point)
-            : GradientColor(type, sample_point.x - start_.x, sample_point.y - start_.y);
-    area.PutColor(pixels, x - first, x, y, WithCoverage(color, coverage));
   }
 
  private:
+  PointF SamplePoint(int x, int y) const {
+    return inverse_.TransformPoint({x + 0.5f, y + 0.5f});
+  }
+
+  PointF RelativePoint(int x, int y) const {
+    const PointF p = SamplePoint(x, y);
+    return {p.x - start_.x, p.y - start_.y};
+  }
+
+  void PaintSolid(const VectorSpan& span) const {
+    const Color color = data_.paint.color;
+    const auto& area = span.area;
+    if (span.opacity != 255 || color.a != 255 || area.blend != BlendMode::kSrcOver ||
+        area.alpha_mask != nullptr || area.dither || BytesPerPixel(area.target.format) != 2) {
+      span.Paint(span.first, span.last, [&](int x, uint8_t alpha) {
+        span.PutColor(x, WithCoverage(color, alpha));
+      });
+      return;
+    }
+
+    const uint16_t packed = area.Swapped() ? color.ToRgb565Swapped() : color.ToRgb565();
+    for (int x = span.first; x < span.last;) {
+      const auto alpha = span.CoverageAt(x);
+      if (alpha != 255) {
+        if (alpha != 0) {
+          span.PutColor(x, WithCoverage(color, alpha));
+        }
+        ++x;
+        continue;
+      }
+      const int first = x++;
+      while (x < span.last && span.CoverageAt(x) == 255) {
+        ++x;
+      }
+      uint8_t* pixels = span.row + (first - span.first) * 2;
+      for (int i = 0; i < x - first; ++i) {
+        StorePixel(pixels + i * 2, packed);
+      }
+    }
+  }
+
+  void PaintLinear(const VectorSpan& span) const {
+    if (linear_scale_ == 0) {
+      PaintLastStop(span);
+      return;
+    }
+    const auto project = [&](int x) {
+      const PointF point = RelativePoint(x, span.y);
+      const float projected = dx_ * point.x + dy_ * point.y;
+      return std::isfinite(inverse_scale_) ? projected * inverse_scale_
+                                           : projected / linear_scale_;
+    };
+    const auto shade = [&](int x, uint8_t alpha, float t) {
+      span.PutColor(x, WithCoverage(InterpolateStops(Spread(t, spread_)), alpha));
+    };
+    const auto fallback = [&](int x, uint8_t alpha) { shade(x, alpha, project(x)); };
+    const float step = (dx_ * inverse_.a + dy_ * inverse_.b) * inverse_scale_;
+    if (!std::isfinite(inverse_scale_) || !(std::abs(step) <= 0x1p120f)) {
+      span.Paint(span.first, span.last, fallback);
+      return;
+    }
+    PaintStepped(
+        span, project, step,
+        [](float first, float last) {
+          return std::abs(first) <= 0x1p126f && std::abs(last) <= 0x1p126f;
+        },
+        shade, fallback);
+  }
+
+  void PaintRadial(const VectorSpan& span) const {
+    if (radial_radius_ <= 0) {
+      PaintLastStop(span);
+      return;
+    }
+    const auto project = [&](int x) { return RelativePoint(x, span.y); };
+    const auto shade = [&](int x, uint8_t alpha, float t) {
+      span.PutColor(x, WithCoverage(InterpolateStops(Spread(t, spread_)), alpha));
+    };
+    const auto fallback = [&](int x, uint8_t alpha) {
+      const PointF p = project(x);
+      const float squared = p.x * p.x + p.y * p.y;
+      const float distance = squared > 0 && std::isfinite(squared) ? sqrtf(squared)
+                                                                  : hypotf(p.x, p.y);
+      shade(x, alpha, std::isfinite(inverse_radius_) ? distance * inverse_radius_
+                                                    : distance / radial_radius_);
+    };
+    const PointF step{inverse_.a, inverse_.b};
+    if (!std::isfinite(inverse_radius_) || !Finite(step)) {
+      span.Paint(span.first, span.last, fallback);
+      return;
+    }
+    const auto bounded = [](PointF p) {
+      constexpr float kSafeSquare = 0x1p62f;
+      return std::abs(p.x) <= kSafeSquare && std::abs(p.y) <= kSafeSquare;
+    };
+    PaintStepped(
+        span, project, step, [&](PointF first, PointF last) {
+          return bounded(first) && bounded(last) && bounded(step);
+        },
+        [&](int x, uint8_t alpha, PointF p) {
+          const float squared = p.x * p.x + p.y * p.y;
+          const float distance = squared == 0 ? hypotf(p.x, p.y) : sqrtf(squared);
+          shade(x, alpha, distance * inverse_radius_);
+        },
+        fallback);
+  }
+
+  void PaintLastStop(const VectorSpan& span) const {
+    const Color color = stops_[stop_count_ - 1].color;
+    span.Paint(span.first, span.last, [&](int x, uint8_t alpha) {
+      span.PutColor(x, WithCoverage(color, alpha));
+    });
+  }
+
+  void PaintPattern(const VectorSpan& span) const {
+    const SurfacePattern& pattern = *data_.paint.shader.pattern;
+    const SurfaceView& source = pattern.surface;
+    const auto project = [&](int x) { return SamplePoint(x, span.y); };
+    const auto fallback = [&](int x, uint8_t alpha) {
+      const PointF p = project(x);
+      if (Finite(p)) {
+        span.PutSample(x, SamplePattern(pattern, p.x, p.y).Scale(alpha));
+      }
+    };
+    const PointF step{inverse_.a, inverse_.b};
+    if (pattern.sample_mode != SampleMode::kNearest || pattern.tile_x != TileMode::kRepeat ||
+        pattern.tile_y != TileMode::kRepeat ||
+        !std::has_single_bit(static_cast<unsigned>(source.width)) ||
+        !std::has_single_bit(static_cast<unsigned>(source.height)) || !Finite(step)) {
+      span.Paint(span.first, span.last, fallback);
+      return;
+    }
+    const auto integer_safe = [](PointF p) {
+      // Beyond this bound, float steps can lose the fractional position of a texel.
+      constexpr float kLimit = 0x1p16f;
+      return std::abs(p.x) < kLimit && std::abs(p.y) < kLimit;
+    };
+    PaintStepped(
+        span, project, step,
+        [&](PointF first, PointF last) {
+          return integer_safe(first) && integer_safe(last) && integer_safe(step);
+        },
+        [&](int x, uint8_t alpha, PointF p) {
+          const int tx = static_cast<int>(floorf(p.x)) & (source.width - 1);
+          const int ty = static_cast<int>(floorf(p.y)) & (source.height - 1);
+          const auto* row = static_cast<const uint8_t*>(source.data) +
+                            static_cast<std::size_t>(ty) * source.stride_bytes;
+          span.PutSample(x, ReadTexel(source, row, tx).Scale(alpha));
+        },
+        fallback);
+  }
+
   bool Invert(const Matrix2D& local) {
     return Matrix2D::Multiply(data_.transform, local).Invert(inverse_);
   }
@@ -993,25 +1210,6 @@ class VectorShader {
       inverse_stop_spans_[i] = span > 0 ? 1.0f / span : 0;
     }
     return true;
-  }
-
-  Color GradientColor(PaintType type, float x, float y) const {
-    const bool linear = type == PaintType::kLinearGradient;
-    if (linear ? linear_scale_ == 0 : radial_radius_ <= 0) {
-      return stops_[stop_count_ - 1].color;
-    }
-    float value;
-    if (linear) {
-      const float projected = dx_ * x + dy_ * y;
-      value =
-          std::isfinite(inverse_scale_) ? projected * inverse_scale_ : projected / linear_scale_;
-    } else {
-      const float squared = x * x + y * y;
-      const float distance = squared > 0 && std::isfinite(squared) ? sqrtf(squared) : hypotf(x, y);
-      value =
-          std::isfinite(inverse_radius_) ? distance * inverse_radius_ : distance / radial_radius_;
-    }
-    return InterpolateStops(Spread(value, spread_));
   }
 
   Color ConicColor(PointF point) const {
@@ -1120,21 +1318,8 @@ struct VectorPaintRows {
     const auto& data = cmd.payload.vector_path;
     const bool replaces_covered = area.alpha_mask != nullptr && area.blend == BlendMode::kSrc;
     area.VisitRows(left, y, right, y + 1, [&](uint8_t* row, int first, int last, int screen_y) {
-      for (int x = first; x < last; ++x) {
-        const float cov = coverage[x - left];
-        if (cov <= 0 && !keep_zero) {
-          continue;
-        }
-        uint8_t alpha = static_cast<uint8_t>(std::clamp(cov, 0.0f, 1.0f) * 255 + 0.5f);
-        if (data.opacity != 255) {
-          alpha = ScaleChannel(alpha, data.opacity);
-        }
-        if (alpha != 0) {
-          shader.Put(area, row, first, x, screen_y, alpha);
-        } else if (keep_zero || replaces_covered) {
-          area.PutColor(row, x - first, x, screen_y, Color::FromHex(0, 0));
-        }
-      }
+      shader.PaintSpan({area, row, coverage + (first - left), first, last, screen_y, data.opacity,
+                        keep_zero, replaces_covered});
     });
   }
 };

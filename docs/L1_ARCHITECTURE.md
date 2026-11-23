@@ -136,7 +136,7 @@
   * L3 设置界面 + `72×24` GIF 动图并发播放：**43.4–43.7 FPS**，单帧中位数 **3.76 ms**，剩余内部 RAM **214 KiB**；
   * 160 MHz `96×96` 离屏 `ConicGradient`（含 `atan2f`）相对纯色增量：**+4.79 ms/帧**。
 
-## 6. L1 演进归档索引（Spec 13–20）
+## 6. L1 演进归档索引（Spec 13–22）
 
 | Spec | 主题 | 归档路径 |
 | :--- | :--- | :--- |
@@ -148,3 +148,5 @@
 | Spec 18 | 单遍 `ReadStream`、流式 PNG/JPEG 与 GIF 动图解码（`MCUI_RENDER_CODEC_GIF`） | `docs/specs/archive/18-l1-readstream-gif.md` |
 | Spec 19 | SVG 1.1 `AddSvgPath`、`OwnedPath`、`StrokePattern` 与 `ConicGradient` | `docs/specs/archive/19-l1-vector-expressiveness.md` |
 | Spec 20 | Core 通用 `Alpha8` 蒙版、多行 `TextLayout` 与 `FilterDropShadow` | `docs/specs/archive/20-l1-mask-textlayout-shadow.md` |
+| Spec 21 | 纯 L1 多分辨率综合展示与三路校验套件（`l1_showcase`） | `docs/specs/archive/21-l1-showcase.md` |
+| Spec 22 | L1 光栅热路径低复杂度提速优化（无除法 `/255`、32 位 StackBlur、矢量扫描线步进与可选 PSRAM Effects） | `docs/specs/archive/22-l1-hotpath-optimization.md` |

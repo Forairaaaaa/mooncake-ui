@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -7,6 +8,7 @@
 #include <limits>
 #include <memory>
 
+#include "../../src/render/pixel_encoding.h"
 #include "headless_backend.h"
 #include "mooncake_ui/render/canvas.h"
 #include "mooncake_ui/render/compositor.h"
@@ -83,6 +85,13 @@ uint32_t GetPixel(const Surface& surface, Point point) {
   return 0;
 }
 
+bool Div255MatchesRoundedDivision() {
+  for (uint32_t value = 0; value <= 65025; ++value) {
+    CHECK(detail::Div255Round(value) == (value + 127) / 255);
+  }
+  return true;
+}
+
 bool ExactBlendChannels() {
   constexpr Color kSrc{42, 131, 100, 157};
   constexpr Color kDst{132, 54, 106, 185};
@@ -123,6 +132,21 @@ bool ExactBlendChannels() {
       CHECK(GetPixel(target, {}) == Pack(expected[i], format));
     }
   }
+  return true;
+}
+
+bool MultiplyClampsNonPremultipliedInputs() {
+  constexpr uint32_t kSource = 0x01ff8000;
+  uint32_t output = 0x02ffffff;
+  const Surface target = Surface::FromArgb8888(&output, 1, 1, 1);
+  DrawCmd storage[1]{};
+  DisplayList list(storage, std::size(storage));
+  Canvas canvas(list, {0, 0, 1, 1});
+  SoftwareRasterizer rasterizer;
+  CHECK(canvas.BlitSurface(1, SurfaceView::FromArgb8888(&kSource, 1, 1, 1), {}, 0,
+                           BlendMode::kMultiply));
+  CHECK(RenderToSurface(rasterizer, target, list, {}, false) == RenderStatus::kOk);
+  CHECK(output == 0x03fffffe);
   return true;
 }
 
@@ -187,6 +211,95 @@ bool BlurFormatsAndBounds() {
   uint8_t scratch = 0;
   const Surface alpha = Surface::FromAlpha8(&single, 1, 1, 1);
   CHECK(FilterStackBlur(alpha, 65535, {&scratch, 1}) == RenderStatus::kOk && single == 241);
+  return true;
+}
+
+constexpr int16_t kBlurWidth = 13;
+constexpr int16_t kBlurHeight = 9;
+using BlurImage = std::array<Color, kBlurWidth * kBlurHeight>;
+
+BlurImage BlurReference(const BlurImage& input, int radius, bool horizontal) {
+  const int64_t divisor = int64_t{radius + 1} * (radius + 1);
+  BlurImage output;
+  constexpr uint8_t Color::* kChannels[] = {&Color::r, &Color::g, &Color::b, &Color::a};
+  for (int y = 0; y < kBlurHeight; ++y) {
+    for (int x = 0; x < kBlurWidth; ++x) {
+      for (const auto channel : kChannels) {
+        int64_t sum = 0;
+        for (int step = -radius; step <= radius; ++step) {
+          const int sx = horizontal ? std::clamp(x + step, 0, kBlurWidth - 1) : x;
+          const int sy = horizontal ? y : std::clamp(y + step, 0, kBlurHeight - 1);
+          sum += int64_t{radius + 1 - std::abs(step)} * (input[sy * kBlurWidth + sx].*channel);
+        }
+        output[y * kBlurWidth + x].*channel = (sum + divisor / 2) / divisor;
+      }
+    }
+  }
+  return output;
+}
+
+bool BlurMatchesExactRoundedReferenceAndCrops() {
+  constexpr uint8_t kSentinel = 0xa5;
+  constexpr int kStride = kBlurWidth * 4 + 4;
+  constexpr Rect kInputRect{-8, 13, kBlurWidth, kBlurHeight};
+  for (const PixelFormat format : kFormats) {
+    BlurImage colors;
+    alignas(4) std::array<uint8_t, kStride * kBlurHeight> input{};
+    const auto surface = Surface::FromBytes(input.data(), kBlurWidth, kBlurHeight, kStride, format);
+    const int bpp = BytesPerPixel(format);
+    for (int16_t y = 0; y < kBlurHeight; ++y) {
+      for (int16_t x = 0; x < kBlurWidth; ++x) {
+        const uint8_t alpha = (x * 83 + y * 53 + 62) % 256;
+        const Color color{static_cast<uint8_t>(alpha / 3), alpha,
+                          static_cast<uint8_t>(alpha / 2), alpha};
+        SetPixel(surface, {x, y}, Pack(color, format));
+        colors[y * kBlurWidth + x] = bpp == 2 ? Decode565(color) : color;
+      }
+    }
+    for (const uint16_t radius : {1, 2, 17, 254, 255, 256}) {
+      const BlurImage reference = BlurReference(BlurReference(colors, radius, true), radius, false);
+      const std::size_t bytes = StackBlurScratchBytes(kBlurWidth, kBlurHeight, radius, format);
+      std::array<uint8_t, kBlurWidth * kBlurHeight * 4> work{};
+      const EffectsScratch scratch{work.data(), bytes};
+      alignas(4) auto full = input;
+      const auto full_surface =
+          Surface::FromBytes(full.data(), kBlurWidth, kBlurHeight, kStride, format);
+      CHECK(FilterStackBlur(full_surface, radius, scratch) == RenderStatus::kOk);
+      for (int16_t y = 0; y < kBlurHeight; ++y) {
+        for (int16_t x = 0; x < kBlurWidth; ++x) {
+          CHECK(GetPixel(full_surface, {x, y}) == Pack(reference[y * kBlurWidth + x], format));
+        }
+      }
+      for (const Rect crop : {Rect{5, 2, 3, 4}, Rect{12, 8, 1, 1}, Rect{0, 0, 1, 9}}) {
+        alignas(4) std::array<uint8_t, kStride * kBlurHeight> cropped{};
+        cropped.fill(kSentinel);
+        work.fill(kSentinel);
+        const auto output =
+            Surface::FromBytes(cropped.data(), crop.width, crop.height, kStride, format);
+        const StackBlurPassParams params{.radius = radius};
+        const PixelPassContext ctx{.input = SurfaceView::FromSurface(surface),
+                                   .input_rect = kInputRect,
+                                   .output = output,
+                                   .output_rect = {static_cast<int16_t>(kInputRect.x + crop.x),
+                                                   static_cast<int16_t>(kInputRect.y + crop.y),
+                                                   crop.width, crop.height},
+                                   .scratch = scratch,
+                                   .user_data = &params};
+        CHECK(EffectsPassStackBlur(ctx) == RenderStatus::kOk);
+        for (int16_t y = 0; y < crop.height; ++y) {
+          for (int16_t x = 0; x < crop.width; ++x) {
+            CHECK(GetPixel(output, {x, y}) ==
+                  GetPixel(full_surface, {static_cast<int16_t>(x + crop.x),
+                                          static_cast<int16_t>(y + crop.y)}));
+          }
+          CHECK(output.RowBytes(y)[crop.width * bpp] == kSentinel);
+        }
+        const auto used = bytes / kBlurWidth * crop.width;
+        CHECK(std::all_of(work.begin() + used, work.end(),
+                          [](uint8_t value) { return value == kSentinel; }));
+      }
+    }
+  }
   return true;
 }
 
@@ -810,7 +923,9 @@ bool VectorUsesExtensions() {
 }
 
 bool RunTests() {
-  const bool core = ExactBlendChannels() && MasksWriteZeroCoverage() && BlurFormatsAndBounds() &&
+  const bool core = Div255MatchesRoundedDivision() && ExactBlendChannels() &&
+                    MultiplyClampsNonPremultipliedInputs() && MasksWriteZeroCoverage() &&
+                    BlurFormatsAndBounds() && BlurMatchesExactRoundedReferenceAndCrops() &&
                     MatrixAndNoise() && BlurPassValidateAndCenter() &&
                     DirtyPropagationAndParameterLifetime() &&
                     MissingWorkspacePreservesTargetsAndDirtyState() &&

@@ -533,6 +533,89 @@ bool SamplesGradientsAndDithers() {
   return true;
 }
 
+bool SolidSpansPreservePartialCoverage() {
+  VectorFixture f;
+  PathBuffer path;
+  CHECK(path.builder.AddRect(1.5f, 1, 34, 3));
+  constexpr Color kBackground = Color::FromHex(0x0000ff);
+  for (const auto format : {PixelFormat::kRgb565, PixelFormat::kRgb565Swapped}) {
+    std::array<uint16_t, kView.Area()> pixels{};
+    const Surface target{pixels.data(), kView.width, kView.height, kView.width, format};
+    const auto encode = [&](Color color) {
+      return format == PixelFormat::kRgb565 ? color.ToRgb565() : color.ToRgb565Swapped();
+    };
+    const auto draw = [&](uint8_t paint_alpha, uint8_t opacity) {
+      f.list.Clear();
+      return f.canvas.FillPath(1, path.View(), Paint::Solid(Color::FromHex(0xff0000, paint_alpha)),
+                               FillRule::kNonZero, {}, 0, BlendMode::kSrcOver, opacity) &&
+             f.Render(target, kBackground) == RenderStatus::kOk;
+    };
+    CHECK(draw(255, 255));
+    CHECK(At(pixels, 0, 2) == encode(kBackground));
+    CHECK(At(pixels, 1, 2) == encode({128, 0, 127}));
+    CHECK(At(pixels, 16, 2) == encode(kRed) && At(pixels, 34, 2) == encode(kRed));
+    CHECK(At(pixels, 35, 2) == encode({128, 0, 127}));
+    for (const bool alpha_in_paint : {true, false}) {
+      CHECK(draw(alpha_in_paint ? 128 : 255, alpha_in_paint ? 255 : 128));
+      CHECK(At(pixels, 1, 2) == encode({64, 0, 191}));
+      CHECK(At(pixels, 16, 2) == encode({128, 0, 127}));
+    }
+  }
+  return true;
+}
+
+bool GradientSpansMatchClippedReplay() {
+  VectorFixture f;
+  PathBuffer path;
+  CHECK(path.builder.AddRect(0, 0, kView.width, kView.height));
+  ArgbImage full{};
+  const auto render = [&](Paint paint) {
+    f.list.Clear();
+    CHECK(f.canvas.FillPath(1, path.View(), paint));
+    CHECK(f.Render(ArgbTarget(full)) == RenderStatus::kOk);
+    ArgbImage clipped{};
+    for (const Rect clip : {Rect{0, 0, 7, 40}, Rect{7, 0, 12, 40}, Rect{19, 0, 21, 40}}) {
+      f.rasterizer.Draw(ArgbTarget(clipped), {}, clip, *f.list.Data(), nullptr);
+    }
+    CHECK(full == clipped);
+    return true;
+  };
+  LinearGradient linear{
+      .p1 = {7, 0}, .stops = {{0, kBlack}, {1, kWhite}}, .stop_count = 2,
+      .local_transform = {1, 0, -0.25f, 1}};
+  for (const SpreadMode spread : {SpreadMode::kClamp, SpreadMode::kRepeat, SpreadMode::kReflect}) {
+    linear.spread = spread;
+    CHECK(render(Paint::Linear(&linear)));
+    for (int x = 0; x < kView.width; ++x) {
+      float t = (x + 0.5f + 0.25f * 6.5f) / 7;
+      if (spread == SpreadMode::kRepeat) {
+        t -= std::floor(t);
+      } else if (spread == SpreadMode::kReflect) {
+        t = 1 - std::abs(std::fmod(t, 2.0f) - 1);
+      } else {
+        t = std::clamp(t, 0.0f, 1.0f);
+      }
+      CHECK(std::abs(static_cast<int>(At(full, x, 6) & 255) - std::lround(t * 255)) <= 1);
+    }
+  }
+
+  RadialGradient radial{.center = {13.5f, 6.5f},
+                       .radius = 23,
+                       .stops = {{0, kBlack}, {1, kWhite}},
+                       .stop_count = 2};
+  CHECK(render(Paint::Radial(&radial)));
+  for (int x = 0; x < kView.width; ++x) {
+    const auto expected = std::lround(std::min(1.0f, std::abs(x - 13) / 23.0f) * 255);
+    CHECK(std::abs(static_cast<int>(At(full, x, 6) & 255) - expected) <= 1);
+  }
+  radial.center.x = -0x1p70f;
+  radial.radius = 0x1p71f;
+  CHECK(render(Paint::Radial(&radial)) && At(full, 19, 6) == 0xff808080);
+  radial.radius = 0;
+  CHECK(render(Paint::Radial(&radial)) && At(full, 19, 6) == 0xffffffff);
+  return true;
+}
+
 bool SamplesConicGradient() {
   constexpr float kPi = std::numbers::pi_v<float>;
   VectorFixture f;
@@ -623,6 +706,52 @@ bool TilesPatternInLocalSpace() {
   pattern.sample_mode = SampleMode::kBilinear;
   pattern.tile_x = TileMode::kRepeat;
   CHECK(draw() && At(pixels, 1, 1) == 0xff800080 && At(pixels, 2, 1) == 0xff800080);
+  return true;
+}
+
+bool RepeatPatternGuardsIntegerConversion() {
+  VectorFixture f;
+  PathBuffer path;
+  ArgbImage pixels{};
+  CHECK(path.builder.AddRect(0, 0, kView.width, kView.height));
+  constexpr int16_t kTileWidth = 512;
+  std::array<uint32_t, kTileWidth * 2> texels;
+  for (std::size_t i = 0; i < texels.size(); ++i) {
+    texels[i] = 0xff000000u | static_cast<uint32_t>(i);
+  }
+  SurfacePattern pattern{.surface = SurfaceView::FromArgb8888(texels.data(), kTileWidth, 2,
+                                                              kTileWidth),
+                         .tile_x = TileMode::kRepeat,
+                         .tile_y = TileMode::kRepeat,
+                         .sample_mode = SampleMode::kNearest};
+  const auto draw = [&] {
+    f.list.Clear();
+    return f.canvas.FillPath(1, path.View(), Paint::Pattern(&pattern)) &&
+           f.Render(ArgbTarget(pixels)) == RenderStatus::kOk;
+  };
+  const auto wraps_correctly = [&](float translate) {
+    pattern.local_transform = Matrix2D::Translate(translate, 1);
+    CHECK(draw());
+    for (int x = 0; x < kView.width; ++x) {
+      const float floor = std::floor(x + 0.5f - translate);
+      const int wrapped = static_cast<int>(std::fmod(floor, pattern.surface.width));
+      const int tx = wrapped < 0 ? wrapped + pattern.surface.width : wrapped;
+      CHECK(At(pixels, x, 0) == texels[kTileWidth + tx]);
+    }
+    return true;
+  };
+  CHECK(wraps_correctly(17) && wraps_correctly(0.5f));
+  constexpr float kLimit = 0x1p31f;
+  for (const float sign : {-1.0f, 1.0f}) {
+    CHECK(wraps_correctly(sign * std::nextafter(kLimit, 0.0f)));
+    CHECK(wraps_correctly(sign * kLimit));
+    CHECK(wraps_correctly(sign * std::nextafter(kLimit, 0x1p32f)));
+  }
+  pattern.surface.width = 3;
+  CHECK(wraps_correctly(17) && wraps_correctly(kLimit));
+  pattern.surface.width = kTileWidth;
+  pattern.local_transform = Matrix2D::Scale(0x1p-126f, 0x1p126f);
+  CHECK(draw() && At(pixels, 0, 0) == texels[0] && At(pixels, 39, 0) == 0);
   return true;
 }
 
@@ -1203,7 +1332,9 @@ bool RunTests() {
   return ValidatesPathsAndBuildsGeometry() && ParsesSvgPathData() && RollsBackSvgPathData() &&
          OwnsSvgPathsTransactionally() && FillsByLocalWinding() &&
          StrokesCapsJoinsAndDegeneracies() && CutsPatternInLocalSpace() && CapsPatternIntervals() &&
-         SamplesGradientsAndDithers() && SamplesConicGradient() && TilesPatternInLocalSpace() &&
+         SamplesGradientsAndDithers() && SolidSpansPreservePartialCoverage() &&
+         GradientSpansMatchClippedReplay() && SamplesConicGradient() &&
+         TilesPatternInLocalSpace() && RepeatPatternGuardsIntegerConversion() &&
          CompositesIntoFourFormats() && AppliesMaskAndRejectsAliases() &&
          RejectsAliasesWithBorrowedVectorInputs() &&
          RejectsInvalidRecordingAndSkipsInvisiblePaths() &&

@@ -166,7 +166,9 @@ class FrostedWeather final : public Scene {
     const auto& glass = *static_cast<const Glass*>(ctx.user_data);
     auto blur = ctx;
     blur.user_data = &glass.blur;
-    if (blur.scratch.size_bytes < glass.spare.size_bytes) blur.scratch = glass.spare;
+    const auto bytes = StackBlurScratchBytes(ctx.input_rect.width, ctx.input_rect.height,
+                                             glass.blur.radius, ctx.input.format);
+    if (glass.spare.size_bytes >= bytes) blur.scratch = glass.spare;
     const auto status = EffectsPassStackBlur(blur);
     if (ctx.validate_only || status != RenderStatus::kOk) return status;
 

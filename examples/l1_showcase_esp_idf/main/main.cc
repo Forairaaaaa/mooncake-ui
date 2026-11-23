@@ -20,6 +20,13 @@ using mcui::backend::M5GfxBackend;
 
 constexpr uint32_t kInternal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
 constexpr uint32_t kDma = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
+constexpr uint32_t kExternal = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM && defined(CONFIG_MCUI_SHOWCASE_USE_PSRAM_EFFECTS) && \
+    CONFIG_MCUI_SHOWCASE_USE_PSRAM_EFFECTS
+constexpr StripWorkspace kWorkspace{.rows = 32, .effects_domain = MemoryDomain::kPsramRequired};
+#else
+constexpr StripWorkspace kWorkspace{};
+#endif
 static_assert(sizeof(DrawCmd) == kBoardDrawCmdBytes);
 
 uint64_t Now() { return esp_timer_get_time(); }
@@ -29,9 +36,18 @@ void YieldBetweenFrames() { vTaskDelay(1); }
 class InternalAllocator final : public IAllocator {
  public:
   void* Allocate(const AllocRequest& req) override {
-    if (!req.Valid() || req.domain == MemoryDomain::kPsramRequired) return nullptr;
-    auto* result = heap_caps_aligned_alloc(std::max(req.alignment, sizeof(void*)), req.bytes,
-                                           req.domain == MemoryDomain::kDmaSram ? kDma : kInternal);
+    if (!req.Valid()) return nullptr;
+    const auto alignment = std::max(req.alignment, sizeof(void*));
+    void* result = nullptr;
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+    if (req.domain == MemoryDomain::kPsramRequired || req.domain == MemoryDomain::kPsramPreferred) {
+      result = heap_caps_aligned_alloc(alignment, req.bytes, kExternal);
+    }
+#endif
+    if (result == nullptr && req.domain != MemoryDomain::kPsramRequired) {
+      result = heap_caps_aligned_alloc(alignment, req.bytes,
+                                       req.domain == MemoryDomain::kDmaSram ? kDma : kInternal);
+    }
     Sample();
     return result;
   }
@@ -146,14 +162,16 @@ bool RunOnDisplay(M5GFX& display, ShowcaseReport& report) {
   constexpr auto shape = ShowcaseMaskShape::kRect;
 #endif
   InternalAllocator heap;
-  const auto limit = width == 320 && height == 240 ? kBoardBudget : 0;
+  constexpr bool kUsePsram = kWorkspace.effects_domain == MemoryDomain::kPsramRequired;
+  const auto limit = !kUsePsram && width == 320 && height == 240 ? kBoardBudget : 0;
   ShowcaseAllocator allocator(heap, limit);
   bool success = true;
   {
     ShowcaseRunner runner(allocator, Now,
                           {.diagnose = Progress, .between_frames = YieldBetweenFrames});
-    if (!runner.Init(width, height, shape, MemoryDomain::kDmaSram, false)) {
-      std::puts("internal viewport allocation failed");
+    if (!runner.Init(width, height, shape, MemoryDomain::kDmaSram, false, kWorkspace)) {
+      std::puts(kUsePsram ? "PSRAM or internal viewport allocation failed"
+                          : "internal viewport allocation failed");
       return false;
     }
     const auto& view = runner.viewport();
@@ -166,7 +184,13 @@ bool RunOnDisplay(M5GFX& display, ShowcaseReport& report) {
     report.build_type = "Release";
 #endif
     report.clock_source = "esp_timer_get_time";
-    report.transfer_mode = "internal_dma_double_strip";
+    report.transfer_mode =
+        kUsePsram ? "internal_dma_double_strip_psram_effects" : "internal_dma_double_strip";
+    if (kUsePsram) {
+      std::printf("PSRAM total %zu B, free %zu B, DMA strip rows %d\n",
+                  heap_caps_get_total_size(kExternal), heap_caps_get_free_size(kExternal),
+                  kWorkspace.rows);
+    }
     report.width = view.width;
     report.height = view.height;
     report.mask_shape = view.mask_shape;

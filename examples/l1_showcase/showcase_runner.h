@@ -4,9 +4,9 @@
 #include <cstdint>
 #include <optional>
 
+#include "pages/page_frosted_weather.h"
 #include "pages/page_minimal_clock.h"
 #include "pages/page_pop_print_poster.h"
-#include "pages/page_frosted_weather.h"
 
 namespace mcui::showcase {
 
@@ -24,18 +24,33 @@ class PageSet {
 inline constexpr std::size_t kArenaBytes = 4096;
 inline constexpr uint16_t kSentinel = 0xfd13;
 
+struct StripWorkspace {
+  int16_t rows = kStripRows;
+  MemoryDomain effects_domain = MemoryDomain::kDefault;
+};
+
 class RenderWorkspace {
  public:
-  bool Init(ShowcaseAllocator::Domain& alloc, const ShowcaseViewport& v, bool isolated_full_frame) {
+  bool Init(ShowcaseAllocator::Domain& alloc, const ShowcaseViewport& v, bool isolated_full_frame,
+            StripWorkspace strip = {}) {
     const auto cell = MediaFontCell(std::max(WeatherTtfSize(v), FontSize(v, 14)));
     cell_width_ = cell.width;
     cell_height_ = cell.height;
     const auto pixels = static_cast<std::size_t>(v.bounds().Area());
-    const auto effects_bytes = isolated_full_frame ? pixels * 7 : StripEffectsBytes(v);
+    const int blur_rows = strip.rows + 2 * std::lround(18 * v.scale);
+    const auto strip_pixels =
+        static_cast<std::size_t>(v.width) * std::min<int>(v.height, blur_rows);
+    std::size_t effects_bytes = StripEffectsBytes(v);
+    if (isolated_full_frame) {
+      effects_bytes = pixels * 7;
+    } else if (strip.effects_domain == MemoryDomain::kPsramRequired) {
+      // Two RGB565 tile planes and the three-channel horizontal blur plane.
+      effects_bytes = std::max(effects_bytes, strip_pixels * 7);
+    }
     const auto vector_bytes = std::size_t{20000} + std::max(0, v.width - 320) * 8;
     const auto ttf_bytes = std::size_t{8192} + std::max(0, v.height - 240) * 40;
     constexpr std::size_t kSlots = 36;
-    if (!effects_.Init(alloc, effects_bytes, MemoryDomain::kDefault, 8) ||
+    if (!effects_.Init(alloc, effects_bytes, strip.effects_domain, 8) ||
         !vector_.Init(alloc, vector_bytes, MemoryDomain::kDefault, 8) ||
         !ttf_.Init(alloc, ttf_bytes, MemoryDomain::kDefault, alignof(std::max_align_t)) ||
         !slots_.Init(alloc, kSlots) || !atlas_.Init(alloc, kSlots * cell_width_ * cell_height_)) {
@@ -97,17 +112,19 @@ class ShowcaseRunner {
       : allocator_(allocator), clock_(clock), hooks_(hooks) {}
   ~ShowcaseRunner() { StopPreview(); }
 
-  bool Init(int w, int h, ShowcaseMaskShape mask, MemoryDomain strips, bool checks) {
+  bool Init(int w, int h, ShowcaseMaskShape mask, MemoryDomain strips, bool checks,
+            StripWorkspace workspace = {}) {
     verify_ = checks;
+    strip_rows_ = workspace.rows;
     if (!InitViewport(allocator_, w, h, mask, circle_, view_) ||
-        !strip_a_.Init(allocator_.viewport, w * kStripRows, strips, 4) ||
-        !strip_b_.Init(allocator_.viewport, w * kStripRows, strips, 4) ||
+        !strip_a_.Init(allocator_.viewport, w * strip_rows_, strips, 4) ||
+        !strip_b_.Init(allocator_.viewport, w * strip_rows_, strips, 4) ||
         !commands_.Init(allocator_.viewport, kCommandCapacity, MemoryDomain::kDefault,
                         alignof(DrawCmd), kBoardDrawCmdBytes) ||
         !history_.Init(allocator_.viewport, kCommandCapacity, MemoryDomain::kDefault,
                        alignof(DrawCmd), kBoardDrawCmdBytes) ||
         !arena_.Init(allocator_.viewport, kArenaBytes, MemoryDomain::kDefault, 16) ||
-        !main_.Init(allocator_.viewport, view_, false)) {
+        !main_.Init(allocator_.viewport, view_, false, workspace)) {
       return false;
     }
     return !checks || InitHost();
@@ -269,8 +286,8 @@ class ShowcaseRunner {
 
   CompositorConfig StripConfig() const {
     return {.mode = RenderMode::kPartialStrip,
-            .primary_surface = RgbSurface(strip_a_.data(), view_.width, kStripRows),
-            .secondary_surface = RgbSurface(strip_b_.data(), view_.width, kStripRows),
+            .primary_surface = RgbSurface(strip_a_.data(), view_.width, strip_rows_),
+            .secondary_surface = RgbSurface(strip_b_.data(), view_.width, strip_rows_),
             .prev_cmd_storage = history_.data(),
             .prev_cmd_capacity = history_.size(),
             .clear_color = kGround,
@@ -508,6 +525,7 @@ class ShowcaseRunner {
   Scene* preview_scene_ = nullptr;
   uint32_t preview_index_ = 0;
   uint64_t enter_total_ = 0;
+  int16_t strip_rows_ = kStripRows;
   bool verify_ = false;
 };
 

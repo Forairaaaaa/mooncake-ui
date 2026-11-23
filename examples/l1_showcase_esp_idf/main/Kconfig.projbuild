@@ -12,4 +12,10 @@ menu "L1 showcase"
     config MCUI_SHOWCASE_ROUND
         bool "Simulate an inscribed circular display"
         default n
+    config MCUI_SHOWCASE_USE_PSRAM_EFFECTS
+        bool "Use PSRAM for effects workspace"
+        depends on SPIRAM
+        default n
+        help
+            Allocate the larger effects workspace in PSRAM and use 32-row internal DMA strips.
 endmenu
