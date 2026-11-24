@@ -34,7 +34,7 @@ ctest --preset headless --output-on-failure
 
 ## 核心文档
 
-* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — v0.1 基线架构设计（三层职责、核心机制与目录结构）
+* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — v1.6 基线架构设计（三层职责、核心机制与目录结构）
 * [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — 本机测试、WASM 仿真工作台、OrbStack Docker 构建与真机烧录指南
 * [AGENTS.md](AGENTS.md) — 面向编码 Agent 的硬约束（Google C++20、非 `examples/` 零注释、零堆分配、MIT 协议）
 * [docs/SPEC_PROTOCOL.md](docs/SPEC_PROTOCOL.md) — 跨模型 Spec-Driven 协作与验收协议

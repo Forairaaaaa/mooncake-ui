@@ -302,6 +302,7 @@ void PageBuilder::WithAlphaMask(const render::AlphaMaskDesc* mask, Fn&& body) {
     std::forward<Fn>(body)();
     return;
   }
+  const render::AlphaMaskDesc* const saved_mask = canvas->AlphaMask();
   const CanvasScope scope{*canvas, canvas->EnterClipScope(canvas->Clip())};
   if (scope.guard.active) {
     if (mask == nullptr) {
@@ -311,6 +312,13 @@ void PageBuilder::WithAlphaMask(const render::AlphaMaskDesc* mask, Fn&& body) {
     }
   }
   std::forward<Fn>(body)();
+  if (!scope.guard.active) {
+    if (saved_mask == nullptr) {
+      canvas->ClearAlphaMask();
+    } else {
+      canvas->SetAlphaMask(saved_mask);
+    }
+  }
 }
 
 template <typename Fn>

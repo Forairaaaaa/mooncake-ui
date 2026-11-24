@@ -20,6 +20,7 @@ struct LayerEntry {
   WidgetId saved_focus = kInvalidWidgetId;
   uint8_t saved_focus_z = 0;
   WidgetId saved_focus_layer_id = kInvalidWidgetId;
+  bool saved_focus_from_empty = false;
 };
 
 class LayerStack {

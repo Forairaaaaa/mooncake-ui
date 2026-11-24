@@ -129,9 +129,12 @@ bool FocusCaptureAndHostRestore() {
   modal.saved_focus = 800;
   modal.saved_focus_z = 80;
   modal.saved_focus_layer_id = 801;
+  modal.saved_focus_from_empty = true;
 
-  CHECK(layers.Push(modal) && NoSavedFocus(*layers.Top()) && layers.Pop());
-  CHECK(layers.Push(modal, &focus, &hits) && NoSavedFocus(*layers.Top()) && layers.Pop());
+  CHECK(layers.Push(modal) && NoSavedFocus(*layers.Top()) &&
+        !layers.Top()->saved_focus_from_empty && layers.Pop());
+  CHECK(layers.Push(modal, &focus, &hits) && NoSavedFocus(*layers.Top()) &&
+        layers.Top()->saved_focus_from_empty && layers.Pop());
   CHECK(hits.Register(kBaseHit) && focus.SetFocus(kBaseHit.id, hits));
   CHECK(layers.Push(modal, &focus) && NoSavedFocus(*layers.Top()));
   CHECK(focus.Focused() == kInvalidWidgetId && layers.Pop());
@@ -250,6 +253,53 @@ const SurfaceView kSnapshot = SurfaceView::FromRgb565(kImage, 4, 3, 4);
 
 bool Near(float actual, float expected) {
   return std::abs(actual - expected) < 0.0001f;
+}
+
+bool EmptyFocusChainRequiresSuccessfulCapture() {
+  constexpr LayerEntry kModalC{.id = 6, .z_layer = 30, .modal = true};
+  HitEntry entries[2]{};
+  HitRegistry valid_registry(entries, 2);
+  HitEntry stale_entries[1]{};
+  HitRegistry stale_registry(stale_entries, 1);
+  CHECK(valid_registry.Register(kBaseHit) && valid_registry.Register(kModalAHit));
+  CHECK(stale_registry.Register(kBaseHit));
+
+  for (const bool three_layers : {false, true}) {
+    LayerEntry storage[4]{};
+    LayerStack layers(storage, 4);
+    FocusManager focus;
+    CHECK(layers.Push(kBase) && focus.SetFocus(kBaseHit.id, valid_registry));
+    CHECK(layers.Push(kModalA, &focus, &valid_registry) && focus.Focused() == kInvalidWidgetId);
+    CHECK(layers.Push(kModalB, &focus, &valid_registry) &&
+          layers.Top()->saved_focus_from_empty);
+    if (three_layers) {
+      CHECK(layers.Push(kModalC, &focus, &valid_registry) &&
+            layers.Top()->saved_focus_from_empty);
+      CHECK(layers.Remove(kModalB.id, &focus, &valid_registry) &&
+            layers.Top()->saved_focus_from_empty);
+    }
+    CHECK(layers.Remove(kModalA.id, &focus, &valid_registry) &&
+          layers.Top()->saved_focus == kBaseHit.id &&
+          layers.Top()->saved_focus_layer_id == kBase.id &&
+          !layers.Top()->saved_focus_from_empty && focus.Focused() == kInvalidWidgetId);
+    CHECK(layers.Pop(&focus, &valid_registry) && focus.Focused() == kBaseHit.id);
+  }
+  for (const int capture_case : {0, 1, 2}) {
+    LayerEntry storage[3]{};
+    LayerStack layers(storage, 3);
+    FocusManager focus;
+    CHECK(layers.Push(kBase) && focus.SetFocus(kBaseHit.id, valid_registry));
+    CHECK(layers.Push(kModalA, &focus, &valid_registry));
+    if (capture_case == 2) {
+      CHECK(focus.SetFocus(kModalAHit.id, valid_registry));
+    }
+    CHECK(layers.Push(kModalB, capture_case == 0 ? nullptr : &focus,
+                      capture_case == 2 ? &stale_registry : nullptr));
+    CHECK(NoSavedFocus(*layers.Top()) && !layers.Top()->saved_focus_from_empty);
+    CHECK(layers.Remove(kModalA.id, &focus, &valid_registry) && NoSavedFocus(*layers.Top()));
+    CHECK(layers.Pop(&focus, &valid_registry) && focus.Focused() == kInvalidWidgetId);
+  }
+  return true;
 }
 
 bool TransitionState() {
@@ -442,6 +492,34 @@ bool ParentTransformsAndDeviceClip() {
   return true;
 }
 
+bool WideViewportSurvivesParentTranslation() {
+  constexpr Rect kLocal{32765, 0, 8, 4};
+  constexpr auto kParent = Matrix2D::Translate(-32760, 0);
+  const Rect device = kParent.TransformBounds(kLocal);
+  CHECK(device.x == 5 && device.y == 0 && device.width == 8 && device.height == 4);
+  std::array<uint16_t, 32> snapshot_pixels;
+  snapshot_pixels.fill(kRed);
+  const auto snapshot = SurfaceView::FromRgb565(snapshot_pixels.data(), 8, 4, 8);
+  DrawCmd command{};
+  DisplayList list(&command, 1);
+  Canvas canvas(list, {0, 0, 16, 6});
+  SnapshotTransition transition;
+  transition.Start({.kind = TransitionKind::kNone});
+  CHECK(canvas.PushTransform(kParent) && transition.Compose(canvas, 1, kLocal, {}, snapshot));
+  CHECK(canvas.PopTransform() && list.Count() == 1 && command.clip.x == device.x &&
+        command.clip.width == device.width && command.clip.height == device.height);
+  std::array<uint16_t, 16 * 6> pixels{};
+  const Surface target{pixels.data(), 16, 6, 16};
+  SoftwareRasterizer rasterizer;
+  CHECK(RenderToSurface(rasterizer, target, list, Color::FromHex(0x0000ff)) == RenderStatus::kOk);
+  for (int16_t y = 0; y < target.height; ++y) {
+    for (int16_t x = 0; x < target.width; ++x) {
+      CHECK(target.RowPtr(y)[x] == (device.Contains({x, y, 1, 1}) ? kRed : kBlue));
+    }
+  }
+  return true;
+}
+
 bool RecordingFailureAndClipRestoration() {
   DrawCmd commands[4]{};
   const Rect viewport{2, 2, 4, 3};
@@ -490,7 +568,8 @@ bool RecordingFailureAndClipRestoration() {
 bool RunTests() {
   return LayerStorageAndOrder() && ModalInputAndNavigation() && FocusCaptureAndHostRestore() &&
          MiddleModalFocusChain() && DeletedOwnerAndFocusAboveModal() &&
+         EmptyFocusChainRequiresSuccessfulCapture() &&
          OutsideTapDismissesOnlyTopModal() && TransitionState() && SlideGeometry() &&
          FadeAndScaleGeometry() && PremultipliedFadeReplay() && ParentTransformsAndDeviceClip() &&
-         RecordingFailureAndClipRestoration();
+         WideViewportSurvivesParentTranslation() && RecordingFailureAndClipRestoration();
 }

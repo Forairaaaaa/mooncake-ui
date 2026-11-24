@@ -24,6 +24,7 @@ using render::Rect;
 
 constexpr uint32_t kBackgroundId = 0x7fffffffu;
 constexpr uint32_t kFirstAutoId = 0x80000000u;
+constexpr uint32_t kLayerSeedTag = 0x5a4c5952u;
 
 int DefaultSize(int requested, int fallback) { return requested == 0 ? fallback : requested; }
 
@@ -125,6 +126,26 @@ void Draw(const PageContext& context, const Rect& rect, Fn draw, Args&&... args)
   canvas->SetLayer(previous_layer);
 }
 
+Rect DeviceBounds(const render::Canvas* canvas, const Rect& rect, bool transform_aware) {
+  if (transform_aware && canvas != nullptr) {
+    const auto transform = canvas->Transform();
+    if (!transform.IsIdentity()) {
+      return transform.TransformBounds(rect);
+    }
+  }
+  return rect;
+}
+
+bool HigherLayerHit(const PageContext& context, const core::GestureEvent& gesture) {
+  if (gesture.type != core::GestureType::kDragStart || context.prev_hits == nullptr) {
+    return false;
+  }
+  const WidgetId id = context.prev_hits->HitTest(gesture.start_pos, context.min_z_layer);
+  const core::HitEntry* hit =
+      id == core::kInvalidWidgetId ? nullptr : context.prev_hits->FindById(id);
+  return hit != nullptr && hit->z_layer > context.z_layer;
+}
+
 }
 
 bool PageBuilder::LayoutRect::Empty() const { return width <= 0 || height <= 0; }
@@ -186,8 +207,11 @@ void PageBuilder::ClearBackground() {
   if (!IsVisible(context_.viewport)) {
     return;
   }
+  const WidgetId id = context_.z_layer == 0
+                          ? kBackgroundId
+                          : core::CombineId(kBackgroundId, kLayerSeedTag ^ context_.z_layer);
   Draw(context_, context_.viewport, [&](render::Canvas& canvas) {
-    diagnostics_.dropped_cmds += !canvas.FillRect(kBackgroundId, context_.viewport, theme_.bg);
+    diagnostics_.dropped_cmds += !canvas.FillRect(id, context_.viewport, theme_.bg);
   });
 }
 
@@ -223,11 +247,18 @@ bool PageBuilder::BeginCard(const CardProps& props) {
   const LayoutRect rect = AllocateRect(props.width, props.height);
   const Rect draw_rect = rect.ToRect();
   const WidgetId id = ResolveId(props.id);
-  if (props.background == nullptr || !props.background->surface.Valid()) {
-    DrawStyled(draw_rect, &StyleHooks::draw_card, id, draw_rect);
-  } else if (IsVisible(draw_rect)) {
-    Draw(context_, draw_rect, internal::DrawCardSkin, id, draw_rect, *props.background,
-         &diagnostics_);
+  if (props.background != nullptr && props.background->surface.Valid()) {
+    const Rect device_rect = DeviceBounds(context_.canvas, draw_rect, true);
+    if (IsVisible(device_rect)) {
+      Draw(context_, device_rect, internal::DrawCardSkin, id, draw_rect, *props.background,
+           &diagnostics_);
+    }
+  } else {
+    const bool uses_theme_skin = styles_.draw_card == nullptr &&
+                                 theme_.card_background != nullptr &&
+                                 theme_.card_background->surface.Valid();
+    const Rect device_rect = DeviceBounds(context_.canvas, draw_rect, uses_theme_skin);
+    DrawStyled(device_rect, &StyleHooks::draw_card, id, draw_rect);
   }
   PushLayout(Layout::kVertical, rect, DefaultSpacing(props.gap, theme_.gap),
              DefaultSpacing(props.padding, theme_.padding));
@@ -268,7 +299,7 @@ bool PageBuilder::BeginScrollView(const ScrollViewProps& props, ScrollFrame& scr
       }
     } else {
       scroll.consumes_pointer = state.dragging;
-      if (context_.gesture != nullptr) {
+      if (context_.gesture != nullptr && !HigherLayerHit(context_, *context_.gesture)) {
         UpdateScroll(state, props, scroll.visible_clip, *context_.gesture);
         scroll.consumes_pointer |= state.dragging;
       }
@@ -397,7 +428,8 @@ PageBuilder::LayoutRect PageBuilder::AllocateRect(int req_w, int req_h, bool int
 
 WidgetId PageBuilder::ResolveId(WidgetId id) {
   if (id == core::kInvalidWidgetId) {
-    return core::CombineId(id_stack_.Current(), kFirstAutoId + auto_seq_++);
+    const WidgetId base = core::CombineId(id_stack_.Current(), kFirstAutoId + auto_seq_++);
+    return context_.z_layer == 0 ? base : core::CombineId(base, kLayerSeedTag ^ context_.z_layer);
   }
   return id_stack_.Depth() == 0 ? id : core::CombineId(id_stack_.Current(), id);
 }
@@ -462,8 +494,9 @@ PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const Layo
   };
   const bool blocked = context_.z_layer < context_.min_z_layer;
   if (blocked) {
-    if (route.slot != nullptr) {
-      ClearPress(*route.slot);
+    auto* existing = route.slot != nullptr ? route.slot : GetStateSlot(id, false);
+    if (existing != nullptr) {
+      ClearPress(*existing);
     }
     return route;
   }
@@ -591,7 +624,8 @@ Rect PageBuilder::Image(const ImageProps& props) {
       props.width == 0 && layouts_[depth_ - 1].layout == Layout::kHorizontal;
   const Rect rect = AllocateRect(width, height, intrinsic_width).ToRect();
   if (!src.Empty() && props.opacity != 0) {
-    DrawStyled(rect, &StyleHooks::draw_image, id, rect, props);
+    const Rect device_rect = DeviceBounds(context_.canvas, rect, styles_.draw_image == nullptr);
+    DrawStyled(device_rect, &StyleHooks::draw_image, id, rect, props);
   }
   return rect;
 }

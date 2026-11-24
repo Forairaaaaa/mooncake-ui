@@ -55,6 +55,7 @@ class Canvas {
   QualityHint Quality() const;
   bool SetAlphaMask(const AlphaMaskDesc* desc);
   void ClearAlphaMask();
+  const AlphaMaskDesc* AlphaMask() const;
 
   bool Clear(uint32_t id, Color color);
   bool FillRect(uint32_t id, const Rect& rect, Color color, const Rect& dirty_hint = {});

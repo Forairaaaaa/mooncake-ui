@@ -337,7 +337,7 @@ bool DrawText(Canvas& canvas, uint32_t id, const Rect& box, const Rect& clip, co
   }
 
   bool fast = layout.line_count == 1 && !layout.truncated && first.byte_length == length &&
-              !first.truncated_ellipsis;
+              !first.truncated_ellipsis && first.width < std::numeric_limits<int16_t>::max();
 #if MCUI_RENDER_TTF
   fast = fast && (face.ttf != nullptr || length <= kTextCapacity);
 #else
@@ -663,6 +663,10 @@ void DrawIcon(Canvas& canvas, WidgetId id, const Rect& rect, const IconProps& pr
 
 void DrawImage(Canvas& canvas, WidgetId id, const Rect& rect, const ImageProps& props, const Theme&,
                void* data) {
+  if (props.sample > render::SampleMode::kBilinear) {
+    CountDropped(data, false);
+    return;
+  }
   const auto& surface = props.surface;
   const Rect src = SourceRect(surface, props.src_rect);
   const render::SurfaceView view{

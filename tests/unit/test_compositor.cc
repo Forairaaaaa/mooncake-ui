@@ -1324,6 +1324,33 @@ bool BitmapLayoutWrapsAndSplitsUtf8() {
   return true;
 }
 
+bool RejectsInvalidSurfaceEnums() {
+  DrawCmd commands[2]{};
+  DisplayList list(commands, 2);
+  Canvas canvas(list, {0, 0, 8, 8});
+  const uint16_t pixels[4]{};
+  const uint8_t mask_pixels[4]{};
+  const auto surface = SurfaceView::FromRgb565(pixels, 2, 2, 2);
+  const SurfaceView mask{mask_pixels, 2, 2, 2, PixelFormat::kAlpha8};
+  constexpr auto kBadBlend = static_cast<BlendMode>(255);
+  constexpr auto kBadSample = static_cast<SampleMode>(255);
+  constexpr auto kTransform = Matrix2D::Scale(2, 2);
+  CHECK(canvas.BlitSurface(1, surface, {}));
+  CHECK(!canvas.BlitSurface(2, surface, {}, 0, kBadBlend) && list.Count() == 1);
+  CHECK(!canvas.BlitSubSurface(2, surface, {0, 0, 1, 1}, {}, 0, kBadBlend) &&
+        list.Count() == 1);
+  CHECK(!canvas.BlitTransform(2, surface, kTransform, SampleMode::kNearest, 0, kBadBlend) &&
+        list.Count() == 1);
+  CHECK(!canvas.BlitTransform(2, surface, kTransform, kBadSample) && list.Count() == 1);
+  CHECK(!canvas.AlphaMaskTransform(2, mask, kTransform, {}, SampleMode::kNearest, 0, kBadBlend) &&
+        list.Count() == 1);
+  CHECK(!canvas.AlphaMaskTransform(2, mask, kTransform, {}, kBadSample) && list.Count() == 1);
+#if !MCUI_RENDER_EFFECTS
+  CHECK(!canvas.BlitSurface(2, surface, {}, 0, static_cast<BlendMode>(2)) && list.Count() == 1);
+#endif
+  return true;
+}
+
 }
 
 bool RunTests() {
@@ -1342,5 +1369,6 @@ bool RunTests() {
          RotatedBlitDoesNotCullItsBackground() && ClipScopeRestoresTransformAndQuality() &&
          MaskedRoundRectMatchesIndependentlyMaskedPixels() && AlphaMaskBlendAndAliases() &&
          AlphaMaskHistoryAndOcclusion() &&
-         MovingMaskMatchesIndependentReference() && BitmapLayoutWrapsAndSplitsUtf8();
+         MovingMaskMatchesIndependentReference() && BitmapLayoutWrapsAndSplitsUtf8() &&
+         RejectsInvalidSurfaceEnums();
 }

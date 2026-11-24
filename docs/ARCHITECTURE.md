@@ -1,6 +1,6 @@
 # mooncake-ui 架构设计文档（v1.6 基线）
 
-> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v1.6 基线**实际架构与接口边界（L1 v1.5 能力与 L2/L3 垂直升级 Spec 01–28 全部收官）；设计规范见 `docs/DESIGN_SYSTEM.md`，L1 渲染引擎深度架构见 `docs/L1_ARCHITECTURE.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
+> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v1.6 基线**实际架构与接口边界（L1 v1.5 能力、L2/L3 垂直升级与横向加固 Spec 01–29 全部收官）；设计规范见 `docs/DESIGN_SYSTEM.md`，L1 渲染引擎深度架构见 `docs/L1_ARCHITECTURE.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
 
 ## 1. 核心理念：MCU 优先、做“分层库”不做“全家桶框架”
 
@@ -97,7 +97,7 @@ mooncake-ui/
 │   ├── DEVELOPMENT.md            # 本机测试、WASM、OrbStack Docker 与烧录指南
 │   ├── SPEC_PROTOCOL.md          # 跨模型 Spec 协作协议
 │   └── specs/
-│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–28)
+│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–29)
 ├── include/mooncake_ui/          # render/ (23), core/ (11), kit/ (3)
 ├── src/                          # render/ (22), core/ (10), kit/ (3)
 ├── third_party/                  # stb/ (MIT/PD), pngdec/ (Apache-2.0+Zlib), jpegdec/ & animatedgif/ (Apache-2.0) + 逐文件许可清单

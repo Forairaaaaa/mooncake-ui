@@ -3,6 +3,7 @@
 #include <iostream>
 #include <limits>
 #include <string_view>
+#include <utility>
 
 #if MCUI_RENDER_TTF
 #include "../../examples/shared/media_ttf.h"
@@ -12,6 +13,7 @@
 #include "mooncake_ui/kit/builder.h"
 #include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/display_list.h"
+#include "mooncake_ui/render/draw_id.h"
 #include "mooncake_ui/render/software_rasterizer.h"
 
 namespace {
@@ -905,6 +907,88 @@ bool ModalLayerStopsScrollDragAndFocusReveal() {
   return true;
 }
 
+bool ModalBlockClearsExistingSlotWhenOptedOut() {
+  constexpr WidgetId kId = 5;
+  constexpr Rect kBounds{0, 0, 40, 20};
+  const InputEvent down{.type = InputEventType::kPointerDown, .pos = {4, 4}};
+  FrameStorage frame;
+  CustomInteraction observed;
+  ClickableResult result;
+  const auto build = [&](WidgetId id, bool needs_slot, uint8_t min_z_layer,
+                         const InputEvent* input, uint32_t dt_ms) {
+    PageBuilder page({.viewport = kBounds, .state_store = &frame.state, .input = input,
+                      .dt_ms = dt_ms, .z_layer = 1, .min_z_layer = min_z_layer});
+    page.CustomInteractive({.id = id, .needs_slot = needs_slot}, [&](Canvas*, auto info) {
+      observed = info;
+      result = UpdateCustomClick(info, true, 50);
+    });
+    return page.Diagnostics().dropped_slots;
+  };
+  CHECK(build(kId, true, 0, &down, 10) == 0 && observed.slot != nullptr && result.pressed);
+  const auto* slot = observed.slot;
+  CHECK(slot->hold_elapsed_ms == 10 && slot->press_source == PressSource::kPointer);
+  CHECK(build(kId, false, 2, &down, 10) == 0 && observed.slot == nullptr &&
+        observed.input == nullptr && !result.confirmed);
+  CHECK(frame.state.Find(kId) == slot && !slot->pressed &&
+        slot->press_source == PressSource::kNone && !slot->hold_confirmed &&
+        slot->hold_elapsed_ms == 0);
+  CHECK(build(kId + 1, false, 2, &down, 10) == 0 && observed.slot == nullptr &&
+        frame.state.Find(kId + 1) == nullptr);
+  CHECK(build(kId, true, 0, nullptr, 100) == 0 && observed.slot == slot && !result.pressed &&
+        !result.confirmed);
+  return true;
+}
+
+bool OverlappingScrollViewsStartDragOnTopHit() {
+  constexpr Rect kViewport{0, 0, 60, 30};
+  constexpr WidgetId kLowerScroll = 11;
+  constexpr WidgetId kUpperScroll = 12;
+  constexpr WidgetId kLowerItem = 21;
+  constexpr WidgetId kUpperItem = 22;
+  constexpr Point kStart{5, 17};
+  const GestureEvent start{.type = GestureType::kDragStart, .start_pos = kStart, .pos = {5, 5},
+                           .delta = {0, -12}};
+  const GestureEvent move{.type = GestureType::kDragMove, .start_pos = kStart, .pos = {5, 0},
+                          .delta = {0, -5}};
+  const GestureEvent end{.type = GestureType::kDragEnd, .start_pos = kStart, .pos = {5, 0},
+                         .elapsed_ms = 100};
+  FrameStorage frame;
+  const auto draw = [&](uint8_t layer, const GestureEvent* gesture, uint8_t min_z_layer = 1) {
+    const bool lower = layer == 1;
+    PageBuilder page({.viewport = kViewport, .state_store = &frame.state,
+                      .prev_hits = gesture == nullptr ? nullptr : &frame.hits,
+                      .next_hits = gesture == nullptr ? &frame.hits : nullptr,
+                      .gesture = gesture, .z_layer = layer, .min_z_layer = min_z_layer});
+    page.ScrollView({.id = lower ? kLowerScroll : kUpperScroll, .gap = 0}, [&] {
+      page.Button({.id = lower ? kLowerItem : kUpperItem, .height = 20});
+      page.Spacer(60);
+    });
+  };
+  draw(1, nullptr);
+  draw(2, nullptr);
+  CHECK(frame.hits.HitTest(kStart, 1) == kUpperItem);
+  const auto* lower_slot = frame.state.Find(kLowerScroll);
+  const auto* upper_slot = frame.state.Find(kUpperScroll);
+  CHECK(lower_slot != nullptr && upper_slot != nullptr);
+  const auto& lower = lower_slot->scroll;
+  const auto& upper = upper_slot->scroll;
+  for (const auto* event : {&start, &move, &end}) {
+    draw(1, event);
+    draw(2, event);
+    CHECK(!lower.dragging && lower.offset == 0 && lower.velocity == 0);
+    CHECK(upper.dragging == (event != &end) && upper.offset == (event == &start ? 12 : 17));
+  }
+  CHECK(upper.velocity == 170.0f);
+  frame.hits.Clear();
+  draw(1, nullptr);
+  CHECK(frame.hits.HitTest(kStart, 1) == kLowerItem);
+  draw(1, &start);
+  CHECK(lower.dragging && lower.offset == 12.0f);
+  draw(1, &move, 2);
+  CHECK(!lower.dragging && lower.offset == 12.0f && lower.velocity == 0.0f);
+  return true;
+}
+
 bool AlphaMaskScopesReplaceSuspendAndRestore() {
   FrameStorage frame;
   constexpr Rect kViewport{0, 0, 12, 8};
@@ -1107,6 +1191,50 @@ bool AlphaMaskVersionTracksSameAddressPixelChanges() {
   CHECK(RenderToSurface(rasterizer, target, current.list) == RenderStatus::kOk);
   CHECK(target.RowArgb8888(2)[3] == kWhite.ToPremulArgb8888() && target.RowArgb8888(2)[4] == 0);
   CHECK(tracker.Compute(current.list, current.list, caps).count == 0);
+  return true;
+}
+
+bool FullClipStackRestoresMaskChangedByBody() {
+  constexpr Rect kViewport{0, 0, 4, 4};
+  const uint8_t pixels[16]{};
+  const AlphaMaskDesc parent{SurfaceView::FromAlpha8(pixels, 4, 4, 4), {}, 1};
+  const AlphaMaskDesc requested{parent.mask, {}, 2};
+  const AlphaMaskDesc other{parent.mask, {}, 3};
+  for (const bool use_card : {false, true}) {
+    for (const AlphaMaskDesc* saved : {static_cast<const AlphaMaskDesc*>(nullptr), &parent}) {
+      FrameStorage frame;
+      CHECK(frame.canvas.SetAlphaMask(saved));
+      for (std::size_t i = 0; i < Canvas::kMaxClipStackDepth; ++i) {
+        CHECK(frame.canvas.PushClip(kViewport));
+      }
+      PageBuilder page({.canvas = &frame.canvas, .viewport = kViewport});
+      bool body_saw_saved_mask = false;
+      const auto* body_mask = saved == nullptr ? &other : nullptr;
+      const auto body = [&] {
+        body_saw_saved_mask = frame.canvas.AlphaMask() == saved;
+        if (body_mask == nullptr) {
+          frame.canvas.ClearAlphaMask();
+        } else {
+          frame.canvas.SetAlphaMask(body_mask);
+        }
+        page.Backdrop({.id = 2});
+      };
+      page.ZStack({}, [&] {
+        if (use_card) {
+          page.Card({.id = 1, .padding = 0, .content_mask = &requested}, body);
+        } else {
+          page.WithAlphaMask(&requested, body);
+        }
+        page.Backdrop({.id = 3});
+      });
+      const auto* inside = frame.list.FindById(SubDrawId(2, 0));
+      const auto* sibling = frame.list.FindById(SubDrawId(3, 0));
+      CHECK(body_saw_saved_mask && inside != nullptr && inside->alpha_mask == body_mask);
+      CHECK(sibling != nullptr && sibling->alpha_mask == saved &&
+            frame.canvas.AlphaMask() == saved);
+      CHECK(page.Diagnostics().dropped_cmds == 0 && !frame.canvas.PushClip(kViewport));
+    }
+  }
   return true;
 }
 
@@ -2851,6 +2979,242 @@ bool TtfLayoutAndPixelReplay() {
   return true;
 }
 #endif
+
+bool AutomaticIdsAreIsolatedAcrossLayers() {
+  constexpr WidgetId kBackground = 0x7fffffffu;
+  constexpr WidgetId kBase = CombineId(0, 0x80000000u);
+  constexpr uint32_t kLayerTag = 0x5a4c5952u ^ 10u;
+  constexpr WidgetId kUpper = CombineId(kBase, kLayerTag);
+  constexpr std::array kViewports{Rect{0, 0, 40, 24}, Rect{40, 0, 40, 24}};
+  FrameStorage frame;
+  const auto build = [&](std::size_t layer, const InputEvent* input, bool register_hits) {
+    PageBuilder page({.canvas = &frame.canvas, .viewport = kViewports[layer],
+                      .state_store = &frame.state,
+                      .prev_hits = register_hits ? nullptr : &frame.hits,
+                      .next_hits = register_hits ? &frame.hits : nullptr, .input = input,
+                      .z_layer = static_cast<uint8_t>(layer * 10)});
+    page.ClearBackground();
+    const ClickableResult result = page.Button({.label = "A"});
+    const auto& diag = page.Diagnostics();
+    const bool healthy = diag.dropped_cmds == 0 && diag.dropped_hits == 0 &&
+                         diag.dropped_slots == 0;
+    return std::pair{healthy, result};
+  };
+  CHECK(build(0, nullptr, true).first && build(1, nullptr, true).first);
+  CHECK(frame.hits.Count() == 2 && frame.list.Count() == 6);
+  CHECK(frame.hits.HitTest({4, 4}) == kBase && frame.hits.HitTest({44, 4}) == kUpper);
+  CHECK(frame.state.Find(kBase) != nullptr && frame.state.Find(kUpper) != nullptr &&
+        frame.state.Find(kBase) != frame.state.Find(kUpper));
+  CHECK(frame.list.FindById(kBackground) != nullptr &&
+        frame.list.FindById(CombineId(kBackground, kLayerTag)) != nullptr);
+  for (const WidgetId id : {kBase, kUpper}) {
+    CHECK(frame.list.FindById(SubDrawId(id, 0)) != nullptr &&
+          frame.list.FindById(SubDrawId(id, 2)) != nullptr);
+  }
+  for (std::size_t target = 0; target < kViewports.size(); ++target) {
+    const Point pos{static_cast<int16_t>(kViewports[target].x + 4), 4};
+    for (const auto type : {InputEventType::kPointerDown, InputEventType::kPointerUp}) {
+      frame.list.Clear();
+      const InputEvent input{.type = type, .pos = pos};
+      for (std::size_t layer = 0; layer < kViewports.size(); ++layer) {
+        const auto [healthy, result] = build(layer, &input, false);
+        CHECK(healthy &&
+              result.pressed == (layer == target && type == InputEventType::kPointerDown) &&
+              result.clicked == (layer == target && type == InputEventType::kPointerUp));
+      }
+    }
+  }
+
+  FrameStorage scoped;
+  const auto build_scoped = [&](uint32_t scope, uint8_t z_layer) {
+    PageBuilder page({.canvas = &scoped.canvas, .viewport = kScreen, .state_store = &scoped.state,
+                      .next_hits = &scoped.hits, .z_layer = z_layer});
+    CHECK(scope == 0 || page.PushId(scope));
+    page.Button({});
+    const auto& diag = page.Diagnostics();
+    CHECK(diag.dropped_cmds == 0 && diag.dropped_hits == 0 && diag.dropped_slots == 0);
+    return true;
+  };
+  CHECK(build_scoped(10u, 0) && build_scoped(kLayerTag, 0) && build_scoped(0, 10));
+  const WidgetId scoped_ids[] = {CombineId(CombineId(0, 10u), 0x80000000u),
+                                 CombineId(CombineId(0, kLayerTag), 0x80000000u), kUpper};
+  CHECK(scoped.hits.Count() == 3 && scoped.list.Count() == 3);
+  for (const WidgetId id : scoped_ids) {
+    CHECK(scoped.hits.FindById(id) != nullptr && scoped.state.Find(id) != nullptr &&
+          scoped.list.FindById(SubDrawId(id, 0)) != nullptr);
+  }
+  return true;
+}
+
+bool AffineImageAndCardUseDeviceVisibilityAndClip() {
+  constexpr Rect kLocal{10, 12, 4, 3};
+  constexpr Rect kDevice{20, 24, 8, 6};
+  constexpr Rect kScrollClip{18, 20, 14, 20};
+  constexpr Rect kScrollView{10, 0, 28, 40};
+  constexpr uint16_t kRed = 0xf800;
+  std::array<uint16_t, 9> source;
+  source.fill(kRed);
+  const auto surface = SurfaceView::FromRgb565(source.data(), 3, 3, 3);
+  const NineSliceSurface skin{.surface = surface, .insets = {1, 1, 1, 1}};
+  const NineSliceSurface invalid_skin{};
+  struct DrawCase {
+    bool image;
+    const NineSliceSurface* background;
+  };
+  const DrawCase cases[]{{true, nullptr}, {false, &skin},
+                         {false, &invalid_skin}, {false, nullptr}};
+  CHECK(!kLocal.Intersects(kScrollClip) && kScrollClip.Contains(kDevice));
+  for (const bool scrolling : {false, true}) {
+    for (const auto& draw_case : cases) {
+      FrameStorage frame;
+      CHECK(frame.canvas.PushTransform(Matrix2D::Scale(2, 2)));
+      if (scrolling) {
+        frame.canvas.SetClip(kScrollClip);
+      }
+      Theme theme = DefaultDarkTheme();
+      theme.card_background = &skin;
+      PageBuilder page({.canvas = &frame.canvas, .viewport = scrolling ? kScrollView : kLocal,
+                        .theme = &theme});
+      Rect image_rect;
+      const auto draw = [&] {
+        if (draw_case.image) {
+          image_rect = page.Image({.surface = surface, .fit = ImageFit::kFill,
+                                   .width = kLocal.width, .height = kLocal.height});
+        } else {
+          page.Card({.width = kLocal.width, .height = kLocal.height,
+                     .background = draw_case.background}, [] {});
+        }
+      };
+      if (scrolling) {
+        page.ScrollView({.gap = 0}, [&] {
+          page.Spacer(kLocal.y);
+          draw();
+        });
+      } else {
+        draw();
+      }
+      CHECK(!draw_case.image || SameRect(image_rect, kLocal));
+      CHECK(frame.list.Count() == (draw_case.image ? 1 : 9) &&
+            page.Diagnostics().dropped_cmds == 0);
+      for (std::size_t i = 0; i < frame.list.Count(); ++i) {
+        CHECK(SameRect(frame.list.Data()[i].clip, kDevice));
+      }
+      CHECK(frame.canvas.PopTransform());
+      std::array<uint16_t, 64 * 64> pixels{};
+      const Surface target{pixels.data(), 64, 64, 64};
+      SoftwareRasterizer rasterizer;
+      CHECK(RenderToSurface(rasterizer, target, frame.list) == RenderStatus::kOk);
+      for (int16_t y = 0; y < target.height; ++y) {
+        for (int16_t x = 0; x < target.width; ++x) {
+          CHECK(target.RowPtr(y)[x] == (kDevice.Contains({x, y, 1, 1}) ? kRed : 0));
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool ImageRejectsEnumsAcrossFastAndSlowPaths() {
+  const uint16_t pixels[4]{};
+  const auto surface = SurfaceView::FromRgb565(pixels, 2, 2, 2);
+  for (const int16_t size : {int16_t{2}, int16_t{4}}) {
+    for (const bool invalid_sample : {false, true}) {
+      FrameStorage frame;
+      const Rect box{0, 0, size, size};
+      ImageProps props{.surface = surface, .fit = ImageFit::kFill, .width = size, .height = size};
+      if (invalid_sample) {
+        props.sample = static_cast<SampleMode>(255);
+      } else {
+        props.blend = static_cast<BlendMode>(255);
+      }
+      const auto draw = [&](const ImageProps& image, uint32_t expected_drops) {
+        PageBuilder page({.canvas = &frame.canvas, .viewport = box});
+        CHECK(SameRect(page.Image(image), box) && frame.list.Count() == 0 &&
+              page.Diagnostics().dropped_cmds == expected_drops);
+        return true;
+      };
+      CHECK(draw(props, 1));
+      props.opacity = 0;
+      CHECK(draw(props, 0));
+      props.opacity = 255;
+      props.surface = {};
+      CHECK(draw(props, 0));
+    }
+  }
+  return true;
+}
+
+bool SaturatedLabelUsesWideAlignment() {
+  constexpr WidgetId kId = 1;
+  constexpr Rect kBox{0, 0, 4000, 1800};
+  constexpr char kBuiltInText[] = "AAAAAAAAAAAAAAAAAAAAAAA";
+  DrawCmd command{};
+  DisplayList list(&command, 1);
+  Canvas canvas(list, kBox);
+  Theme theme = DefaultDarkTheme();
+  theme.body_font = nullptr;
+  theme.body_scale = 255;
+  const DrawIdGen ids;
+  const auto verify = [&](const char* text, int right, int center, bool ttf) {
+    for (const auto align : {TextAlign::kRight, TextAlign::kCenter}) {
+      list.Clear();
+      PageBuilder page({.canvas = &canvas, .viewport = kBox, .theme = &theme});
+      page.Label({.id = kId, .text = text, .align = align});
+      CHECK(list.Count() == 1 && page.Diagnostics().dropped_cmds == 0 &&
+            command.id == ids.Id(SubDrawId(kId, 0), 0));
+      const int expected = align == TextAlign::kRight ? right : center;
+#if MCUI_RENDER_TTF
+      if (ttf) {
+        CHECK(command.type == CmdType::kTtfText && command.payload.ttf_text.origin.x == expected &&
+              command.payload.ttf_text.text_len == 609);
+      } else
+#endif
+      {
+        CHECK(!ttf && command.type == CmdType::kText && command.payload.text.origin.x == expected &&
+              command.payload.text.text_len == 23);
+      }
+    }
+    list.Clear();
+    for (std::size_t i = 0; i < Canvas::kMaxClipStackDepth; ++i) {
+      CHECK(canvas.PushClip(kBox));
+    }
+    PageBuilder full({.canvas = &canvas, .viewport = kBox, .theme = &theme});
+    full.Label({.id = kId, .text = text, .align = TextAlign::kRight});
+    CHECK(list.Count() == 0 && full.Diagnostics().dropped_cmds == 1);
+    for (std::size_t i = 0; i < Canvas::kMaxClipStackDepth; ++i) {
+      CHECK(canvas.PopClip());
+    }
+    CHECK(!canvas.PopClip() && SameRect(canvas.Clip(), kBox));
+    return true;
+  };
+  CHECK(verify(kBuiltInText, -30935, -15467, false));
+  {
+    PageBuilder page({.canvas = &canvas, .viewport = {0, 0, 1000, kBox.height}, .theme = &theme});
+    page.Label({.id = kId, .text = kBuiltInText, .align = TextAlign::kRight});
+    CHECK(list.Count() == 0 && page.Diagnostics().dropped_cmds == 0);
+  }
+#if MCUI_RENDER_TTF
+  TtfFont font;
+  const auto& font_data = mcui::examples::kMediaFont;
+  CHECK(font.Init(font_data, sizeof(font_data), 1));
+  theme.body_ttf = &font;
+  theme.body_ttf_size = 100.0f;
+  std::array<char, 610> text;
+  text.fill('A');
+  text.back() = '\0';
+  CHECK(verify(text.data(), -28809, -14404, true));
+  for (const auto align : {TextAlign::kRight, TextAlign::kCenter}) {
+    list.Clear();
+    const Rect text_box{0, 0, kBox.width, static_cast<int16_t>(font.Metrics(100).line_height)};
+    DrawIdGen reference_ids;
+    CHECK(DrawTtfTextLayout(canvas, reference_ids, SubDrawId(kId, 0), text_box, text.data(),
+                            text.size() - 1, font, 100.0f, {}, {.align = align}));
+    CHECK(list.Count() == 1 && command.payload.ttf_text.origin.x ==
+          (align == TextAlign::kRight ? -28809 : -14404));
+  }
+#endif
+  return true;
+}
 }
 
 bool RunTests() {
@@ -2877,9 +3241,11 @@ bool RunTests() {
          CustomInteractiveIsolatesClipAndLayer() &&
          ModalLayerFiltersControlsAndPreservesHits() &&
          ModalLayerCancelsCustomPressAcrossFrames() &&
+         ModalBlockClearsExistingSlotWhenOptedOut() && OverlappingScrollViewsStartDragOnTopHit() &&
          ModalLayerStopsScrollDragAndFocusReveal() && AlphaMaskScopesReplaceSuspendAndRestore() &&
          ContentMasksAndScrollbarAreIsolated() &&
          FullClipStackPreservesMaskAndSuppressesScrollDrawing() &&
+         FullClipStackRestoresMaskChangedByBody() &&
          AlphaMaskVersionTracksSameAddressPixelChanges() && BackdropLayoutTintAndStyleOverride() &&
          CustomInteractiveScrollFollowsKeyboardAndEncoder() &&
          CustomInteractiveScrollCancelsPointerPress() && PageDrawIdsAreStableAndUnique() &&
@@ -2897,5 +3263,7 @@ bool RunTests() {
          LabelWrapAlignmentAndEllipsis() && LabelHorizontalSizingAndScroll() &&
          LabelChunksFontFallbackAndFailures() && SingleLineWidgetText() &&
          ImageFitBoundsAndClipping() && ImagePlaceholdersIdsAndStyles() &&
-         CardNineSlicePriorityAndFailures();
+         CardNineSlicePriorityAndFailures() && AutomaticIdsAreIsolatedAcrossLayers() &&
+         AffineImageAndCardUseDeviceVisibilityAndClip() &&
+         ImageRejectsEnumsAcrossFastAndSlowPaths() && SaturatedLabelUsesWideAlignment();
 }

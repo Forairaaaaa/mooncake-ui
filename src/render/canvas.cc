@@ -159,6 +159,8 @@ bool Canvas::SetAlphaMask(const AlphaMaskDesc* desc) {
 
 void Canvas::ClearAlphaMask() { alpha_mask_ = nullptr; }
 
+const AlphaMaskDesc* Canvas::AlphaMask() const { return alpha_mask_; }
+
 void Canvas::BindAlphaMask(DrawCmd& cmd) const {
   if (alpha_mask_ == nullptr) {
     return;
@@ -665,12 +667,7 @@ bool Canvas::PushPathCommand(DrawCmd cmd, const PathView& path, const Paint& pai
 bool Canvas::PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src,
                                 const Matrix2D& local_transform, SampleMode sample,
                                 uint8_t opacity, EdgeMode edge_mode) {
-#if MCUI_RENDER_EFFECTS
-  if (!ValidBlend(cmd.blend_mode)) {
-    return false;
-  }
-#endif
-  if (!src.Valid()) {
+  if (!ValidBlend(cmd.blend_mode) || sample > SampleMode::kBilinear || !src.Valid()) {
     return false;
   }
   const Matrix2D combined =

@@ -114,7 +114,8 @@ inline Rect Matrix2D::TransformBounds(const Rect& rect) const {
   constexpr float kMin = std::numeric_limits<int16_t>::min();
   constexpr float kMax = std::numeric_limits<int16_t>::max();
   return detail::AffineBounds(*this, {static_cast<float>(rect.x), static_cast<float>(rect.y)},
-                              {static_cast<float>(rect.Right()), static_cast<float>(rect.Bottom())},
+                              {static_cast<float>(int32_t{rect.x} + rect.width),
+                               static_cast<float>(int32_t{rect.y} + rect.height)},
                               {kMin, kMin}, {kMax, kMax});
 }
 

@@ -60,11 +60,14 @@ bool LayerStack::Push(const LayerEntry& entry, FocusManager* focus, const HitReg
   layer.saved_focus = kInvalidWidgetId;
   layer.saved_focus_z = 0;
   layer.saved_focus_layer_id = kInvalidWidgetId;
+  layer.saved_focus_from_empty = false;
   if (layer.modal && focus != nullptr) {
     const WidgetId previous = focus->Focused();
     focus->ClearFocus();
-    if (previous != kInvalidWidgetId && registry != nullptr) {
-      if (const HitEntry* hit = registry->FindById(previous); hit != nullptr) {
+    if (registry != nullptr) {
+      if (previous == kInvalidWidgetId) {
+        layer.saved_focus_from_empty = true;
+      } else if (const HitEntry* hit = registry->FindById(previous); hit != nullptr) {
         layer.saved_focus = previous;
         layer.saved_focus_z = hit->z_layer;
         if (const LayerEntry* owner = FindLayerByZ(*this, hit->z_layer); owner != nullptr) {
@@ -95,10 +98,14 @@ bool LayerStack::Remove(WidgetId id, FocusManager* focus, const HitRegistry* reg
     for (std::size_t i = index + 1; i < count_; ++i) {
       LayerEntry& upper = storage_[i];
       if (upper.modal) {
-        if (upper.saved_focus != kInvalidWidgetId && upper.saved_focus_layer_id == removed.id) {
+        const bool inherits_focus = upper.saved_focus == kInvalidWidgetId
+                                        ? upper.saved_focus_from_empty
+                                        : upper.saved_focus_layer_id == removed.id;
+        if (inherits_focus) {
           upper.saved_focus = removed.saved_focus;
           upper.saved_focus_z = removed.saved_focus_z;
           upper.saved_focus_layer_id = removed.saved_focus_layer_id;
+          upper.saved_focus_from_empty = removed.saved_focus_from_empty;
         }
         break;
       }
