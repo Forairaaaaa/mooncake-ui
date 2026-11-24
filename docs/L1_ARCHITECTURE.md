@@ -1,8 +1,8 @@
-# mooncake-ui L1 渲染层架构设计文档（v1.4 基线）
+# mooncake-ui L1 渲染层架构设计文档（v1.5 基线）
 
-* **文档状态**：`Current Baseline (v1.4)`（已合并原 L1 v2 蓝图与 v1.x 增强提案，完整反映 Spec 13–20 全部已验收实现）
+* **文档状态**：`Current Baseline (v1.5)`（完整反映 Spec 13–23 全部已验收实现）
 * **目标模块**：`mcui::render`（L1 渲染引擎层）
-* **关联文档**：`docs/ARCHITECTURE.md`（v1.4 全局三层架构）、`AGENTS.md`（编码与合规红线）、`docs/DESIGN_SYSTEM.md`（Balanced Studio 审美规范）、`docs/specs/archive/13..20-*.md`（历史阶段 Spec 归档）
+* **关联文档**：`docs/ARCHITECTURE.md`（全局三层架构）、`AGENTS.md`（编码与合规红线）、`docs/DESIGN_SYSTEM.md`（Balanced Studio 审美规范）、`docs/specs/archive/13..23-*.md`（历史阶段 Spec 归档）
 
 ## 1. 战略定位与五项核心原则
 
@@ -17,7 +17,7 @@
 2. **稳定 ID 与值哈希 Diff，杜绝指针解引用与假阳性重绘**：提供作用域稳定整数哈希 `DrawIdGen` 与托管资源自动版本号；`DisplayList::TryPush` 精确区分 `kFull` 与 `kDuplicateId`；`DrawCmdContentEquals` 与 `EqualPaint` 均按值哈希（`paint_hash`、`alpha_mask_hash`、`text_hash`）与存在性比对，绝不解引用上一帧描述符指针，描述符换地址但内容不变仍返回 `RenderStatus::kIdle`。
 3. **克制不变量注释**：遵循 `AGENTS.md` §3.1，非 `examples/` 代码禁止废话注释、TODO 与废弃代码，仅允许在非显而易见的数学约定、生命周期边界或硬件同步点旁写 1–2 句可验证不变量说明。
 4. **7 开关独立物理裁剪 + 宽松许可白名单**：7 个可选模块均在 CMake、ESP-IDF `Kconfig` 与 PlatformIO（`library.json` + `tools/pio_build.py`）中物理排除未启用源文件，关闭时零符号残留；随库分发的第三方源码逐文件审计并登记于 `third_party/THIRD_PARTY_LICENSES.md`，严格限定在 MIT / Apache-2.0 / BSD / Zlib / Public Domain 白名单内。
-5. **硬件 2D / SIMD 务实演进**：现有 `IRasterizer` 支持同步 SIMD 或条件分派，暂不提前引入未经实机端到端收益验证的公共异步加速接口。
+5. **硬件 2D / SIMD 务实演进（零膨胀单点同步）**：库本体不引入芯片驱动或平台汇编，仅在 `IRasterizer` 上提供极简单点同步钩子 `FinishSurface(const Surface&)`，供外部以装饰器模式零改库接入同步 SIMD 或异步 2D 外设（PPA / DMA2D / PXP 等）；重型公共异步任务队列与跨脏区延迟调度框架仍坚持在实机端到端收益验证前不引入。
 
 ## 2. 六维正交渲染管线与数据流
 
@@ -103,6 +103,11 @@
 * **多行排版 `TextLayout`（`text_layout.h`、`text_layout.cc`）**：零堆支持 `kLeft`/`kCenter`/`kRight` 对齐、显式 `\n`、按词与超宽码点自动折行、`max_lines` 与 `"..."` 省略号；位图字体按 UTF-8 码点安全分段输出至多条 `Canvas::Text`（突破 24 字节单条上限）。
 * **单遍顺序流 `ReadStream`（`stream.h`）**：零堆、无异常只读流接口与 `MemoryReadStream` 适配器，配合内部有界预读缓冲 `BufferedStreamReader` 实现短读累计、返回值越界防护与显式 `CodecStatus::kIoError`，严格支持 `seek == nullptr`。
 
+### 3.5 外部 2D 硬件加速免改库扩展契约（`IRasterizer::FinishSurface`）
+* **极简同步钩子与 5 处精确边界**：`IRasterizer` 提供默认空实现 `virtual void FinishSurface(const Surface&) {}`（与 `IDisplayBackend::WaitSurfaceReady` 对称）。`Compositor` 与 `RenderToSurface` 在全部 5 处写后读/呈现边界调用之：① `DrawTile` 末尾（`Present` 之前，覆盖 `kDirectBuffer`/`kPartialStrip`/Effects 普通瓦片）；② `EffectsPlan::RenderTile` 执行 `kCustomPass` 且在 `CopyPixels` 之前；③ `EffectsPlan::RenderTile` 借出 `center` 之前；④ `RenderToSurface` Effects 激活分支普通瓦片结束前；⑤ `RenderToSurface` 无 Effects 直出分支结束前。`kIdle` 与 `PrepareFrame`/`EffectsPlan::Prepare` 预检失败保证 0 调用。
+* **五元组视图匹配与三方 Cache/所有权责任**：视图等价按 `(BytesData(), width, height, EffectiveStrideBytes(), format)` 判定，允许对无待完成工作的视图做 O(1) 幂等空完成；跨重叠视图冲突访问前须先完成原提交视图；未完成必要 D-Cache Invalidate 时不得跳过。光栅侧负责启动 2D DMA 前的源/旧目标可见性与纯覆盖目标旧脏缓存行防回写，并在 `FinishSurface` 完成等待与 Invalidate；显示后端在 `Present`/`WaitSurfaceReady` 负责显示 DMA 可见性与条带归还；调用方负责入口画布独占可写所有权（`clear=false` 须保证旧底图 CPU 可读）。
+* **外部装饰器规范与强后置条件**：装饰器须按值固定容量入队（严禁保存 `&cmd` 指针，因清屏路径传入栈临时 `DrawCmd`）、转发 `PrepareFrame`、回退 `SoftwareRasterizer` 前先对同一 `target` 调用 `FinishSurface` 维持严格保序、不得对派生 `SubSurface` 或 Effects 双平面盲目按 Cache Line 向上取整做 DMA/Cache 操作；`CustomPixelPass` 不经 `IRasterizer::Draw`，若回调使用硬件须在返回前自行同步。`void FinishSurface` 冻结提交后强后置条件：正常返回即代表像素正确、CPU 可读且硬件访问已结束，不可恢复半写故障不得静默放行至 `Present`。
+
 ## 4. 七大独立可裁剪扩展模块
 
 | 模块开关 | 源码与第三方依赖（许可） | 核心机制与关键不变量 |
@@ -136,7 +141,7 @@
   * L3 设置界面 + `72×24` GIF 动图并发播放：**43.4–43.7 FPS**，单帧中位数 **3.76 ms**，剩余内部 RAM **214 KiB**；
   * 160 MHz `96×96` 离屏 `ConicGradient`（含 `atan2f`）相对纯色增量：**+4.79 ms/帧**。
 
-## 6. L1 演进归档索引（Spec 13–22）
+## 6. L1 演进归档索引（Spec 13–23）
 
 | Spec | 主题 | 归档路径 |
 | :--- | :--- | :--- |
@@ -150,3 +155,4 @@
 | Spec 20 | Core 通用 `Alpha8` 蒙版、多行 `TextLayout` 与 `FilterDropShadow` | `docs/specs/archive/20-l1-mask-textlayout-shadow.md` |
 | Spec 21 | 纯 L1 多分辨率综合展示与三路校验套件（`l1_showcase`） | `docs/specs/archive/21-l1-showcase.md` |
 | Spec 22 | L1 光栅热路径低复杂度提速优化（无除法 `/255`、32 位 StackBlur、矢量扫描线步进与可选 PSRAM Effects） | `docs/specs/archive/22-l1-hotpath-optimization.md` |
+| Spec 23 | L1 2D 硬件加速免改库扩展同步契约（`IRasterizer::FinishSurface` 5 处边界、三方 Cache 契约与可证伪延迟光栅单测） | `docs/specs/archive/23-l1-hw2d-extension-hook.md` |

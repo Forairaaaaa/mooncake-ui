@@ -16,6 +16,7 @@ class IRasterizer {
                            const Rect& clip_screen, Color color, const IMaskSpanProvider* mask) = 0;
   virtual void Draw(const Surface& target, const Point& target_origin, const Rect& clip_screen,
                     const DrawCmd& cmd, const IMaskSpanProvider* mask) = 0;
+  virtual void FinishSurface(const Surface&) {}
 };
 
 }

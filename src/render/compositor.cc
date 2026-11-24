@@ -148,6 +148,7 @@ void DrawTile(IRasterizer& rasterizer, const DisplayList& list, const DrawPlan& 
     rasterizer.FillRectRaw(target, origin, tile, clear_color, mask);
   }
   Replay(rasterizer, list, plan, target, origin, tile, mask, &replayed_pixels);
+  rasterizer.FinishSurface(target);
 }
 
 ByteRange RawBytes(const void* data, std::size_t size) {
@@ -529,6 +530,7 @@ class EffectsPlan {
           if (region.Empty()) {
             continue;
           }
+          rasterizer.FinishSurface(input);
           CopyPixels(input, output, work);
           const Surface area = LocalSurface(output, work, region);
           const RenderStatus status = cmd.payload.custom_pass.fn(
@@ -551,6 +553,7 @@ class EffectsPlan {
         }
       }
     }
+    rasterizer.FinishSurface(input);
     center = LocalSurface(input, work, tile);
     return RenderStatus::kOk;
   }
@@ -937,6 +940,7 @@ RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
           ClearPixels(rasterizer, output, tile, clear_color);
         }
         Replay(rasterizer, list, PlanDraw(list, tile), output, TopLeft(tile), tile, mask, nullptr);
+        rasterizer.FinishSurface(output);
       }
       return RenderStatus::kOk;
     });
@@ -948,6 +952,7 @@ RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
     rasterizer.Draw(target, {}, bounds, cmd, nullptr);
   }
   Replay(rasterizer, list, PlanDraw(list, bounds), target, {}, bounds, mask, nullptr);
+  rasterizer.FinishSurface(target);
   return RenderStatus::kOk;
 }
 }

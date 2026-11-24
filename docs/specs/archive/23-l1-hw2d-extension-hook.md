@@ -1,7 +1,7 @@
 # Spec 23: L1 2D 硬件加速免改库扩展同步契约（Zero-Bloat HW2D Extension Hook）
 
 * **Spec 编号**：23
-* **状态**：`Ready`
+* **状态**：`Accepted`
 * **所属 Phase**：L1 Hardware Extensibility（v1.5）
 * **前置阅读**：`AGENTS.md`、`docs/SPEC_PROTOCOL.md`、`docs/L1_ARCHITECTURE.md`（v1.4 基线）、`docs/specs/archive/22-l1-hotpath-optimization.md`
 * **依赖的已验收 Spec**：Spec 13–22（全部已归档于 `docs/specs/archive/`）
@@ -167,3 +167,5 @@ class IRasterizer {
   * `[P2]` §5.2 补齐同一配置/工作负载下纯软件路径耗时前后对比记录。
 * **2026-11-23（Architect 冻结为 `Ready`）**：
   * 经 `6.2astra` 复审确认 `READY_TO_FREEZE`，正式冻结进入实现阶段。
+* **2026-11-23（Architect 验收 `Accepted` 并归档）**：
+  * 源码逐行核对与全矩阵实测通过（ALL OFF 12/12、ALL ON 16/16、ASan+UBSan、WASM `l1_showcase_wasm` 零警告、`nm -u libmcui_render.a` 0 隐式堆符号、0 新增注释）；归档至 `docs/specs/archive/23-l1-hw2d-extension-hook.md`，并同步更新 `docs/L1_ARCHITECTURE.md` 与 `docs/ARCHITECTURE.md`。

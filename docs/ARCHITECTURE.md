@@ -65,7 +65,7 @@
 * **可选有界矢量路径引擎（`MCUI_RENDER_VECTOR`，`vector.h`、`vector_path.cc`、`vector_rasterizer.cc`）**：默认关闭（物理排除源文件、零符号开销）；开启后提供纯 MIT 零堆分配单精度 `float` 8× 子扫描线覆盖度光栅器（先判定局部环绕/奇偶再积分，支持 `PathBuilder`/`PathView`、原子化 SVG 1.1 `AddSvgPath`（含 `A/a` 4 组合 `<=90°` 三次曲线拆分）与托管 `OwnedPath`、`FillPath`（`kNonZero`/`kEvenOdd`）、`StrokePath`（Cap/Join/Miter 及外置 `StrokePattern` 虚线/`TrimPath`）、`Paint`（纯色/线性/径向/`ConicGradient` 扫掠渐变/SurfacePattern + 绝对坐标 Bayer 抖动）），直出覆盖度至四类目标格式；通过 `IRasterizer::PrepareFrame` 与固定 `VectorScratch` 共用切分器在首个 `BeginFrame`/`Present` 前完成精确容量预检（超限返回 `kScratchExhausted`）。
 * **可选高阶混合与像素后处理（`MCUI_RENDER_EFFECTS`，`effects.h`、`effects.cc`）**：默认关闭（物理排除源文件、零符号开销，独立于 `MCUI_RENDER_VECTOR`）；开启后扩展 `kAdd`/`kMultiply`/`kScreen`/`kDstIn`/`kSrcIn` 混合模式，提供内置零堆滤镜工具库（`FilterStackBlur`、`FilterColorMatrix`、绝对坐标 `FilterNoiseOverlay`、显式离屏零扩边 `FilterDropShadow` 与 `EffectsPassStackBlur`）以及 `Canvas::CustomPixelPass`（只读输入快照 + 中心输出隔离、帧前 O(1) `validate_only` 最大块预检 + 单遍执行、二维扩边切块、DMA 中心区紧密打包与 `RenderToSurface(clear=false)` 旧底图快照保护）。
 * **可选运行时 TTF 字体与独立图片/动图解码（`MCUI_RENDER_TTF` / `MCUI_RENDER_CODEC_QOI` / `PNG` / `JPEG` / `GIF`，`ttf.h`、`codecs.h`、`ttf_font.cc`、`codec_*.cc`）**：五个媒体开关与 `VECTOR`/`EFFECTS` 共 7 个开关彼此独立且默认关闭（128 种组合零符号残留、零堆分配）；TTF 基于 `stb_truetype`（MIT/PD）实现两阶段收集 + 帧内 Pin LRU `TtfGlyphCache` 与全接管 `TtfScratch`（与 `MCUI_RENDER_VECTOR` 同开时支持 `BuildGlyphPath` 轮廓转矢量路径）；静态图解码器（纯 MIT `QOI`、Apache-2.0+Zlib `PNGdec`、Apache-2.0 `JPEGDEC`）均支持直解至 `Surface`（RGB565/Swapped/预乘 ARGB8888 + Bayer 抖动）与顺序逐行流式解码，其中 `PNG`/`JPEG` 额外支持零 `seek` 单遍 `ReadStream` 重载；`GIF` 基于锁定 SHA `17a6a2e` 的 Apache-2.0 `AnimatedGIF` 精简 LZW 内核 + 自有 L1 合成器，提供四段式容量查询、严格 Disposal 3 与两阶段原子提交防半帧、零堆 `GifDecoder` 与热路径 0 分配托管 `GifPlayer`。
-* **合成调度、离屏渲染与异步 DMA（`display_backend.h`、`compositor.h`）**：支持 `kDirectBuffer`、`kPartialStrip`（对齐切块 + 窄脏区紧密打包直达单次 `pushImageDMA`）与显式离屏 `RenderToSurface`（自动拦截读写内存别名冲突）；`RenderFrame` 返回显式 `RenderStatus`（`kOk`/`kIdle`/`kInvalidConfig`/`kScratchExhausted`）与 `replayed_pixels`；严格遮挡剔除并支持 7 项 CMake/Kconfig/PlatformIO 模块化按需裁剪。
+* **合成调度、离屏渲染、2D 加速同步与异步 DMA（`display_backend.h`、`rasterizer.h`、`compositor.h`）**：支持 `kDirectBuffer`、`kPartialStrip`（对齐切块 + 窄脏区紧密打包直达单次 `pushImageDMA`）与显式离屏 `RenderToSurface`（自动拦截读写内存别名冲突）；`IRasterizer::FinishSurface` 在全部 5 处写后读/呈现边界提供免改库 2D 硬件加速同步钩子；`RenderFrame` 返回显式 `RenderStatus`（`kOk`/`kIdle`/`kInvalidConfig`/`kScratchExhausted`）与 `replayed_pixels`；严格遮挡剔除并支持 7 项 CMake/Kconfig/PlatformIO 模块化按需裁剪。
 
 ### 3.2 L2：`mcui::core`
 * **标识与响应式（`id.h`、`observable.h`）**：编译期 FNV-1a `WidgetId` + `IdStack`；侵入式双向链表 `Observable<T>`（支持嵌套通知与回调内自析构安全）及通用 `Binding<T>`（桥接 `Observable`、指针或回调）。
@@ -90,13 +90,13 @@ mooncake-ui/
 ├── Kconfig                       # ESP-IDF L2/L3 裁剪开关
 ├── library.json                  # PlatformIO 库清单
 ├── docs/
-│   ├── ARCHITECTURE.md           # 本文档 (v1.4 现行基线)
-│   ├── L1_ARCHITECTURE.md        # L1 渲染引擎深度架构手册 (v1.4 基线，含 Spec 13–20)
+│   ├── ARCHITECTURE.md           # 本文档 (现行三层架构基线)
+│   ├── L1_ARCHITECTURE.md        # L1 渲染引擎深度架构手册 (v1.5 基线，含 Spec 13–23)
 │   ├── DESIGN_SYSTEM.md          # Balanced Studio 审美规范与 Impeccable 视觉验收规矩
 │   ├── DEVELOPMENT.md            # 本机测试、WASM、OrbStack Docker 与烧录指南
 │   ├── SPEC_PROTOCOL.md          # 跨模型 Spec 协作协议
 │   └── specs/
-│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–20)
+│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–23)
 ├── include/mooncake_ui/          # render/ (22), core/ (9), kit/ (3)
 ├── src/                          # render/ (22), core/ (8), kit/ (3)
 ├── third_party/                  # stb/ (MIT/PD), pngdec/ (Apache-2.0+Zlib), jpegdec/ & animatedgif/ (Apache-2.0) + 逐文件许可清单

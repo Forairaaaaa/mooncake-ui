@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <iostream>
@@ -585,6 +586,224 @@ bool AcrossStripsAndDirtyUpdates() {
   return true;
 }
 
+class DeferredRasterizer : public IRasterizer {
+ public:
+  explicit DeferredRasterizer(SoftwareRasterizer& software) : software_(software) {}
+
+  RenderStatus PrepareFrame(const DisplayList& list, const Rect& bounds) override {
+    return software_.PrepareFrame(list, bounds);
+  }
+
+  void FillRectRaw(const Surface& target, const Point& origin, const Rect& clip, Color color,
+                   const IMaskSpanProvider* mask) override {
+    Enqueue({target, origin, clip, {.color = color}, mask, true});
+  }
+
+  void Draw(const Surface& target, const Point& origin, const Rect& clip, const DrawCmd& cmd,
+            const IMaskSpanProvider* mask) override {
+    last_draw_target = target;
+    last_draw_id = cmd.id;
+    Enqueue({target, origin, clip, cmd, mask});
+  }
+
+  void FinishSurface(const Surface& target) override {
+    ++finish_calls;
+    std::size_t remaining = 0;
+    for (std::size_t i = 0; i < pending_; ++i) {
+      const Work& work = queue_[i];
+      const Surface& submitted = work.target;
+      if (submitted.BytesData() != target.BytesData() || submitted.width != target.width ||
+          submitted.height != target.height ||
+          submitted.EffectiveStrideBytes() != target.EffectiveStrideBytes() ||
+          submitted.format != target.format) {
+        queue_[remaining++] = work;
+      } else if (work.raw) {
+        software_.FillRectRaw(submitted, work.origin, work.clip, work.cmd.color, work.mask);
+      } else {
+        software_.Draw(submitted, work.origin, work.clip, work.cmd, work.mask);
+      }
+    }
+    pending_ = remaining;
+  }
+
+  std::size_t pending() const { return pending_; }
+
+  Surface last_draw_target{};
+  uint32_t last_draw_id = 0;
+  int finish_calls = 0;
+
+ private:
+  struct Work {
+    Surface target;
+    Point origin;
+    Rect clip;
+    DrawCmd cmd;
+    const IMaskSpanProvider* mask;
+    bool raw = false;
+  };
+
+  void Enqueue(const Work& work) {
+    if (pending_ == queue_.size()) {
+      std::abort();
+    }
+    queue_[pending_++] = work;
+  }
+
+  SoftwareRasterizer& software_;
+  std::array<Work, 16> queue_{};
+  std::size_t pending_ = 0;
+};
+
+constexpr Rect kDeferredBounds{0, 0, 12, 4};
+constexpr int16_t kDeferredStride = 15;
+constexpr uint8_t kPaddingSentinel = 0xa5;
+
+using DeferredPixels = std::array<uint8_t, kDeferredStride * kDeferredBounds.height>;
+
+Surface DeferredTarget(DeferredPixels& pixels) {
+  return Surface::FromAlpha8(pixels.data(), kDeferredBounds.width, kDeferredBounds.height,
+                             kDeferredStride);
+}
+
+bool HasDeferredPadding(const DeferredPixels& pixels) {
+  for (int y = 0; y < kDeferredBounds.height; ++y) {
+    const auto row = pixels.begin() + y * kDeferredStride;
+    CHECK(std::all_of(row + kDeferredBounds.width, row + kDeferredStride,
+                      [](uint8_t pixel) { return pixel == kPaddingSentinel; }));
+  }
+  return true;
+}
+
+struct PartialPassProbe {
+  int read_radius = 0;
+  int executions = 0;
+  bool read_halo = false;
+  const uint8_t* last_input = nullptr;
+  const uint8_t* last_output_plane = nullptr;
+};
+
+RenderStatus PartialNeighborPass(const PixelPassContext& ctx) {
+  if (ctx.validate_only) {
+    return RenderStatus::kOk;
+  }
+  auto& probe = *const_cast<PartialPassProbe*>(static_cast<const PartialPassProbe*>(ctx.user_data));
+  ++probe.executions;
+  const int offset_x = ctx.output_rect.x - ctx.input_rect.x;
+  const int offset_y = ctx.output_rect.y - ctx.input_rect.y;
+  probe.last_input = ctx.input.RowBytes(0);
+  probe.last_output_plane =
+      ctx.output.BytesData() - offset_y * ctx.output.EffectiveStrideBytes() - offset_x;
+  for (int y = 0; y < ctx.output.height; ++y) {
+    const auto* input = ctx.input.RowBytes(y + offset_y);
+    auto* output = ctx.output.RowAlpha8(y);
+    for (int x = 0; x < ctx.output.width; ++x) {
+      if (output[x] != input[offset_x + x]) {
+        return RenderStatus::kInvalidConfig;
+      }
+      if ((ctx.output_rect.x + x + ctx.output_rect.y + y) % 2 == 0) {
+        const int neighbor = std::max(0, offset_x + x - probe.read_radius);
+        probe.read_halo |= neighbor < offset_x;
+        output[x] = 255 - input[neighbor];
+      }
+    }
+  }
+  return RenderStatus::kOk;
+}
+
+class DeferredRowMask : public IMaskSpanProvider {
+ public:
+  Span RowSpan(int16_t y) const override {
+    return y % 2 == 0 ? Span{1, 11} : Span{2, 10};
+  }
+};
+
+bool DeferredEffectsFinishBeforePassAndCenter() {
+  constexpr Rect kFirstPass{1, 1, 10, 2};
+  constexpr Rect kSecondPass{1, 1, 3, 2};
+  constexpr Color kClear = Color::FromHex(0, 23);
+  constexpr uint32_t kLastDraw = 5;
+  DeferredRowMask row_mask;
+  const IMaskSpanProvider* masks[] = {nullptr, &row_mask};
+  for (const IMaskSpanProvider* mask : masks) {
+    DrawCmd commands[5]{};
+    DisplayList list(commands, std::size(commands));
+    Canvas canvas(list, kDeferredBounds);
+    PartialPassProbe first{.read_radius = 1}, second{.read_radius = 1};
+    CHECK(canvas.FillRect(1, {2, 0, 4, 4}, Color::FromHex(0, 163)));
+    CHECK(canvas.CustomPixelPass(2, kFirstPass, PartialNeighborPass, &first, first.read_radius));
+    CHECK(canvas.FillRect(3, {2, 1, 6, 2}, Color::FromHex(0, 96)));
+    CHECK(canvas.CustomPixelPass(4, kSecondPass, PartialNeighborPass, &second, second.read_radius));
+    CHECK(canvas.FillRect(kLastDraw, kDeferredBounds, Color::FromHex(0, 53)));
+
+    DeferredPixels actual, expected;
+    actual.fill(kPaddingSentinel);
+    expected = actual;
+    std::array<uint8_t, 2 * kDeferredBounds.Area()> full_scratch{};
+    std::array<uint8_t, 64> tile_scratch{};
+    SoftwareRasterizer software;
+    DeferredRasterizer rasterizer(software);
+    CHECK(RenderToSurface(software, DeferredTarget(expected), list, kClear, true, mask,
+                          {full_scratch.data(), full_scratch.size()}) == RenderStatus::kOk);
+    CHECK(first.executions == 1 && second.executions == 1);
+    first.executions = second.executions = 0;
+    first.read_halo = false;
+    CHECK(RenderToSurface(rasterizer, DeferredTarget(actual), list, kClear, true, mask,
+                          {tile_scratch.data(), tile_scratch.size()}) == RenderStatus::kOk);
+    CHECK(HasDeferredPadding(actual) && actual == expected);
+    CHECK(first.executions == 2 && second.executions == 1 && first.read_halo);
+    CHECK(rasterizer.last_draw_id == kLastDraw);
+    CHECK(rasterizer.last_draw_target.BytesData() ==
+          (mask == nullptr ? first.last_output_plane : first.last_input));
+    CHECK(rasterizer.last_draw_target.Valid() && first.last_input == tile_scratch.data());
+    CHECK(rasterizer.finish_calls == 5 && rasterizer.pending() == 0);
+    CHECK((actual[kDeferredStride + 1] == kClear.a) == (mask != nullptr));
+  }
+  return true;
+}
+
+bool DeferredOffscreenPreservesSeedAndFinishesOrdinaryTiles() {
+  constexpr Rect kPass{1, 0, 5, kDeferredBounds.height};
+  constexpr Point kOrdinaryPixel{10, 1};
+  DeferredPixels original;
+  original.fill(kPaddingSentinel);
+  for (int y = 0; y < kDeferredBounds.height; ++y) {
+    for (int x = 0; x < kDeferredBounds.width; ++x) {
+      original[y * kDeferredStride + x] = 17 * x + 3 * y + 1;
+    }
+  }
+  for (bool snapshot : {false, true}) {
+    DrawCmd commands[2]{};
+    DisplayList list(commands, std::size(commands));
+    Canvas canvas(list, kDeferredBounds);
+    PartialPassProbe probe{.read_radius = snapshot ? 1 : 0};
+    CHECK(canvas.CustomPixelPass(1, kPass, PartialNeighborPass, &probe, probe.read_radius));
+    CHECK(canvas.FillRect(2, {kOrdinaryPixel.x, kOrdinaryPixel.y, 1, 1}, Color::FromHex(0, 90)));
+    auto actual = original;
+    auto expected = original;
+    std::array<uint8_t, 2 * kDeferredBounds.Area()> full_scratch{};
+    std::array<uint8_t, 72> tile_scratch{};
+    const std::size_t tile_capacity = snapshot ? tile_scratch.size() : kDeferredBounds.Area();
+    SoftwareRasterizer software;
+    DeferredRasterizer rasterizer(software);
+    CHECK(RenderToSurface(software, DeferredTarget(expected), list, {}, false, nullptr,
+                          {full_scratch.data(), full_scratch.size()}) == RenderStatus::kOk);
+    CHECK(probe.executions == 1);
+    probe.executions = 0;
+    CHECK(RenderToSurface(rasterizer, DeferredTarget(actual), list, {}, false, nullptr,
+                          {tile_scratch.data(), tile_capacity}) == RenderStatus::kOk);
+    CHECK(actual == expected && HasDeferredPadding(actual));
+    CHECK(probe.executions >= 1);
+    const std::size_t snapshot_bytes = snapshot ? kDeferredBounds.Area() : 0;
+    CHECK(probe.last_input == tile_scratch.data() + snapshot_bytes);
+    const int ordinary_index = kOrdinaryPixel.y * kDeferredStride + kOrdinaryPixel.x;
+    CHECK(rasterizer.last_draw_id == 2 && expected[ordinary_index] != original[ordinary_index]);
+    CHECK(rasterizer.last_draw_target.width < kDeferredBounds.width &&
+          rasterizer.last_draw_target.ByteSpan().Overlaps(DeferredTarget(actual).ByteSpan()));
+    CHECK(rasterizer.pending() == 0);
+  }
+  return true;
+}
+
 struct PassProbe {
   const mcui::backend::HeadlessBackend* backend = nullptr;
   std::size_t required = 0;
@@ -634,10 +853,13 @@ RenderStatus ProbePass(const PixelPassContext& ctx) {
 
 bool PreflightAndExecutionFailures() {
   constexpr Rect kScreen{0, 0, 24, 16};
+  constexpr Color kFirstColor = Color::FromHex(0xff0000);
+  constexpr Color kNextColor = Color::FromHex(0x0000ff);
   const DisplayCaps caps{.width = 24, .height = 16, .align_x = 2, .align_y = 2};
   uint16_t primary[12 * 8]{}, secondary[12 * 8]{};
   PackedDmaBackend backend(caps, primary, secondary);
-  SoftwareRasterizer rasterizer;
+  SoftwareRasterizer software;
+  DeferredRasterizer rasterizer(software);
   DrawCmd storage[4]{}, history[4]{};
   alignas(4) uint8_t workspace[1024]{};
   PassProbe first{.backend = &backend};
@@ -646,7 +868,8 @@ bool PreflightAndExecutionFailures() {
   Canvas canvas(list, kScreen);
   auto record = [&](uint32_t version) {
     list.Clear();
-    return canvas.CustomPixelPass(1, kScreen, ProbePass, &first, 0, version) &&
+    return canvas.FillRect(3, kScreen, version == 0 ? kFirstColor : kNextColor) &&
+           canvas.CustomPixelPass(1, kScreen, ProbePass, &first, 0, version) &&
            canvas.CustomPixelPass(2, kScreen, ProbePass, &last, 0, version);
   };
   CHECK(record(0));
@@ -662,10 +885,12 @@ bool PreflightAndExecutionFailures() {
         backend.EndFrameCount() == 0);
   CHECK(first.validations == 1 && last.validations == 1 &&
         first.executions == 0 && last.executions == 0);
+  CHECK(rasterizer.finish_calls == 0 && rasterizer.pending() == 0);
   last.required = 42;
   last.rejection = RenderStatus::kInvalidConfig;
   CHECK(compositor.RenderFrame(list).status == RenderStatus::kInvalidConfig);
   CHECK(backend.BeginFrameCount() == 0 && backend.PresentCallCount() == 0);
+  CHECK(rasterizer.finish_calls == 0 && rasterizer.pending() == 0);
   last.rejection = RenderStatus::kOk;
   CHECK(compositor.RenderFrame(list).full_frame);
   CHECK(first.validations == 3 && last.validations == 3 &&
@@ -675,17 +900,26 @@ bool PreflightAndExecutionFailures() {
   CHECK(backend.BeginFrameCount() == 1 && backend.PresentCallCount() == 4 &&
         backend.EndFrameCount() == 1);
   CHECK(compositor.LastEffectsScratchPeakBytes() == sizeof(workspace));
+  CHECK(rasterizer.pending() == 0);
 
   CHECK(record(1));
   last.fail_at = last.executions + 2;
   CHECK(compositor.RenderFrame(list).status == RenderStatus::kInvalidConfig);
   CHECK(backend.BeginFrameCount() == 2 && backend.PresentCallCount() == 5 &&
         backend.EndFrameCount() == 2);
+  CHECK(rasterizer.pending() == 0);
+  CHECK(backend.Framebuffer()[0] == kNextColor.ToRgb565());
+  CHECK(backend.Framebuffer()[12] == kFirstColor.ToRgb565());
   last.fail_at = 0;
-  CHECK(compositor.RenderFrame(list).full_frame);
+  const auto recovered_frame = compositor.RenderFrame(list);
+  CHECK(recovered_frame.status == RenderStatus::kOk && recovered_frame.full_frame);
   CHECK(backend.BeginFrameCount() == 3 && backend.PresentCallCount() == 9 &&
         backend.EndFrameCount() == 3 && backend.healthy());
+  CHECK(std::all_of(backend.Framebuffer(), backend.Framebuffer() + kScreen.Area(),
+                    [&](uint16_t pixel) { return pixel == kNextColor.ToRgb565(); }));
+  const int completed = rasterizer.finish_calls;
   CHECK(compositor.RenderFrame(list).status == RenderStatus::kIdle);
+  CHECK(rasterizer.finish_calls == completed && rasterizer.pending() == 0);
 
   config.effects_scratch.size_bytes = 15;
   PackedDmaBackend smaller_backend(caps, primary, secondary);
@@ -929,6 +1163,8 @@ bool RunTests() {
                     MatrixAndNoise() && BlurPassValidateAndCenter() &&
                     DirtyPropagationAndParameterLifetime() &&
                     MissingWorkspacePreservesTargetsAndDirtyState() &&
+                    DeferredEffectsFinishBeforePassAndCenter() &&
+                    DeferredOffscreenPreservesSeedAndFinishesOrdinaryTiles() &&
                     AcrossStripsAndDirtyUpdates() && PreflightAndExecutionFailures() &&
                     OffscreenSpatialPassPreservesOriginalSeed() &&
                     GeneralMaskBlendsAndRejectsEffectsAliases() &&
