@@ -33,6 +33,7 @@ struct CardProps {
   int16_t padding = -1;
   int16_t width = 0;
   int16_t height = 0;
+  const NineSliceSurface* background = nullptr;
 };
 
 struct ScrollViewProps {
@@ -147,6 +148,7 @@ class PageBuilder {
   render::Rect ProgressBar(const ProgressBarProps& props);
   render::Rect ProgressArc(const ProgressArcProps& props);
   render::Rect Icon(const IconProps& props);
+  render::Rect Image(const ImageProps& props);
 
   core::ClickableResult Button(const ButtonProps& props);
   SegmentedControlResult SegmentedControl(const SegmentedControlProps& props);

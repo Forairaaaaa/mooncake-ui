@@ -11,7 +11,10 @@ namespace internal {
 const StyleHooks& DefaultStyles();
 int TextWidth(const char* text, TextRole role, const Theme& theme);
 int TextHeight(TextRole role, const Theme& theme);
-
+render::Size MeasureLabel(const LabelProps& props, const Theme& theme, int16_t width);
+render::Rect SourceRect(const render::SurfaceView& surface, const render::Rect& requested);
+void DrawCardSkin(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                  const NineSliceSurface& skin, void* data);
 }
 
 namespace {
@@ -213,7 +216,12 @@ bool PageBuilder::BeginCard(const CardProps& props) {
   const LayoutRect rect = AllocateRect(props.width, props.height);
   const Rect draw_rect = rect.ToRect();
   const WidgetId id = ResolveId(props.id);
-  DrawStyled(draw_rect, &StyleHooks::draw_card, id, draw_rect);
+  if (props.background == nullptr || !props.background->surface.Valid()) {
+    DrawStyled(draw_rect, &StyleHooks::draw_card, id, draw_rect);
+  } else if (IsVisible(draw_rect)) {
+    Draw(context_, draw_rect, internal::DrawCardSkin, id, draw_rect, *props.background,
+         &diagnostics_);
+  }
   PushLayout(Layout::kVertical, rect, DefaultSpacing(props.gap, theme_.gap),
              DefaultSpacing(props.padding, theme_.padding));
   return true;
@@ -467,12 +475,38 @@ PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const Layo
 }
 
 Rect PageBuilder::Label(const LabelProps& props) {
-  const bool intrinsic_width =
-      props.width == 0 && layouts_[depth_ - 1].layout == Layout::kHorizontal;
-  const int width =
-      intrinsic_width ? internal::TextWidth(props.text, props.role, theme_) : props.width;
-  const int height = DefaultSize(props.height, internal::TextHeight(props.role, theme_) + 4);
-  const Rect rect = AllocateRect(width, height, intrinsic_width).ToRect();
+  const auto& frame = layouts_[depth_ - 1];
+  const auto& inner = frame.inner;
+  const int requested_w = std::max<int>(0, props.width);
+  const bool horizontal = frame.layout == Layout::kHorizontal;
+  const bool intrinsic_width = horizontal && requested_w == 0 && !props.wrap;
+  int alloc_w = requested_w;
+  int layout_width;
+  if (intrinsic_width) {
+    layout_width = internal::MeasureLabel(props, theme_, 0).width;
+    alloc_w = layout_width;
+  } else if (horizontal && frame.scrollable) {
+    layout_width = requested_w > 0 ? requested_w : inner.width;
+    alloc_w = layout_width;
+  } else {
+    const int available = horizontal ? static_cast<int>(std::clamp<int64_t>(
+                                           inner.x + inner.width - frame.cursor, 0, inner.width))
+                                     : inner.width;
+    layout_width = requested_w > 0 ? std::min(requested_w, available) : available;
+  }
+  int height = props.height;
+  if (height == 0) {
+    const auto measure_width =
+        static_cast<int16_t>(std::clamp<int>(layout_width, 0, std::numeric_limits<int16_t>::max()));
+    int text_height = internal::TextHeight(props.role, theme_);
+    if ((props.wrap || props.max_lines != 1) &&
+        (measure_width > 0 || (!props.wrap && !props.ellipsis))) {
+      const auto measured = internal::MeasureLabel(props, theme_, measure_width);
+      text_height = std::max<int>(text_height, measured.height);
+    }
+    height = text_height + 4;
+  }
+  const Rect rect = AllocateRect(alloc_w, height, intrinsic_width).ToRect();
   DrawStyled(rect, &StyleHooks::draw_label, ResolveId(props.id), rect, props);
   return rect;
 }
@@ -515,6 +549,23 @@ Rect PageBuilder::Icon(const IconProps& props) {
   const Rect rect = AllocateRect(width, height, intrinsic_width).ToRect();
   if (props.asset != nullptr && props.asset->data != nullptr) {
     DrawStyled(rect, &StyleHooks::draw_icon, id, rect, props);
+  }
+  return rect;
+}
+
+Rect PageBuilder::Image(const ImageProps& props) {
+  const WidgetId id = ResolveId(props.id);
+  const Rect src = internal::SourceRect(props.surface, props.src_rect);
+  const int width = DefaultSize(props.width, src.width);
+  const int height = DefaultSize(props.height, src.height);
+  if (width <= 0 || height <= 0) {
+    return {};
+  }
+  const bool intrinsic_width =
+      props.width == 0 && layouts_[depth_ - 1].layout == Layout::kHorizontal;
+  const Rect rect = AllocateRect(width, height, intrinsic_width).ToRect();
+  if (!src.Empty() && props.opacity != 0) {
+    DrawStyled(rect, &StyleHooks::draw_image, id, rect, props);
   }
   return rect;
 }

@@ -4,7 +4,11 @@
 
 #include "mooncake_ui/core/animator.h"
 #include "mooncake_ui/render/font.h"
+#include "mooncake_ui/render/surface.h"
 #include "mooncake_ui/render/types.h"
+#if MCUI_RENDER_TTF
+#include "mooncake_ui/render/ttf.h"
+#endif
 
 namespace mcui::kit {
 
@@ -12,6 +16,17 @@ enum class TextRole : uint8_t {
   kTitle = 0,
   kBody = 1,
   kCaption = 2,
+};
+
+struct NineSliceSurface {
+  render::SurfaceView surface{};
+  render::Rect src_rect{};
+  render::NineSliceInsets insets{};
+  render::SampleMode sample = render::SampleMode::kBilinear;
+  render::BlendMode blend = render::BlendMode::kSrcOver;
+  uint8_t opacity = 255;
+  uint32_t content_version = 0;
+  bool dither = false;
 };
 
 struct Theme {
@@ -46,6 +61,15 @@ struct Theme {
   const render::BitmapFont* caption_font = nullptr;
   bool animate_widgets = false;
   core::SpringConfig motion_spring{};
+  const NineSliceSurface* card_background = nullptr;
+#if MCUI_RENDER_TTF
+  const render::TtfFont* title_ttf = nullptr;
+  const render::TtfFont* body_ttf = nullptr;
+  const render::TtfFont* caption_ttf = nullptr;
+  float title_ttf_size = 20.0f;
+  float body_ttf_size = 14.0f;
+  float caption_ttf_size = 12.0f;
+#endif
 };
 
 Theme DefaultDarkTheme();

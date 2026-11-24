@@ -8,6 +8,7 @@
 #include "mooncake_ui/core/observable.h"
 #include "mooncake_ui/kit/theme.h"
 #include "mooncake_ui/render/canvas.h"
+#include "mooncake_ui/render/text_layout.h"
 #include "mooncake_ui/render/types.h"
 
 namespace mcui::kit {
@@ -24,6 +25,32 @@ struct LabelProps {
   TextRole role = TextRole::kBody;
   render::Color color_override{};
   bool use_color_override = false;
+  int16_t width = 0;
+  int16_t height = 0;
+  render::TextAlign align = render::TextAlign::kLeft;
+  int16_t max_lines = 1;
+  int16_t line_spacing = 0;
+  bool wrap = false;
+  bool ellipsis = false;
+};
+
+enum class ImageFit : uint8_t {
+  kContain = 0,
+  kCover = 1,
+  kFill = 2,
+  kCenter = 3,
+};
+
+struct ImageProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  render::SurfaceView surface{};
+  render::Rect src_rect{};
+  ImageFit fit = ImageFit::kContain;
+  render::SampleMode sample = render::SampleMode::kBilinear;
+  render::BlendMode blend = render::BlendMode::kSrcOver;
+  uint8_t opacity = 255;
+  uint32_t content_version = 0;
+  bool dither = false;
   int16_t width = 0;
   int16_t height = 0;
 };
@@ -173,6 +200,8 @@ struct StyleHooks {
   void (*draw_segmented)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
                          const SegmentedControlProps& props, const SegmentedControlResult& state,
                          const Theme& theme, void* user_data) = nullptr;
+  void (*draw_image)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                     const ImageProps& props, const Theme& theme, void* user_data) = nullptr;
 };
 
 constexpr uint32_t SubDrawId(core::WidgetId widget_id, uint32_t slot) {

@@ -2,10 +2,16 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <string_view>
 
+#if MCUI_RENDER_TTF
+#include "../../examples/shared/media_ttf.h"
+#endif
 #include "mooncake_ui/core/observable.h"
 #include "mooncake_ui/kit/builder.h"
+#include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/display_list.h"
+#include "mooncake_ui/render/software_rasterizer.h"
 
 namespace {
 
@@ -1678,9 +1684,582 @@ bool CaptionFontAndListItemLineGap() {
         fallback_text->payload.text.scale == 3);
   return true;
 }
+
+std::string_view RecordedText(const DrawCmd& cmd) {
+  return {cmd.payload.text.text, cmd.payload.text.text_len};
+}
+
+bool LabelWrapAlignmentAndEllipsis() {
+  FrameStorage frame;
+  const auto draw = [&](const LabelProps& props) {
+    frame.list.Clear();
+    PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen});
+    return page.Label(props);
+  };
+  LabelProps props{.id = 1,
+                   .text = "AB CD\r\nEF\nGH",
+                   .width = 20,
+                   .max_lines = 0,
+                   .line_spacing = 2,
+                   .wrap = true};
+  for (const auto align : {TextAlign::kLeft, TextAlign::kCenter, TextAlign::kRight}) {
+    props.align = align;
+    CHECK(draw(props).height == 38 && frame.list.Count() == 4);
+    const int x = align == TextAlign::kLeft ? 0 : align == TextAlign::kCenter ? 4 : 9;
+    constexpr std::string_view kLines[] = {"AB", "CD", "EF", "GH"};
+    for (std::size_t i = 0; i < std::size(kLines); ++i) {
+      const auto& cmd = frame.commands[i];
+      CHECK(RecordedText(cmd) == kLines[i] && cmd.payload.text.origin.x == x &&
+            cmd.payload.text.origin.y == 2 + 9 * static_cast<int>(i));
+    }
+  }
+  props.max_lines = -1;
+  props.ellipsis = true;
+  CHECK(draw(props).height == 38 && frame.list.Count() == 4);
+  props.max_lines = 2;
+  CHECK(draw(props).height == 20 && frame.list.Count() == 2 &&
+        RecordedText(frame.commands[1]) == "...");
+  props.max_lines = 1;
+  props.ellipsis = false;
+  CHECK(draw(props).height == 11 && frame.list.Count() == 1);
+  DrawIdGen ids;
+  CHECK(frame.commands[0].id == ids.Id(SubDrawId(1, 0)) && RecordedText(frame.commands[0]) == "AB");
+  props.text = "ABCD";
+  props.wrap = false;
+  props.max_lines = -1;
+  props.ellipsis = true;
+  CHECK(draw(props).height == 11 && frame.list.Count() == 1 &&
+        RecordedText(frame.commands[0]) == "...");
+  props.width = 8;
+  CHECK(draw(props).height == 11 && frame.list.Count() == 0);
+  props.text = "A";
+  CHECK(draw(props).height == 11 && frame.list.Count() == 1 &&
+        frame.commands[0].id == SubDrawId(1, 0) && RecordedText(frame.commands[0]) == "A");
+  props = {.id = 1, .text = "ABCD", .width = -1, .height = 8, .max_lines = 0};
+  CHECK(draw(props).width == kScreen.width && frame.list.Count() == 1 &&
+        frame.commands[0].payload.text.origin.y == 0);
+  props = {.id = 1, .text = "AB", .width = 10, .height = 4};
+  CHECK(draw(props).height == 4 && frame.list.Count() == 1 &&
+        frame.commands[0].payload.text.origin.y == 0 && frame.commands[0].clip.height == 4);
+  return true;
+}
+
+bool LabelHorizontalSizingAndScroll() {
+  constexpr Rect kViewport{0, 0, 45, 68};
+  constexpr WidgetId kScroll = 1;
+  FrameStorage frame;
+  for (const int16_t lines : {0, 1, 2}) {
+    for (const bool ellipsis : {false, true}) {
+      LabelProps props{.text = "A\nAAAA", .max_lines = lines, .ellipsis = ellipsis};
+      Rect label, next;
+      PageBuilder page({.viewport = kViewport});
+      page.HStack({.gap = 0}, [&] {
+        label = page.Label(props);
+        next = page.Label({.text = "AB"});
+      });
+      const int width = lines == 1 || ellipsis ? 5 : 23;
+      CHECK(label.width == width && next.x == width && next.width == 11);
+      for (const float offset : {0.0f, 9.0f}) {
+        auto* slot = frame.state.GetOrCreate(kScroll);
+        slot->scroll.SetRange(0.0f, 100.0f);
+        slot->scroll.offset = offset;
+        PageBuilder scroll({.viewport = kViewport, .state_store = &frame.state});
+        Rect wrapped;
+        scroll.ScrollView({.id = kScroll, .axis = Axis::kHorizontal, .gap = 0}, [&] {
+          label = scroll.Label(props);
+          next = scroll.Label({.text = "AB"});
+          wrapped = scroll.Label({.text = "ABCDEFGH ABCDEFGH", .max_lines = -1, .wrap = true});
+        });
+        CHECK(label.width == width && next.x - label.x == width && next.width == 11 &&
+              wrapped.x - next.x == 11 && wrapped.width == kViewport.width &&
+              wrapped.height == 32 && slot->scroll.max_offset == width + 11);
+      }
+    }
+  }
+  PageBuilder narrow({.canvas = &frame.canvas, .viewport = kViewport});
+  Rect wrapped, exhausted;
+  narrow.HStack({.gap = 0, .height = 68}, [&] {
+    narrow.Spacer(37);
+    wrapped = narrow.Label({.text = "ABC", .width = -8, .max_lines = 0, .wrap = true});
+    exhausted = narrow.Label({.text = "ABC", .max_lines = 0, .wrap = true});
+  });
+  CHECK(wrapped.width == 8 && wrapped.height == 25 && exhausted.Empty() &&
+        frame.list.Count() == 3 && narrow.Diagnostics().dropped_cmds == 0);
+  return true;
+}
+
+bool LabelChunksFontFallbackAndFailures() {
+  constexpr char kBytes[] =
+      "ABCDEFGHIJKLMNOPQRSTUVW"
+      "\xc3\xa9"
+      "A";
+  constexpr Glyph kGlyphs[] = {
+      {' ', 0, 0, 0, 0, 2, 0}, {'A', 1, 1, 0, 0, 2, 0}, {0xe9, 1, 1, 0, 0, 2, 0}};
+  constexpr uint8_t kPixel = 0x80;
+  const BitmapFont bitmap{9, 0, FontBpp::k1Bit, kGlyphs, std::size(kGlyphs), &kPixel, 1};
+  const BitmapFont invalid{};
+  Theme theme{.body_font = &invalid};
+  FrameStorage frame;
+  const PageContext context{.canvas = &frame.canvas, .viewport = kScreen, .theme = &theme};
+  PageBuilder builtin(context);
+  CHECK(builtin.Label({.id = 1, .text = kBytes}).height == 11 && frame.list.Count() == 2);
+  CHECK(RecordedText(frame.commands[0]) == std::string_view(kBytes, 24) &&
+        RecordedText(frame.commands[1]) == std::string_view(kBytes + 24, 2) &&
+        frame.commands[1].payload.text.origin.x - frame.commands[0].payload.text.origin.x == 144);
+
+  theme.body_font = &bitmap;
+  frame.list.Clear();
+  PageBuilder utf8(context);
+  CHECK(utf8.Label({.id = 1, .text = kBytes}).height == 13 && frame.list.Count() == 2);
+  CHECK(RecordedText(frame.commands[0]) == std::string_view(kBytes, 23) &&
+        RecordedText(frame.commands[1]) == std::string_view(kBytes + 23, 3) &&
+        frame.commands[1].payload.text.origin.x == 2);
+  utf8.Label({.id = 2, .text = "   "});
+  CHECK(frame.list.Count() == 2 && utf8.Diagnostics().dropped_cmds == 0);
+
+  DrawCmd storage[1]{};
+  DisplayList tiny(storage, std::size(storage));
+  Canvas canvas(tiny, kScreen);
+  PageBuilder no_ink({.canvas = &canvas, .viewport = kScreen, .theme = &theme});
+  no_ink.Label({.id = 3, .text = "A"});
+  no_ink.Label({.id = 4, .text = " "});
+  CHECK(tiny.Count() == 1 && no_ink.Diagnostics().dropped_cmds == 0);
+  no_ink.Label({.id = 5, .text = "A"});
+  CHECK(tiny.Count() == 1 && no_ink.Diagnostics().dropped_cmds == 1);
+  tiny.Clear();
+  PageBuilder partial({.canvas = &canvas, .viewport = kScreen});
+  partial.Label({.id = 6, .text = kBytes});
+  DrawIdGen ids;
+  CHECK(tiny.Count() == 1 && partial.Diagnostics().dropped_cmds == 1 &&
+        storage[0].id == ids.Id(SubDrawId(6, 0)));
+  tiny.Clear();
+  theme.body_font = nullptr;
+  theme.body_scale = 0;
+  PageBuilder zero({.canvas = &canvas, .viewport = kScreen, .theme = &theme});
+  CHECK(zero.Label({.id = 7, .text = "A"}).height == 4 && tiny.Count() == 0 &&
+        zero.Diagnostics().dropped_cmds == 0);
+  for (int i = 0; i < 8; ++i) {
+    CHECK(canvas.PushClip(kScreen));
+  }
+  PageBuilder full_clip({.canvas = &canvas, .viewport = kScreen});
+  full_clip.Label({.id = 8, .text = kBytes});
+  CHECK(tiny.Count() == 0 && full_clip.Diagnostics().dropped_cmds == 1);
+  return true;
+}
+
+bool SingleLineWidgetText() {
+  constexpr char kShort[] = "ABCDEFGHIJKLMNOPQRSTUVWX";
+  constexpr char kLong[] = "ABCDEFGHIJKLMNOPQRSTUVWXY";
+  constexpr char kBreak[] = "A\r\nLong second line";
+  FrameStorage frame;
+  constexpr Rect kWide{0, 0, 320, 160};
+  Canvas canvas(frame.list, kWide);
+  SoftwareRasterizer rasterizer;
+  std::array<uint16_t, kWide.Area()> pixels{};
+  const Surface target{pixels.data(), kWide.width, kWide.height, kWide.width};
+  const char* options[] = {kShort};
+  for (const auto* label : {kShort, kLong}) {
+    frame.list.Clear();
+    options[0] = label;
+    PageBuilder page({.canvas = &canvas, .viewport = kWide});
+    page.Button({.id = 1, .label = label, .width = 30});
+    page.SegmentedControl({.id = 2, .options = options, .option_count = 1, .width = 30});
+    page.ListItem({.id = 3, .title = label, .subtitle = label, .trailing_text = label});
+    CHECK(RenderToSurface(rasterizer, target, frame.list, page.CurrentTheme().bg) ==
+          RenderStatus::kOk);
+    DrawIdGen ids;
+    const bool fragmented = label == kLong;
+    for (const auto base :
+         {SubDrawId(1, 2), SubDrawId(2, 3), SubDrawId(3, 2), SubDrawId(3, 3), SubDrawId(3, 4)}) {
+      const auto* cmd = frame.list.FindById(fragmented ? ids.Id(base) : base);
+      CHECK(cmd != nullptr && RecordedText(*cmd) == std::string_view(kShort));
+      if (base == SubDrawId(1, 2) || base == SubDrawId(2, 3)) {
+        const int x = base == SubDrawId(1, 2) ? 10 : 4;
+        CHECK(cmd->payload.text.origin.x == x && cmd->clip.x == x);
+        bool first_pixel = false;
+        const int top = cmd->payload.text.origin.y;
+        for (int y = top; y < top + 7; ++y) {
+          first_pixel |= pixels[y * kWide.width + x] == cmd->color.ToRgb565();
+        }
+        CHECK(first_pixel);
+      }
+      if (fragmented) {
+        const auto* tail = frame.list.FindById(ids.Id(base, 1));
+        CHECK(tail != nullptr && RecordedText(*tail) == "Y");
+      }
+    }
+    CHECK(page.Diagnostics().dropped_cmds == 0);
+  }
+  frame.list.Clear();
+  options[0] = kBreak;
+  PageBuilder page({.canvas = &canvas, .viewport = kWide, .next_hits = &frame.hits});
+  page.HStack({.gap = 0, .height = 34}, [&] { page.Button({.id = 4, .label = kBreak}); });
+  CHECK(frame.hits.FindById(4) != nullptr && frame.hits.FindById(4)->bounds.width == 25);
+  page.SegmentedControl({.id = 5, .options = options, .option_count = 1, .width = 30});
+  page.ListItem({.id = 6, .title = kBreak, .trailing_text = kBreak});
+  DrawIdGen ids;
+  for (const auto base : {SubDrawId(4, 2), SubDrawId(5, 3), SubDrawId(6, 2), SubDrawId(6, 4)}) {
+    const auto* cmd = frame.list.FindById(ids.Id(base));
+    CHECK(cmd != nullptr && RecordedText(*cmd) == "A" &&
+          frame.list.FindById(ids.Id(base, 1)) == nullptr);
+  }
+  return true;
+}
+
+bool ImageFitBoundsAndClipping() {
+  std::array<uint16_t, 60> source;
+  source.fill(0xf800);
+  const auto surface = SurfaceView::FromRgb565(source.data(), 10, 6, 10);
+  constexpr Rect kBox{10, 12, 9, 8};
+  constexpr Color kNeighbor = Color::FromHex(0x00ff00);
+  FrameStorage frame;
+  const auto draw = [&](const ImageProps& props, Rect box) {
+    frame.list.Clear();
+    PageBuilder page({.canvas = &frame.canvas, .viewport = box, .z_layer = 4});
+    return page.Image(props);
+  };
+  ImageProps props{.id = 1,
+                   .surface = surface,
+                   .src_rect = {1, 2, 4, 3},
+                   .content_version = 27,
+                   .dither = true,
+                   .width = 9,
+                   .height = 8};
+  const auto check_transform = [&](float sx, float sy, float x, float y) {
+    if (frame.list.Count() != 1) {
+      return false;
+    }
+    const auto& cmd = frame.commands[0];
+    const auto& blit = cmd.payload.blit_surface;
+    return cmd.id == SubDrawId(1, 0) && cmd.type == CmdType::kBlitSurface &&
+           cmd.content_version == 27 && cmd.dither && cmd.z_layer == 4 &&
+           blit.src.data == source.data() + 21 && blit.src.width == 4 && blit.src.height == 3 &&
+           blit.src.stride_bytes == surface.stride_bytes && blit.transform.a == sx &&
+           blit.transform.d == sy && blit.transform.tx == x && blit.transform.ty == y;
+  };
+  CHECK(SameRect(draw(props, kBox), kBox) && check_transform(2.25f, 2.25f, 10, 12.625f));
+  CHECK(frame.commands[0].payload.blit_surface.edge_mode == EdgeMode::kClamp);
+  props.fit = ImageFit::kCover;
+  CHECK(SameRect(draw(props, kBox), kBox) &&
+        check_transform(8.0f / 3, 8.0f / 3, 10 + (9 - 4 * (8.0f / 3)) / 2, 12));
+  props.fit = ImageFit::kFill;
+  CHECK(SameRect(draw(props, kBox), kBox) && check_transform(2.25f, 8.0f / 3, 10, 12));
+  props.fit = ImageFit::kCenter;
+  CHECK(SameRect(draw(props, kBox), kBox) && check_transform(1, 1, 12, 14));
+  CHECK(frame.commands[0].payload.blit_surface.edge_mode == EdgeMode::kTransparent);
+  props.opacity = 254;
+  CHECK(SameRect(draw(props, kBox), kBox) && check_transform(1, 1, 12, 14));
+  CHECK(frame.commands[0].payload.blit_surface.edge_mode == EdgeMode::kClamp &&
+        frame.commands[0].payload.blit_surface.opacity == 254);
+
+  constexpr Rect kUnit{10, 12, 4, 3};
+  props.fit = ImageFit::kFill;
+  props.opacity = 255;
+  CHECK(SameRect(draw(props, kUnit), kUnit) && check_transform(1, 1, 10, 12));
+  CHECK(frame.commands[0].payload.blit_surface.edge_mode == EdgeMode::kTransparent);
+  CHECK(frame.canvas.PushTransform(Matrix2D::Scale(2, 2)));
+  props.sample = SampleMode::kNearest;
+  CHECK(SameRect(draw(props, kUnit), kUnit) && check_transform(2, 2, 20, 24));
+  CHECK(frame.commands[0].payload.blit_surface.sample_mode == SampleMode::kNearest &&
+        frame.commands[0].payload.blit_surface.edge_mode == EdgeMode::kClamp);
+  CHECK(frame.canvas.PopTransform());
+
+  props.fit = ImageFit::kContain;
+  const auto fast = draw(props, {10, 12, 4, 8});
+  const auto fast_transform = frame.commands[0].payload.blit_surface.transform;
+  props.opacity = 254;
+  CHECK(SameRect(draw(props, {10, 12, 4, 8}), fast) &&
+        check_transform(1, 1, fast_transform.tx, fast_transform.ty));
+  props.fit = ImageFit::kCover;
+  props.opacity = 255;
+  draw(props, {10, 12, 4, 2});
+  const auto cover_transform = frame.commands[0].payload.blit_surface.transform;
+  props.opacity = 254;
+  draw(props, {10, 12, 4, 2});
+  CHECK(check_transform(1, 1, cover_transform.tx, cover_transform.ty));
+
+  constexpr Rect kClipBox{5, 4, 4, 5};
+  constexpr Rect kNeighborBox{4, 3, 15, 10};
+  std::array<uint16_t, 20 * 16> pixels{};
+  const Surface target{pixels.data(), 20, 16, 20};
+  SoftwareRasterizer rasterizer;
+  for (const auto fit : {ImageFit::kCenter, ImageFit::kCover}) {
+    props.src_rect = {};
+    props.fit = fit;
+    props.opacity = 255;
+    draw(props, kClipBox);
+    CHECK(frame.list.Count() == 1 && SameRect(frame.commands[0].clip, kClipBox));
+    CHECK(frame.canvas.FillRect(100, kNeighborBox, kNeighbor));
+    CHECK(RenderToSurface(rasterizer, target, frame.list, Color::FromHex(0)) == RenderStatus::kOk);
+    for (int y = kNeighborBox.y; y < kNeighborBox.Bottom(); ++y) {
+      for (int x = kNeighborBox.x; x < kNeighborBox.Right(); ++x) {
+        const bool inside =
+            kClipBox.Contains({static_cast<int16_t>(x), static_cast<int16_t>(y), 1, 1});
+        CHECK(pixels[y * 20 + x] == (inside ? 0xf800 : 0x07e0));
+      }
+    }
+  }
+  return true;
+}
+
+bool ImagePlaceholdersIdsAndStyles() {
+  FrameStorage frame;
+  const uint16_t pixel = 0xffff;
+  const auto surface = SurfaceView::FromRgb565(&pixel, 1, 1, 1);
+  uint32_t label_id = 0;
+  int image_draws = 0;
+  const StyleHooks styles{.user_data = &image_draws,
+                          .draw_image = [](Canvas& canvas, WidgetId id, const Rect& rect,
+                                           const ImageProps&, const Theme& theme, void* data) {
+                            ++*static_cast<int*>(data);
+                            canvas.FillRect(SubDrawId(id, 0), rect, theme.accent);
+                          }};
+  for (const bool loaded : {false, true}) {
+    frame.list.Clear();
+    PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen, .styles = &styles});
+    const auto image = page.Image({.surface = loaded ? surface : SurfaceView{}});
+    CHECK(image.Empty() == !loaded);
+    CHECK(SameRect(page.Image({.width = 5, .height = 6}),
+                   {0, static_cast<int16_t>(loaded ? 9 : 0), 5, 6}));
+    CHECK(page.Image({.surface = surface, .opacity = 0, .width = 2, .height = 3}).height == 3);
+    CHECK(page.Image({.surface = surface, .src_rect = {2, 2, 1, 1}, .width = 2, .height = 3})
+              .height == 3);
+    page.Label({.text = "A"});
+    CHECK(frame.list.Count() == (loaded ? 2 : 1) && page.Diagnostics().dropped_cmds == 0);
+    if (loaded) {
+      CHECK(frame.commands[0].type == CmdType::kFillRect && frame.commands[1].id == label_id);
+    } else {
+      label_id = frame.commands[0].id;
+    }
+  }
+  CHECK(image_draws == 1);
+  return true;
+}
+
+bool CardNineSlicePriorityAndFailures() {
+  constexpr WidgetId kCard = 313030514;
+  static_assert(SubDrawId(kCard, 0) == std::numeric_limits<uint32_t>::max());
+  constexpr uint32_t kBase = std::numeric_limits<uint32_t>::max() - 8u;
+  const uint16_t pixels[36]{};
+  const auto surface = SurfaceView::FromRgb565(pixels, 6, 6, 6);
+  NineSliceSurface instance{
+      .surface = surface, .src_rect = {-1, -1, 5, 5}, .insets = {1, 1, 1, 1}, .content_version = 7};
+  NineSliceSurface selected{.surface = surface, .insets = {1, 1, 1, 1}, .content_version = 8};
+  NineSliceSurface invalid{};
+  Theme theme{.card_background = &selected};
+  StyleHooks styles{
+      .draw_card = [](Canvas& canvas, WidgetId id, const Rect& rect, const Theme& used, void*) {
+        canvas.FillRect(SubDrawId(id, 0), rect, used.accent);
+      }};
+  FrameStorage frame;
+  const auto draw = [&](const NineSliceSurface* skin, const StyleHooks* custom) {
+    frame.list.Clear();
+    PageBuilder page({.canvas = &frame.canvas,
+                      .viewport = kScreen,
+                      .z_layer = 4,
+                      .theme = &theme,
+                      .styles = custom});
+    Rect child;
+    page.Card({.id = kCard, .padding = 2, .width = 20, .height = 20, .background = skin},
+              [&] { child = page.Label({.height = 4}); });
+    return SameRect(child, {2, 2, 16, 4}) ? page.Diagnostics().dropped_cmds : 99u;
+  };
+  CHECK(draw(&instance, &styles) == 0 && frame.list.Count() == 9);
+  const auto* center = frame.list.FindById(kBase + 4);
+  CHECK(center != nullptr && center->z_layer == 4 && center->content_version == 7 &&
+        center->payload.blit_surface.src.width == 2 &&
+        center->payload.blit_surface.src.height == 2);
+  CHECK(frame.list.FindById(std::numeric_limits<uint32_t>::max()) != nullptr);
+  CHECK(draw(&invalid, &styles) == 0 && frame.list.Count() == 1 &&
+        frame.commands[0].type == CmdType::kFillRect);
+  CHECK(draw(nullptr, nullptr) == 0 && frame.list.Count() == 9 &&
+        frame.commands[0].content_version == 8);
+  theme.card_background = &invalid;
+  CHECK(draw(nullptr, nullptr) == 0 && frame.list.Count() == 1 &&
+        frame.commands[0].type == CmdType::kRoundRect);
+  instance.opacity = 0;
+  CHECK(draw(&instance, &styles) == 0 && frame.list.Count() == 0);
+  instance.opacity = 255;
+  instance.src_rect = {10, 10, 2, 2};
+  CHECK(draw(&instance, &styles) == 0 && frame.list.Count() == 0);
+  instance.src_rect = {};
+  instance.insets.left = -1;
+  CHECK(draw(&instance, &styles) == 1 && frame.list.Count() == 0);
+  instance.insets.left = 1;
+  DrawCmd one[1]{};
+  DisplayList tiny(one, std::size(one));
+  Canvas canvas(tiny, kScreen);
+  PageBuilder full({.canvas = &canvas, .viewport = kScreen});
+  Rect child;
+  full.Card({.id = kCard, .padding = 2, .width = 20, .height = 20, .background = &instance},
+            [&] { child = full.Label({.id = 2, .text = "A", .height = 8}); });
+  CHECK(SameRect(child, {2, 2, 16, 8}) && full.Diagnostics().dropped_cmds == 1 &&
+        tiny.Count() == 1 && one[0].id == SubDrawId(2, 0));
+  PageBuilder no_space({.canvas = &canvas, .viewport = kScreen});
+  no_space.Card({.id = kCard, .padding = 2, .width = 20, .height = 20, .background = &instance},
+                [&] { child = no_space.Label({.height = 8}); });
+  CHECK(SameRect(child, {2, 2, 16, 8}) && no_space.Diagnostics().dropped_cmds == 1 &&
+        tiny.Count() == 1 && one[0].id == SubDrawId(2, 0));
+  return true;
+}
+
+#if MCUI_RENDER_TTF
+bool TtfRolePriorityAndFallback() {
+  const auto& data = mcui::examples::kMediaFont;
+  TtfFont title, body, caption, invalid;
+  CHECK(title.Init(data, sizeof(data), 1) && body.Init(data, sizeof(data), 2) &&
+        caption.Init(data, sizeof(data), 3));
+  constexpr Glyph kGlyph{'A', 1, 1, 0, 0, 8, 0};
+  constexpr uint8_t kInk = 0x80;
+  const BitmapFont bitmap{.line_height = 9,
+                          .bpp = FontBpp::k1Bit,
+                          .glyphs = &kGlyph,
+                          .glyph_count = 1,
+                          .bitmap_data = &kInk,
+                          .bitmap_size = 1};
+  Theme theme{.title_font = &bitmap,
+              .body_font = &bitmap,
+              .caption_font = &bitmap,
+              .title_ttf = &title,
+              .body_ttf = &body,
+              .caption_ttf = &caption,
+              .title_ttf_size = 19.21f,
+              .body_ttf_size = 15.1f,
+              .caption_ttf_size = 11.6f};
+  FrameStorage frame;
+  Rect rect;
+  const auto label = [&](TextRole role) -> const DrawCmd* {
+    frame.list.Clear();
+    PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen, .theme = &theme});
+    rect = page.Label({.id = 1, .text = "A", .role = role});
+    return frame.list.FindById(SubDrawId(1, 0));
+  };
+  const auto uses_ttf = [&](TextRole role, const TtfFont& font, uint16_t size_x4) {
+    const auto* cmd = label(role);
+    return cmd != nullptr && cmd->type == CmdType::kTtfText &&
+           cmd->payload.ttf_text.font == &font && cmd->payload.ttf_text.size_px_x4 == size_x4 &&
+           rect.height == font.Metrics(size_x4 * 0.25f).line_height + 4;
+  };
+  const auto uses_bitmap = [&](TextRole role) {
+    const auto* cmd = label(role);
+    return cmd != nullptr && cmd->type == CmdType::kText && cmd->payload.text.font == &bitmap &&
+           rect.height == 13;
+  };
+  CHECK(uses_ttf(TextRole::kTitle, title, 77) && uses_ttf(TextRole::kBody, body, 60) &&
+        uses_ttf(TextRole::kCaption, caption, 46));
+  theme.caption_ttf = &invalid;
+  CHECK(uses_bitmap(TextRole::kCaption));
+  theme.caption_font = nullptr;
+  CHECK(uses_ttf(TextRole::kCaption, body, 46));
+  for (const float invalid_size : {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN(),
+                                   std::numeric_limits<float>::infinity()}) {
+    theme.title_ttf_size = theme.body_ttf_size = theme.caption_ttf_size = invalid_size;
+    CHECK(uses_bitmap(TextRole::kTitle) && uses_bitmap(TextRole::kBody) &&
+          uses_bitmap(TextRole::kCaption));
+  }
+  theme.body_ttf = &invalid;
+  theme.body_ttf_size = 14;
+  CHECK(uses_bitmap(TextRole::kBody));
+  theme.body_font = nullptr;
+  const auto* builtin = label(TextRole::kBody);
+  CHECK(builtin != nullptr && builtin->type == CmdType::kText &&
+        builtin->payload.text.font == nullptr && rect.height == 11);
+  return true;
+}
+
+bool TtfLayoutAndPixelReplay() {
+  const auto& data = mcui::examples::kMediaFont;
+  TtfFont font;
+  CHECK(font.Init(data, sizeof(data), 1));
+  Theme theme{.padding = 4, .gap = 2, .body_ttf = &font, .caption_ttf_size = 12};
+  constexpr char kMulti[] = "AB\r\nCD\nEF";
+  constexpr char kButton[] = "ABC";
+  constexpr char kSegment[] = "DEF";
+  constexpr char kLong[] = "ABCDEFGHIJKLMNOPQRSTUVWXY";
+  const char* options[] = {kSegment};
+  FrameStorage frame;
+  PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen, .theme = &theme});
+  const auto label = page.Label({.id = 1,
+                                 .text = kMulti,
+                                 .width = 90,
+                                 .max_lines = 2,
+                                 .line_spacing = 2,
+                                 .wrap = true,
+                                 .ellipsis = true});
+  page.Button({.id = 2, .label = kButton});
+  page.SegmentedControl({.id = 3, .options = options, .option_count = 1});
+  page.ListItem({.id = 4, .title = kLong, .subtitle = "AB", .trailing_text = "CD"});
+  page.Label({.id = 5, .text = "               ", .width = 15, .wrap = true});
+  CHECK(page.Diagnostics().dropped_cmds == 0);
+  const int line_height = font.Metrics(14).line_height;
+  CHECK(label.height == 2 * line_height + 6);
+  DrawIdGen ids;
+  const auto* first = frame.list.FindById(ids.Id(SubDrawId(1, 0)));
+  const auto* second = frame.list.FindById(ids.Id(SubDrawId(1, 0), 1));
+  CHECK(first != nullptr && second != nullptr && first->type == CmdType::kTtfText &&
+        second->type == CmdType::kTtfText);
+  CHECK(first->payload.ttf_text.utf8 == kMulti && first->payload.ttf_text.text_len == 2 &&
+        second->payload.ttf_text.utf8 == kMulti + 4 &&
+        second->payload.ttf_text.ellipsis_dots == 3 &&
+        second->payload.ttf_text.origin.y - first->payload.ttf_text.origin.y == line_height + 2);
+  const auto* button = frame.list.FindById(SubDrawId(2, 2));
+  const auto* segment = frame.list.FindById(SubDrawId(3, 3));
+  const auto* item = frame.list.FindById(SubDrawId(4, 2));
+  CHECK(button != nullptr && button->type == CmdType::kTtfText &&
+        button->payload.ttf_text.utf8 == kButton);
+  CHECK(segment != nullptr && segment->type == CmdType::kTtfText &&
+        segment->payload.ttf_text.utf8 == kSegment);
+  CHECK(item != nullptr && item->type == CmdType::kTtfText &&
+        item->payload.ttf_text.utf8 == kLong && item->payload.ttf_text.text_len == 25);
+  for (uint32_t slot : {3u, 4u}) {
+    const auto* cmd = frame.list.FindById(SubDrawId(4, slot));
+    CHECK(cmd != nullptr && cmd->type == CmdType::kTtfText &&
+          cmd->payload.ttf_text.size_px_x4 == 48);
+  }
+  CHECK(frame.list.FindById(SubDrawId(5, 0)) == nullptr &&
+        frame.list.FindById(ids.Id(SubDrawId(5, 0))) == nullptr);
+
+  std::array<TtfGlyphSlot, 64> slots{};
+  std::array<uint8_t, 64 * 24 * 24> atlas{};
+  std::array<uint8_t, 24 * 1024> scratch{};
+  TtfGlyphCache cache(slots.data(), slots.size(), atlas.data(), atlas.size(), 24, 24);
+  SoftwareRasterizer rasterizer;
+  rasterizer.SetTtfCache(&cache, {scratch.data(), scratch.size()});
+  std::array<uint16_t, kScreen.Area()> with_text{}, backgrounds{};
+  const Surface target{with_text.data(), kScreen.width, kScreen.height, kScreen.width};
+  const Surface base{backgrounds.data(), kScreen.width, kScreen.height, kScreen.width};
+  DrawCmd base_commands[8]{};
+  DisplayList base_list(base_commands, std::size(base_commands));
+  for (std::size_t i = 0; i < frame.list.Count(); ++i) {
+    const auto& cmd = frame.commands[i];
+    if (cmd.type != CmdType::kTtfText) {
+      CHECK(base_list.Push(cmd));
+    }
+  }
+  CHECK(RenderToSurface(rasterizer, base, base_list, theme.bg) == RenderStatus::kOk);
+  CHECK(RenderToSurface(rasterizer, target, frame.list, theme.bg) == RenderStatus::kOk);
+  for (const DrawCmd* cmd : {first, second, button, segment, item}) {
+    const Rect region = cmd->bounds.Intersect(cmd->clip).Intersect(kScreen);
+    int changed = 0;
+    for (int y = region.y; y < region.Bottom(); ++y) {
+      for (int x = region.x; x < region.Right(); ++x) {
+        const int index = y * kScreen.width + x;
+        changed += with_text[index] != backgrounds[index];
+      }
+    }
+    CHECK(changed > 0);
+  }
+  return true;
+}
+#endif
 }
 
 bool RunTests() {
+#if MCUI_RENDER_TTF
+  if (!TtfRolePriorityAndFallback() || !TtfLayoutAndPixelReplay()) {
+    return false;
+  }
+#endif
   const Theme dark = DefaultDarkTheme();
   const Theme light = DefaultLightTheme();
   return ScopedThemesRestoreAndSetContainerDefaults() &&
@@ -1692,9 +2271,8 @@ bool RunTests() {
          CustomInteractiveRoutesTouchAndSkipsUnusedSlots() &&
          CustomInteractiveIsolatesClipAndLayer() &&
          CustomInteractiveScrollFollowsKeyboardAndEncoder() &&
-         CustomInteractiveScrollCancelsPointerPress() &&
-         PageDrawIdsAreStableAndUnique() && ScrollViewClipsDrawingAndTouch() &&
-         ScrollViewTracksRealDragThroughDirectionChanges() &&
+         CustomInteractiveScrollCancelsPointerPress() && PageDrawIdsAreStableAndUnique() &&
+         ScrollViewClipsDrawingAndTouch() && ScrollViewTracksRealDragThroughDirectionChanges() &&
          ScrollViewFollowsKeyboardAndEncoder() && HorizontalScrollAndWideLogicalPlacement() &&
          IconsAndListItemsUseDefaultsAndHooks() && StudioThemeTokens() &&
          StudioButtonAndCardStyles() && ButtonPillFocusAndHoldProgress() &&
@@ -1704,5 +2282,9 @@ bool RunTests() {
          SegmentedControlInteractionAndStyle(light, false) &&
          SegmentedControlBoundariesAndStyleHook() && MotionScopesRestoreAndSkipDisabledSlots() &&
          WidgetsAnimateFromFirstFrameAndSettle() && MotionSnapsDuringDragAndWhenDisabled() &&
-         MotionDrawingClampsInvalidPositions() && CaptionFontAndListItemLineGap();
+         MotionDrawingClampsInvalidPositions() && CaptionFontAndListItemLineGap() &&
+         LabelWrapAlignmentAndEllipsis() && LabelHorizontalSizingAndScroll() &&
+         LabelChunksFontFallbackAndFailures() && SingleLineWidgetText() &&
+         ImageFitBoundsAndClipping() && ImagePlaceholdersIdsAndStyles() &&
+         CardNineSlicePriorityAndFailures();
 }
