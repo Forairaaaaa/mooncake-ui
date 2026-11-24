@@ -91,12 +91,12 @@ mooncake-ui/
 ├── library.json                  # PlatformIO 库清单
 ├── docs/
 │   ├── ARCHITECTURE.md           # 本文档 (现行三层架构基线)
-│   ├── L1_ARCHITECTURE.md        # L1 渲染引擎深度架构手册 (v1.5 基线，含 Spec 13–24)
+│   ├── L1_ARCHITECTURE.md        # L1 渲染引擎深度架构手册 (v1.5 基线，含 Spec 13–25)
 │   ├── DESIGN_SYSTEM.md          # Balanced Studio 审美规范与 Impeccable 视觉验收规矩
 │   ├── DEVELOPMENT.md            # 本机测试、WASM、OrbStack Docker 与烧录指南
 │   ├── SPEC_PROTOCOL.md          # 跨模型 Spec 协作协议
 │   └── specs/
-│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–24)
+│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–25)
 ├── include/mooncake_ui/          # render/ (22), core/ (9), kit/ (3)
 ├── src/                          # render/ (22), core/ (8), kit/ (3)
 ├── third_party/                  # stb/ (MIT/PD), pngdec/ (Apache-2.0+Zlib), jpegdec/ & animatedgif/ (Apache-2.0) + 逐文件许可清单

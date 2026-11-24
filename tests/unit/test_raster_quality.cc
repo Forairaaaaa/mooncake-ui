@@ -5,6 +5,7 @@
 #include <iostream>
 #include <limits>
 #include <numbers>
+#include <vector>
 
 #include "headless_backend.h"
 #include "mooncake_ui/render/canvas.h"
@@ -120,6 +121,229 @@ class IconClip : public IMaskSpanProvider {
     return y == 3 ? Span{3, 9} : Span{};
   }
 };
+
+void DrawArcReference(const Surface& target, Rect clip, Point origin, const DrawCmd& cmd,
+                      const IMaskSpanProvider* mask) {
+  const auto& arc = cmd.payload.arc;
+  clip = clip.Intersect(cmd.bounds).Intersect({origin.x, origin.y, target.width, target.height});
+  if (cmd.alpha_mask != nullptr) {
+    clip = clip.Intersect(cmd.clip);
+  }
+
+  constexpr int kFullTurn = 3600;
+  constexpr float kPi = std::numbers::pi_v<float>;
+  constexpr float kRadiansPerTenthDegree = kPi / 1800.0f;
+  const int delta = arc.end_deg_10 - arc.start_deg_10;
+  const bool full = std::abs(delta) >= kFullTurn;
+  const int sweep = (delta % kFullTurn + kFullTurn) % kFullTurn;
+  const int start = (arc.start_deg_10 % kFullTurn + kFullTurn) % kFullTurn;
+  const float half_sweep = sweep * (0.5f * kRadiansPerTenthDegree);
+  float middle_angle = start * kRadiansPerTenthDegree + half_sweep;
+  if (middle_angle > kPi) {
+    middle_angle -= 2.0f * kPi;
+  }
+  const float radius = arc.radius;
+  const float half_thickness = arc.thickness * 0.5f;
+  const float outer = radius + half_thickness + 0.5f;
+  const float inner = std::max(0.0f, radius - half_thickness - 0.5f);
+  const auto distance = [&](float x, float y) {
+    const float dx = x - arc.center.x;
+    const float dy = y - arc.center.y;
+    const float distance_squared = dx * dx + dy * dy;
+    if (distance_squared < inner * inner || distance_squared > outer * outer) {
+      return 0.5f;
+    }
+    const float r = std::sqrt(distance_squared);
+    const float radial_distance = std::abs(r - radius) - half_thickness;
+    if (full || radial_distance >= 0.5f) {
+      return radial_distance;
+    }
+    const float angle = std::abs(std::atan2(dy, dx) - middle_angle);
+    const float offset = std::min(angle, 2.0f * kPi - angle);
+    return std::max(radial_distance, (offset - half_sweep) * r);
+  };
+  const auto zero_mask = [&](int x, int y) {
+    if (cmd.alpha_mask == nullptr) {
+      return false;
+    }
+    const auto& alpha = *cmd.alpha_mask;
+    const int sx = x - alpha.origin.x;
+    const int sy = y - alpha.origin.y;
+    return sx < 0 || sy < 0 || sx >= alpha.mask.width || sy >= alpha.mask.height ||
+           alpha.mask.RowBytes(static_cast<int16_t>(sy))[sx] == 0;
+  };
+  SoftwareRasterizer rasterizer;
+  DrawCmd pixel = cmd;
+  pixel.type = CmdType::kFillRect;
+  for (int y = clip.y; y < clip.y + clip.height; ++y) {
+    int first = clip.x;
+    int last = clip.x + clip.width;
+    if (mask != nullptr) {
+      const Span span = mask->RowSpan(static_cast<int16_t>(y));
+      first = std::max<int>(first, span.x_min);
+      last = std::min<int>(last, span.x_max);
+    }
+    for (int x = first; x < last; ++x) {
+      const float sdf = distance(x + 0.5f, y + 0.5f);
+      const int coverage = static_cast<int>(std::clamp(0.5f - sdf, 0.0f, 1.0f) * 255.0f + 0.5f);
+      if (coverage == 0 && !zero_mask(x, y)) {
+        continue;
+      }
+      pixel.bounds = {static_cast<int16_t>(x), static_cast<int16_t>(y), 1, 1};
+      pixel.color.a = static_cast<uint8_t>((cmd.color.a * coverage + 127) / 255);
+      rasterizer.Draw(target, origin, clip, pixel, nullptr);
+    }
+  }
+}
+
+template <typename Pixel>
+bool ArcMatchesReference(Rect view, Rect clip, const DrawCmd& cmd, PixelFormat format,
+                         Pixel background, const IMaskSpanProvider* mask = nullptr,
+                         bool tiled = false) {
+  const int stride = view.width + 2;
+  std::vector<Pixel> actual(stride * view.height, background);
+  auto expected = actual;
+  const auto surface = [&](Pixel* pixels) {
+    return Surface::FromBytes(pixels, view.width, view.height,
+                              stride * static_cast<int>(sizeof(Pixel)), format);
+  };
+  const Surface target = surface(actual.data());
+  const Point origin{view.x, view.y};
+  SoftwareRasterizer rasterizer;
+  if (tiled) {
+    constexpr int kTileWidth = 137;
+    constexpr int kStripRows = 31;
+    for (int y = 0; y < view.height; y += kStripRows) {
+      for (int x = 0; x < view.width; x += kTileWidth) {
+        const Rect tile{static_cast<int16_t>(x), static_cast<int16_t>(y),
+                        static_cast<int16_t>(std::min(kTileWidth, view.width - x)),
+                        static_cast<int16_t>(std::min(kStripRows, view.height - y))};
+        rasterizer.Draw(target.SubSurface(tile),
+                        {static_cast<int16_t>(origin.x + x), static_cast<int16_t>(origin.y + y)},
+                        clip, cmd, mask);
+      }
+    }
+  } else {
+    rasterizer.Draw(target, origin, clip, cmd, mask);
+  }
+  DrawArcReference(surface(expected.data()), clip, origin, cmd, mask);
+  CHECK(std::memcmp(actual.data(), expected.data(), actual.size() * sizeof(Pixel)) == 0);
+  return true;
+}
+
+class RoundScreenClip final : public IMaskSpanProvider {
+ public:
+  static constexpr int16_t kSize = 466;
+
+  Span RowSpan(int16_t y) const override {
+    if (y < 0 || y >= kSize) {
+      return {};
+    }
+    const int dy = 2 * y + 1 - kSize;
+    const int extent = static_cast<int>(std::sqrt(kSize * kSize - dy * dy));
+    const auto first = static_cast<int16_t>((kSize - extent) / 2);
+    return {first, static_cast<int16_t>(kSize - first)};
+  }
+};
+
+bool ArcScanlinesMatchOnRoundScreen() {
+  constexpr Rect kScreen{0, 0, RoundScreenClip::kSize, RoundScreenClip::kSize};
+  const RoundScreenClip mask;
+  const IMaskSpanProvider* masks[]{nullptr, &mask};
+  DrawCmd commands[2]{};
+  DisplayList list(commands, 2);
+  Canvas canvas(list, kScreen);
+  CHECK(canvas.Arc(1, {233, 233}, 224, 2, 0, 3600, kWhite));
+  CHECK(canvas.Arc(2, {233, 233}, 224, 2, 450, 2250, Color::FromHex(0xdea672, 171)));
+  for (const auto& cmd : commands) {
+    for (const auto format : {PixelFormat::kRgb565, PixelFormat::kRgb565Swapped}) {
+      for (const auto* span : masks) {
+        CHECK(ArcMatchesReference(kScreen, kScreen, cmd, format, kBlue565, span));
+        CHECK(ArcMatchesReference(kScreen, kScreen, cmd, format, kBlue565, span, true));
+      }
+    }
+  }
+  return true;
+}
+
+bool ArcScanlinesMatchAtGeometryLimits() {
+  constexpr auto kMaxExtent = std::numeric_limits<int16_t>::max();
+  constexpr auto kMinCoord = std::numeric_limits<int16_t>::min();
+  const auto check = [&](Rect view, Point center, int16_t radius, int16_t thickness) {
+    DrawCmd cmd{.type = CmdType::kArc,
+                .bounds = view,
+                .color = kWhite,
+                .payload = {.arc = {center, radius, thickness, 0, 3600}}};
+    CHECK(ArcMatchesReference(view, view, cmd, PixelFormat::kAlpha8, uint8_t{33}));
+    cmd.payload.arc.start_deg_10 = 2700;
+    cmd.payload.arc.end_deg_10 = 1900;
+    CHECK(ArcMatchesReference(view, view, cmd, PixelFormat::kAlpha8, uint8_t{33}));
+    return true;
+  };
+  constexpr int16_t kRadii[]{0, 1, 2, 3};
+  constexpr int16_t kThicknesses[]{1, 2, 5, 12};
+  for (const int16_t radius : kRadii) {
+    for (const int16_t thickness : kThicknesses) {
+      CHECK(check(kView, {16, 16}, radius, thickness));
+    }
+  }
+  CHECK(check(kView, {-10, 5}, 15, 3));
+  CHECK(check(kView, {32760, 32760}, 30, 2));
+  CHECK(check(kView, {32760, 32760}, kMaxExtent, kMaxExtent));
+  CHECK(check(kView, {16, -32760}, kMaxExtent, 1));
+  CHECK(check({-32768, -32768, 32, 32}, {kMinCoord, kMinCoord}, kMaxExtent, kMaxExtent));
+  CHECK(check({32735, 32735, 32, 32}, {32760, 32760}, 12, 2));
+  return true;
+}
+
+bool ArcScanlinesMatchAcrossPaintModes() {
+  constexpr Rect kClip{2, 2, 27, 25};
+  constexpr int16_t kMaskWidth = 17;
+  constexpr int16_t kMaskHeight = 19;
+  constexpr int16_t kMaskStride = 20;
+  std::array<uint8_t, kMaskStride * kMaskHeight> alpha{};
+  constexpr uint8_t kLevels[]{0, 19, 128, 239, 255};
+  for (std::size_t i = 0; i < alpha.size(); ++i) {
+    alpha[i] = kLevels[i % std::size(kLevels)];
+  }
+  const AlphaMaskDesc alpha_mask{
+      SurfaceView::FromAlpha8(alpha.data(), kMaskWidth, kMaskHeight, kMaskStride), {4, 2}};
+  const IconClip span_mask;
+  const IMaskSpanProvider* masks[]{nullptr, &span_mask};
+  const AlphaMaskDesc* alpha_masks[]{nullptr, &alpha_mask};
+  constexpr BlendMode kModes[]{BlendMode::kSrcOver, BlendMode::kSrc,
+#if MCUI_RENDER_EFFECTS
+                               BlendMode::kAdd, BlendMode::kMultiply, BlendMode::kScreen,
+                               BlendMode::kDstIn, BlendMode::kSrcIn,
+#endif
+  };
+  DrawCmd cmd{.type = CmdType::kArc,
+              .bounds = kView,
+              .clip = {3, 1, 25, 28},
+              .color = Color::FromHex(0xa8f53d, 193),
+              .payload = {.arc = {{13, 12}, 10, 3, 0, 3600}}};
+  for (const int16_t end : {int16_t{3600}, int16_t{2400}}) {
+    cmd.payload.arc.end_deg_10 = end;
+    for (const BlendMode mode : kModes) {
+      cmd.blend_mode = mode;
+      for (const bool dither : {false, true}) {
+        cmd.dither = dither;
+        for (const auto* alpha_desc : alpha_masks) {
+          cmd.alpha_mask = alpha_desc;
+          for (const auto* span : masks) {
+            CHECK(ArcMatchesReference(kView, kClip, cmd, PixelFormat::kRgb565, kBlue565, span));
+            CHECK(ArcMatchesReference(kView, kClip, cmd, PixelFormat::kRgb565Swapped,
+                                      uint16_t{0x1f00}, span));
+            CHECK(ArcMatchesReference(kView, kClip, cmd, PixelFormat::kArgb8888,
+                                      uint32_t{0xba75634a}, span));
+            CHECK(ArcMatchesReference(kView, kClip, cmd, PixelFormat::kAlpha8, uint8_t{93}, span));
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
 
 uint16_t Encode(uint16_t pixel, PixelFormat format) {
   return format == PixelFormat::kRgb565 ? pixel
@@ -429,7 +653,9 @@ bool DitherIsAnchoredToDeviceCoordinates(PixelFormat format) {
 
 bool RunTests() {
   return AntialiasesLinesAndRoundCaps() && AntialiasesRoundedCornersAndBorderTransitions() &&
-         AntialiasesArcRadiusAndAngularEnds() && BlendsPackedMasksExactly(PixelFormat::kRgb565) &&
+         AntialiasesArcRadiusAndAngularEnds() && ArcScanlinesMatchOnRoundScreen() &&
+         ArcScanlinesMatchAtGeometryLimits() && ArcScanlinesMatchAcrossPaintModes() &&
+         BlendsPackedMasksExactly(PixelFormat::kRgb565) &&
          BlendsPackedMasksExactly(PixelFormat::kRgb565Swapped) &&
          RejectsInvalidMasksAndComparesPayloadFields() && RenderModesMatch(PixelFormat::kRgb565) &&
          RenderModesMatch(PixelFormat::kRgb565Swapped) &&

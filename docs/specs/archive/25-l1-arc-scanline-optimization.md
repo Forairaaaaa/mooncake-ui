@@ -1,7 +1,7 @@
 # Spec 25: L1 `DrawArc` 逐行环带区间优化与示例帧时拆解
 
 * **Spec 编号**：25
-* **状态**：`Ready`
+* **状态**：`Accepted`
 * **所属 Phase**：L1 Hot-Path Optimization（v1.5）
 * **前置阅读**：`AGENTS.md`、`docs/SPEC_PROTOCOL.md`、`docs/L1_ARCHITECTURE.md`（v1.5 基线）、`src/render/software_rasterizer.cc`、`tests/unit/test_raster_quality.cc`、`examples/esp_idf_m5unified/main/main.cc`
 * **依赖的已验收 Spec**：Spec 22（光栅热路径优化基线）
@@ -95,3 +95,5 @@
 
 * **2026-11-23（Architect 起草并冻结 `Ready`）**：
   * 吸收 M5Stack StopWatch（C152）实机集成反馈，冻结 `DrawArc` 逐行环带区间优化与 `esp_idf_m5unified` 帧时拆解方案；异步双条带/TE 范式另行记入 `docs/AI_REFERENCE_BACKLOG.md`。
+* **2026-11-23（Architect 验收 `Accepted` 并归档）**：
+  * ALL OFF 12/12、ALL ON 16/16、ASan+UBSan、`nm -u` 0 隐式堆符号、Docker ESP-IDF v5.4 `esp32` 零警告与 `466×466 r=224 w=2` 15.20×–16.26× 提速（逐字节一致）全部通过；归档至 `docs/specs/archive/25-l1-arc-scanline-optimization.md`。

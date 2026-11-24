@@ -537,7 +537,7 @@ void DrawLine(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
 template <bool Legacy>
 void DrawArc(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
   const auto& arc = cmd.payload.arc;
-  if (arc.radius < 0 || arc.thickness <= 0) {
+  if (arc.radius < 0 || arc.thickness <= 0 || area.SkipsColor(cmd.color)) {
     return;
   }
   constexpr int kFullTurn = 3600;
@@ -556,11 +556,24 @@ void DrawArc(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
   const float half_thickness = arc.thickness * 0.5f;
   const float outer = radius + half_thickness + 0.5f;
   const float inner = std::max(0.0f, radius - half_thickness - 0.5f);
-  DrawAntialiasedShape(area, cmd.color, [&](float x, float y) {
-    const float dx = x - arc.center.x;
-    const float dy = y - arc.center.y;
+  const float cx = static_cast<float>(arc.center.x);
+  const float cy = static_cast<float>(arc.center.y);
+  const auto clamp_to_int = [](float value, int first, int last) {
+    return static_cast<int>(std::clamp<float>(value, first, last));
+  };
+  const Rect& clip = area.clip;
+  const int clip_bottom = clip.y + clip.height;
+  const int top = clamp_to_int(std::floor(cy - outer - 0.5f), clip.y, clip_bottom);
+  const int bottom = clamp_to_int(std::ceil(cy + outer + 0.5f) + 1.0f, clip.y, clip_bottom);
+  if (top >= bottom) {
+    return;
+  }
+
+  const float outer2 = outer * outer;
+  const float inner2 = inner * inner;
+  const auto distance = [&](float dx, float dy) {
     const float distance_squared = dx * dx + dy * dy;
-    if (distance_squared < inner * inner || distance_squared > outer * outer) {
+    if (distance_squared < inner2 || distance_squared > outer2) {
       return 0.5f;
     }
     const float r = std::sqrt(distance_squared);
@@ -571,7 +584,41 @@ void DrawArc(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
     const float angle = std::abs(std::atan2(dy, dx) - middle_angle);
     const float offset = std::min(angle, 2.0f * kPi - angle);
     return std::max(radial_distance, (offset - half_sweep) * r);
-  });
+  };
+  const auto draw_row = [&](auto* pixels, int first, int last, int y) {
+    const float dy = y + 0.5f - cy;
+    const float dy2 = dy * dy;
+    if (dy2 > outer2) {
+      return;
+    }
+    const float outer_dx = std::sqrt(outer2 - dy2);
+    const int span_first = clamp_to_int(std::floor(cx - outer_dx - 0.5f) - 1.0f, first, last);
+    const int span_last = clamp_to_int(std::ceil(cx + outer_dx - 0.5f) + 1.0f, first, last);
+    if (span_first >= span_last) {
+      return;
+    }
+
+    const auto paint = [&](int begin, int end) {
+      for (int x = begin; x < end; ++x) {
+        const uint8_t coverage = Coverage(distance(x + 0.5f - cx, dy));
+        if (Legacy || coverage != 0) {
+          area.PutColor(pixels, x - first, x, y, WithCoverage(cmd.color, coverage));
+        }
+      }
+    };
+    if (dy2 < inner2) {
+      const float inner_dx = std::sqrt(inner2 - dy2);
+      const int hole_first = clamp_to_int(std::ceil(cx - inner_dx + 0.5f), span_first, span_last);
+      const int hole_last = clamp_to_int(std::floor(cx + inner_dx - 0.5f), span_first, span_last);
+      if (hole_first < hole_last) {
+        paint(span_first, hole_first);
+        paint(hole_last, span_last);
+        return;
+      }
+    }
+    paint(span_first, span_last);
+  };
+  area.VisitRows(clip.x, top, clip.x + clip.width, bottom, draw_row);
 }
 
 template <bool Legacy>

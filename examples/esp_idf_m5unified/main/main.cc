@@ -29,6 +29,47 @@ constexpr char kTag[] = "mooncake_ui";
 constexpr int16_t kStripRows = 32;
 constexpr uint32_t kInternalRam = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
 
+class TimedBackend final : public render::IDisplayBackend {
+ public:
+  explicit TimedBackend(render::IDisplayBackend& backend) : backend_(backend) {}
+
+  render::DisplayCaps Caps() const override { return backend_.Caps(); }
+
+  void BeginFrame(const Rect& area) override {
+    Measure(present_wait_us_, [&] { backend_.BeginFrame(area); });
+  }
+
+  void WaitSurfaceReady(const render::Surface& surface) override {
+    Measure(present_wait_us_, [&] { backend_.WaitSurfaceReady(surface); });
+  }
+
+  void Present(const Rect& area, const render::Surface& surface) override {
+    Measure(present_wait_us_, [&] { backend_.Present(area, surface); });
+  }
+
+  void EndFrame() override { Measure(end_frame_us_, [&] { backend_.EndFrame(); }); }
+
+  void Reset() {
+    present_wait_us_ = 0;
+    end_frame_us_ = 0;
+  }
+
+  int64_t present_wait_us() const { return present_wait_us_; }
+  int64_t end_frame_us() const { return end_frame_us_; }
+
+ private:
+  template <typename Call>
+  static void Measure(int64_t& elapsed_us, const Call& call) {
+    const int64_t start_us = esp_timer_get_time();
+    call();
+    elapsed_us += esp_timer_get_time() - start_us;
+  }
+
+  render::IDisplayBackend& backend_;
+  int64_t present_wait_us_ = 0;
+  int64_t end_frame_us_ = 0;
+};
+
 }  // namespace
 
 extern "C" void app_main(void) {
@@ -51,7 +92,9 @@ extern "C" void app_main(void) {
   }
 
   // A synchronous push consumes each tile before the compositor reuses the strip.
-  mcui::backend::M5GfxBackend backend(M5.Display, {.use_dma = false, .byte_swap_565 = true});
+  mcui::backend::M5GfxBackend display_backend(M5.Display,
+                                             {.use_dma = false, .byte_swap_565 = true});
+  TimedBackend backend(display_backend);
   render::SoftwareRasterizer rasterizer;
   static std::array<render::DrawCmd, 32> previous{};
   static std::array<render::DrawCmd, 32> current{};
@@ -84,11 +127,15 @@ extern "C" void app_main(void) {
     page.HandleKey(M5.BtnA, KeyCode::kLeft, now_ms);
     page.HandleKey(M5.BtnC, KeyCode::kRight, now_ms);
 
+    backend.Reset();
     const int64_t start_us = esp_timer_get_time();
     page.Draw(list, telemetry, now_ms);
     telemetry.frame = compositor.RenderFrame(list);
     const int64_t end_us = esp_timer_get_time();
-    telemetry.render_us = end_us - start_us;
+    const int64_t total_us = end_us - start_us;
+    const int64_t present_wait_us = backend.present_wait_us();
+    const int64_t end_frame_us = backend.end_frame_us();
+    telemetry.render_us = total_us - std::min(total_us, present_wait_us + end_frame_us);
     telemetry.dirty_ratio = 100.0 * telemetry.frame.dirty_pixels / screen.Area();
     ++frames;
 
@@ -96,9 +143,11 @@ extern "C" void app_main(void) {
     if (elapsed_us >= 1000000) {
       telemetry.fps = 1000000.0 * frames / elapsed_us;
       ESP_LOGI(kTag,
-               "fps=%.1f render_us=%" PRId64 " dirty_rects=%" PRIu32 " dirty_ratio=%.2f%% "
+               "fps=%.1f render_us=%" PRId64 " present_wait_us=%" PRId64 " end_frame_us=%" PRId64
+               " dirty_rects=%" PRIu32 " dirty_ratio=%.2f%% "
                "culled_cmds=%" PRIu32 " free_internal_kb=%zu",
-               telemetry.fps, telemetry.render_us, telemetry.frame.dirty_rect_count,
+               telemetry.fps, telemetry.render_us, present_wait_us, end_frame_us,
+               telemetry.frame.dirty_rect_count,
                telemetry.dirty_ratio, telemetry.frame.culled_cmds,
                heap_caps_get_free_size(kInternalRam) / 1024);
       frames = 0;

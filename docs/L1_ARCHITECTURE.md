@@ -1,8 +1,8 @@
 # mooncake-ui L1 渲染层架构设计文档（v1.5 基线）
 
-* **文档状态**：`Current Baseline (v1.5)`（完整反映 Spec 13–24 全部已验收实现）
+* **文档状态**：`Current Baseline (v1.5)`（完整反映 Spec 13–25 全部已验收实现）
 * **目标模块**：`mcui::render`（L1 渲染引擎层）
-* **关联文档**：`docs/ARCHITECTURE.md`（全局三层架构）、`AGENTS.md`（编码与合规红线）、`docs/DESIGN_SYSTEM.md`（Balanced Studio 审美规范）、`docs/specs/archive/13..24-*.md`（历史阶段 Spec 归档）
+* **关联文档**：`docs/ARCHITECTURE.md`（全局三层架构）、`AGENTS.md`（编码与合规红线）、`docs/DESIGN_SYSTEM.md`（Balanced Studio 审美规范）、`docs/specs/archive/13..25-*.md`（历史阶段 Spec 归档）
 
 ## 1. 战略定位与五项核心原则
 
@@ -147,7 +147,7 @@
   * `srm_transform` 双线性缩放（`experimental_approx`，max 1/1/1 LSB）：全刷 **78.68×**（1,044.2 → 13.3 ms），脏区 **100.98×**（1,018.1 → 10.1 ms，**54.3 FPS**）；
   * `mixed_ui_effects` 脏区绕过（`strict_exact`，逐字一致）：**338.9 FPS**，剩余 PSRAM **19.5 MB**、内部 SRAM **545 KB**。
 
-## 6. L1 演进归档索引（Spec 13–24）
+## 6. L1 演进归档索引（Spec 13–25）
 
 | Spec | 主题 | 归档路径 |
 | :--- | :--- | :--- |
@@ -163,3 +163,4 @@
 | Spec 22 | L1 光栅热路径低复杂度提速优化（无除法 `/255`、32 位 StackBlur、矢量扫描线步进与可选 PSRAM Effects） | `docs/specs/archive/22-l1-hotpath-optimization.md` |
 | Spec 23 | L1 2D 硬件加速免改库扩展同步契约（`IRasterizer::FinishSurface` 5 处边界、三方 Cache 契约与可证伪延迟光栅单测） | `docs/specs/archive/23-l1-hw2d-extension-hook.md` |
 | Spec 24 | M5Stack Tab5（ESP32-P4）零改库 PPA 硬件加速与 PSRAM 对比测试示例（`examples/tab5_ppa_benchmark/`） | `docs/specs/archive/24-tab5-ppa-benchmark-example.md` |
+| Spec 25 | L1 `DrawArc` 逐行环带区间优化（466×466 细圆弧 15.2×–16.3× 提速、逐像素一致）与示例帧时拆解 | `docs/specs/archive/25-l1-arc-scanline-optimization.md` |
