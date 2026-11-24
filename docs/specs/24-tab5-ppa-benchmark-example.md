@@ -96,11 +96,12 @@
      * 任何回退 `SoftwareRasterizer::Draw` / `FillRectRaw` 之前，必须先对 `target` 调用 `FinishSurface(target)`，**同时收回 `cmd` 引用的任何处于 `owner == kDevice` 的已注册源分配的设备借用**（执行等待，若 `needs_m2c == true` 则 M2C 并清之，最终置 `owner = kCpu`），确保软件读取看到最新像素。
 3. **单提交任务、双引擎保序、限流与强后置条件故障路径**：
    * 仅由单一渲染任务提交。注册 3 个 PPA Client（`FILL`、`BLEND`、`SRM`，各 `max_pending_trans_num = 4`、`PPA_DATA_BURST_LENGTH_128`），统一绑定 `on_trans_done` ISR 回调；
-   * **保守保序规则**：跨引擎切换（`Fill/Blend` ↔ `SRM`）一律先排空前序在途事务；同引擎下若新事务读取任一 `ppa_pending > 0` 的父分配（写后读依赖）或与在途缓冲存在别名冲突，同样先排空再提交；
+   * **保守保序规则**：跨引擎切换（`Fill/Blend` ↔ `SRM`）一律先排空前序在途事务；同引擎下若新事务读取任一 `write_borrows > 0` 的父分配（写后读依赖）或与在途缓冲存在别名冲突，同样先排空再提交；
    * **槽位与 ISR 竞态处理**：每个 Client 独立追踪在途数（上限 4），提交前先预留槽位、事务序号与读写借用（满则先等待排空）；使用原子/临界区完成计数 + 二值信号量/任务通知循环等待，正确处理 ISR 早于 `ppa_do_*` 返回、多次通知合并及有界超时（`1000 ms`）；
-   * **严格遵循 Spec 23 §4 故障边界**：
+   * **严格遵循 Spec 23 §4 与原版 ESP-IDF v5.4 可观测故障边界（不打补丁修改 Docker 镜像）**：
      * 已证明未入队（如 `ESP_ERR_INVALID_ARG` 或预检失败）：回滚预留槽、序号状态与读写借用，再透明回退 `SoftwareRasterizer`；
-     * 已提交且超时或无法证明硬件已停止/像素正确：**严禁从 `void FinishSurface` 或 `Present` 正常返回渲染调用链**（防止 `Compositor` 继续 `CopyPixels`、执行 pass、离屏读回或 `Present` 半成品）；必须转入**不返回的致命故障路径 `PpaFatalFault(reason)`**，输出诊断日志与失败原因，保持缓冲与 ISR 上下文存活直至安全复位；
+     * 所有**原版 ESP-IDF v5.4 驱动可观测的提交后故障**（包括 `1000 ms` 有界等待超时、提交后 `ppa_do_*` 返回非 `ESP_OK` 或完成后的 `esp_cache_msync` 返回非 `ESP_OK`）：**严禁从 `void FinishSurface` 或 `Present` 正常返回渲染调用链**，必须转入**不返回的致命故障路径 `PpaFatalFault(reason)`**，输出诊断日志与失败原因，保持缓冲与 ISR 上下文存活直至安全复位；
+     * **上游驱动已知限制声明**：原版 `espressif/idf:v5.4` 的 `dma2d.c`/`ppa_core.c` 将 `RX_DESC_ERROR` 与正常完成并入同一空 `ppa_event_data_t` 回调，应用层公开 API 不可观测单笔描述符错误。本示例坚持兼容原版未修改的 `espressif/idf:v5.4`（不维护补丁镜像），通过提交前 `RegisteredAllocation` 对齐/范围/步进强预检预防描述符错误，并以启动阶段逐像素 SW vs PPA 校验兜底验证实机正确性；
    * 转发 `PrepareFrame` 至 `SoftwareRasterizer`；严禁保存 `&cmd` 指针。
 4. **精确加速分派矩阵**：
    * **共用坐标换算、原生色彩与面积门限（Fill / Blend / SRM 统一适用）**：
@@ -203,7 +204,7 @@
 ## 4. 边界条件与错误处理
 
 * **PPA 初始化或对齐不可证**：自动降级纯软件（同时关闭光栅 PPA 与显示 SRM），跳过 PPA 注册与专用 `esp_cache_msync`，报告 `status: "DEGRADED"`。
-* **提交后不可恢复故障**：严禁从 `FinishSurface`/`Present` 正常返回，走不返回的 `PpaFatalFault(reason)` 保护后续消费者。
+* **提交后可观测不可恢复故障**：原版 ESP-IDF v5.4 下凡出现 `1000 ms` 等待超时、提交后 `ppa_do_*` 异常或 `esp_cache_msync != ESP_OK`，严禁从 `FinishSurface`/`Present` 正常返回，一律走不返回的 `PpaFatalFault(reason)` 保护后续消费者（原版 v5.4 驱动未向 `ppa_event_data_t` 暴露的底层 `RX_DESC_ERROR` 不要求改镜像打补丁，由提交前强预检与逐像素校验兜底）。
 * **无异常与热路径零分配**：启用 `-Wall -Wextra -fno-exceptions -fno-rtti`；渲染循环内 `hot_alloc_count == 0`。
 
 ---
@@ -247,3 +248,5 @@
   * 经 `6.2 astra` 终审确认 `READY_TO_FREEZE`，正式冻结进入实现阶段。
 * **2026-11-23（Architect 裁决 `[SPEC_BLOCKER]` 修订 §3.3）**：
   * 采纳方案 1，明确 §3.3 显示 SRM 提交先设置 `config.mode = PPA_TRANS_MODE_NON_BLOCKING`，再调用 `ppa_do_scale_rotate_mirror(client, &config)`，匹配 ESP-IDF v5.4 两参数签名，其余 1000 ms 有界等待与 `PpaFatalFault` 契约不变。
+* **2026-11-23（Architect 裁决第 2 次 `[SPEC_BLOCKER]` 修订 §3.2(3) 与 §4）**：
+  * 明确本示例必须兼容原版未打补丁的 `espressif/idf:v5.4`（拒绝维护私有补丁镜像与更换 SDK）；将 `PpaFatalFault` 精确界定为原版 v5.4 驱动可观测的全部提交后故障（`1000 ms` 等待超时、提交后 `ppa_do_* != ESP_OK`、`esp_cache_msync != ESP_OK`），如实记录上游 `ppa_event_data_t` 为空导致无法观测底层 `RX_DESC_ERROR` 的限制，由提交前 `RegisteredAllocation` 强预检与逐像素校验兜底；同步将 §3.2(3) 残余 `ppa_pending > 0` 统一为 `write_borrows > 0`。
