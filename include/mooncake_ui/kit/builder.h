@@ -34,6 +34,7 @@ struct CardProps {
   int16_t width = 0;
   int16_t height = 0;
   const NineSliceSurface* background = nullptr;
+  const render::AlphaMaskDesc* content_mask = nullptr;
 };
 
 struct ScrollViewProps {
@@ -45,6 +46,7 @@ struct ScrollViewProps {
   int16_t height = 0;
   bool show_scrollbar = true;
   core::ScrollConfig scroll_config{};
+  const render::AlphaMaskDesc* content_mask = nullptr;
 };
 
 struct PageContext {
@@ -60,6 +62,7 @@ struct PageContext {
   uint8_t z_layer = 0;
   const Theme* theme = nullptr;
   const StyleHooks* styles = nullptr;
+  uint8_t min_z_layer = 0;
 };
 
 struct PageDiagnostics {
@@ -110,6 +113,9 @@ class PageBuilder {
   void WithStyles(const StyleHooks& styles, Fn&& body);
 
   template <typename Fn>
+  void WithAlphaMask(const render::AlphaMaskDesc* mask, Fn&& body);
+
+  template <typename Fn>
   void WithAccent(render::Color accent, Fn&& body);
 
   template <typename Fn>
@@ -149,6 +155,7 @@ class PageBuilder {
   render::Rect ProgressArc(const ProgressArcProps& props);
   render::Rect Icon(const IconProps& props);
   render::Rect Image(const ImageProps& props);
+  render::Rect Backdrop(const BackdropProps& props);
 
   core::ClickableResult Button(const ButtonProps& props);
   SegmentedControlResult SegmentedControl(const SegmentedControlProps& props);
@@ -289,6 +296,24 @@ void PageBuilder::WithStyles(const StyleHooks& styles, Fn&& body) {
 }
 
 template <typename Fn>
+void PageBuilder::WithAlphaMask(const render::AlphaMaskDesc* mask, Fn&& body) {
+  auto* canvas = context_.canvas;
+  if (canvas == nullptr || (mask != nullptr && !mask->Valid())) {
+    std::forward<Fn>(body)();
+    return;
+  }
+  const CanvasScope scope{*canvas, canvas->EnterClipScope(canvas->Clip())};
+  if (scope.guard.active) {
+    if (mask == nullptr) {
+      canvas->ClearAlphaMask();
+    } else {
+      canvas->SetAlphaMask(mask);
+    }
+  }
+  std::forward<Fn>(body)();
+}
+
+template <typename Fn>
 void PageBuilder::WithAccent(render::Color accent, Fn&& body) {
   WithTheme([accent](Theme& theme) { theme.accent = accent; }, std::forward<Fn>(body));
 }
@@ -342,7 +367,11 @@ template <typename Fn>
 void PageBuilder::Card(const CardProps& props, Fn&& body) {
   if (BeginCard(props)) {
     const LayoutScope scope{depth_};
-    std::forward<Fn>(body)();
+    if (props.content_mask != nullptr) {
+      WithAlphaMask(props.content_mask, std::forward<Fn>(body));
+    } else {
+      std::forward<Fn>(body)();
+    }
   }
 }
 

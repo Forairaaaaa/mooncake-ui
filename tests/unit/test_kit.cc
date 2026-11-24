@@ -7,6 +7,7 @@
 #if MCUI_RENDER_TTF
 #include "../../examples/shared/media_ttf.h"
 #endif
+#include "mooncake_ui/core/layer_stack.h"
 #include "mooncake_ui/core/observable.h"
 #include "mooncake_ui/kit/builder.h"
 #include "mooncake_ui/render/compositor.h"
@@ -690,6 +691,604 @@ bool CustomInteractiveIsolatesClipAndLayer() {
         frame.canvas.Layer() == 0);
   return true;
 }
+
+bool ModalLayerFiltersControlsAndPreservesHits() {
+  FrameStorage frame;
+  constexpr WidgetId kButton = 1;
+  constexpr WidgetId kSwitch = 2;
+  constexpr WidgetId kSlider = 3;
+  constexpr WidgetId kModal = 4;
+  constexpr Rect kViewport{0, 0, 40, 60};
+  HitEntry entries[4]{};
+  HitRegistry previous(entries, std::size(entries));
+  CHECK(previous.Register({kButton, {0, 0, 40, 20}, 1, true, true}));
+  CHECK(previous.Register({kSwitch, {0, 20, 40, 20}, 1, true, true}));
+  CHECK(previous.Register({kSlider, {0, 40, 40, 20}, 1, true, true}));
+  CHECK(previous.Register({kModal, {0, 0, 8, 20}, 3, true, true}));
+  LayerEntry layer_entries[2]{};
+  LayerStack layers(layer_entries, std::size(layer_entries));
+  CHECK(layers.Push({.id = 30, .z_layer = 1}));
+  CHECK(layers.Push({.id = 31, .z_layer = 3, .modal = true}));
+  const uint8_t min_z_layer = layers.MinInteractiveZLayer();
+  CHECK(min_z_layer == 3);
+  FocusManager focus;
+  float value = 25.0f;
+  bool checked = false;
+  struct Results {
+    ClickableResult button;
+    ToggleableResult toggle;
+    RangeResult slider;
+  };
+  const auto draw_lower = [&](const InputEvent* input, const GestureEvent* gesture,
+                             const HitRegistry* prev_hits, uint8_t min_layer,
+                             bool slider_enabled = true, HitRegistry* next_hits = nullptr) {
+    frame.list.Clear();
+    PageBuilder page({.canvas = &frame.canvas,
+                      .viewport = kViewport,
+                      .state_store = &frame.state,
+                      .prev_hits = prev_hits,
+                      .next_hits = next_hits,
+                      .focus = &focus,
+                      .input = input,
+                      .gesture = gesture,
+                      .z_layer = 1,
+                      .min_z_layer = min_layer});
+    Results result;
+    page.VStack({.gap = 0}, [&] {
+      result.button = page.Button({.id = kButton, .height = 20});
+      result.toggle = page.Switch({.id = kSwitch, .value = Binding<bool>::FromPointer(&checked),
+                                   .width = 40, .height = 20});
+      result.slider = page.Slider({.id = kSlider, .value = Binding<float>::FromPointer(&value),
+                                   .enabled = slider_enabled, .height = 20});
+    });
+    return result;
+  };
+  const InputEvent down{.type = InputEventType::kPointerDown, .pos = {3, 3}};
+  const InputEvent up{.type = InputEventType::kPointerUp, .pos = down.pos};
+  const InputEvent select{.type = InputEventType::kKeyDown, .key = KeyCode::kSelect};
+  const InputEvent right{.type = InputEventType::kKeyDown, .key = KeyCode::kRight};
+  const GestureEvent button_tap{.type = GestureType::kTap, .pos = down.pos};
+  const GestureEvent switch_tap{.type = GestureType::kTap, .pos = {15, 25}};
+  const GestureEvent slider_drag{.type = GestureType::kDragStart, .start_pos = {15, 45},
+                                 .pos = {35, 45}};
+
+  CHECK(focus.SetFocus(kButton, previous));
+  auto result = draw_lower(&down, &button_tap, &previous, min_z_layer, true, &frame.hits);
+  CHECK(!result.button.focused && !result.button.clicked && !result.button.pressed);
+  CHECK(frame.hits.Count() == 3 && frame.hits.HitTest(down.pos) == kButton &&
+        frame.hits.HitTest(down.pos, min_z_layer) == kInvalidWidgetId);
+  CHECK(!draw_lower(&up, nullptr, nullptr, min_z_layer).button.clicked);
+  CHECK(!draw_lower(&select, &button_tap, nullptr, min_z_layer).button.clicked);
+  CHECK(focus.SetFocus(kSwitch, previous));
+  result = draw_lower(&select, &switch_tap, nullptr, min_z_layer);
+  CHECK(!result.toggle.focused && !result.toggle.changed && !result.toggle.pressed && !checked);
+  CHECK(focus.SetFocus(kSlider, previous));
+  result = draw_lower(&right, &slider_drag, nullptr, min_z_layer);
+  CHECK(!result.slider.focused && !result.slider.dragging && !result.slider.changed &&
+        value == 25.0f);
+  CHECK(!draw_lower(&right, &slider_drag, &previous, min_z_layer, false).slider.focused);
+  CHECK(frame.list.FindById(SubDrawId(kSlider, 3)) == nullptr);
+  CHECK(draw_lower(nullptr, nullptr, &previous, 0, false).slider.focused);
+  CHECK(frame.list.FindById(SubDrawId(kSlider, 3)) != nullptr);
+
+  const InputEvent modal_down{.type = InputEventType::kPointerDown, .pos = {15, 3}};
+  const InputEvent modal_up{.type = InputEventType::kPointerUp, .pos = modal_down.pos};
+  const GestureEvent modal_tap{.type = GestureType::kTap, .pos = modal_down.pos};
+  const auto draw_modal = [&](const InputEvent* input, const GestureEvent* gesture, uint8_t min) {
+    PageBuilder page({.viewport = kViewport, .state_store = &frame.state, .prev_hits = &previous,
+                      .input = input, .gesture = gesture, .z_layer = 3, .min_z_layer = min});
+    return page.Button({.id = kModal, .height = 20});
+  };
+  CHECK(!draw_modal(&modal_down, &modal_tap, 0).pressed);
+  CHECK(!draw_modal(nullptr, &modal_tap, 0).clicked);
+  CHECK(draw_modal(&modal_down, nullptr, min_z_layer).pressed);
+  CHECK(draw_modal(&modal_up, nullptr, min_z_layer).clicked);
+  CHECK(draw_modal(nullptr, &modal_tap, min_z_layer).clicked);
+
+  CHECK(layers.Pop() && layers.MinInteractiveZLayer() == 0);
+  CHECK(focus.SetFocus(kButton, frame.hits));
+  CHECK(!draw_lower(&down, nullptr, &previous, 0).button.pressed);
+  result = draw_lower(&down, nullptr, &frame.hits, layers.MinInteractiveZLayer());
+  CHECK(result.button.pressed && result.button.focused);
+  CHECK(draw_lower(&up, nullptr, &frame.hits, 0).button.clicked);
+  return true;
+}
+
+bool ModalLayerCancelsCustomPressAcrossFrames() {
+  constexpr WidgetId kId = 5;
+  constexpr Rect kBounds{0, 0, 40, 20};
+  const InputEvent pointer_down{.type = InputEventType::kPointerDown, .pos = {4, 4}};
+  const InputEvent pointer_up{.type = InputEventType::kPointerUp, .pos = pointer_down.pos};
+  const InputEvent key_down{.type = InputEventType::kKeyDown, .key = KeyCode::kSelect};
+  const InputEvent key_up{.type = InputEventType::kKeyUp, .key = KeyCode::kSelect};
+  const GestureEvent tap{.type = GestureType::kTap, .pos = pointer_down.pos};
+  for (const bool keyboard : {false, true}) {
+    for (const bool needs_slot : {false, true}) {
+      for (const bool has_canvas : {false, true}) {
+        FrameStorage frame;
+        CHECK(frame.hits.Register({kId, kBounds, 1, true, true}));
+        FocusManager focus;
+        CHECK(focus.SetFocus(kId, frame.hits));
+        const auto& down = keyboard ? key_down : pointer_down;
+        const auto& up = keyboard ? key_up : pointer_up;
+        CustomInteraction observed;
+        ClickableResult result;
+        bool cleared_before_callback = false;
+        bool drew = false;
+        int callbacks = 0;
+        const auto build = [&](const InputEvent* input, const GestureEvent* gesture, uint32_t dt,
+                               uint8_t min_z_layer) {
+          frame.list.Clear();
+          PageBuilder page({.canvas = has_canvas ? &frame.canvas : nullptr,
+                            .viewport = kBounds,
+                            .state_store = &frame.state,
+                            .focus = &focus,
+                            .input = input,
+                            .gesture = gesture,
+                            .dt_ms = dt,
+                            .z_layer = 1,
+                            .min_z_layer = min_z_layer});
+          page.CustomInteractive({.id = kId, .needs_slot = needs_slot},
+                                 [&](Canvas* canvas, const CustomInteraction& info) {
+            ++callbacks;
+            observed = info;
+            cleared_before_callback =
+                info.slot == nullptr || (!info.slot->pressed &&
+                                         info.slot->press_source == PressSource::kNone &&
+                                         !info.slot->hold_confirmed &&
+                                         info.slot->hold_elapsed_ms == 0);
+            result = UpdateCustomClick(info, true, 50);
+            drew = canvas != nullptr && canvas->FillRect(SubDrawId(info.id, 0), info.rect, {});
+          });
+        };
+        build(&down, nullptr, 10, 0);
+        auto* slot = frame.state.Find(kId);
+        CHECK((slot != nullptr) == needs_slot && result.pressed == needs_slot &&
+              observed.focused && observed.input == &down && drew == has_canvas);
+        if (slot != nullptr) {
+          CHECK(slot->press_source == (keyboard ? PressSource::kKey : PressSource::kPointer) &&
+                slot->hold_elapsed_ms == 10);
+          slot->hold_confirmed = true;
+        }
+        build(&down, &tap, 1, 2);
+        CHECK(observed.slot == slot && observed.input == nullptr && observed.gesture == nullptr &&
+              !observed.focused && cleared_before_callback && !result.pressed &&
+              !result.confirmed && drew == has_canvas);
+        if (slot != nullptr) {
+          CHECK(!slot->pressed && slot->press_source == PressSource::kNone &&
+                !slot->hold_confirmed && slot->hold_elapsed_ms == 0);
+        }
+        build(nullptr, nullptr, 80, 2);
+        CHECK(!result.confirmed && !result.pressed);
+        build(&up, nullptr, 0, 0);
+        CHECK(!result.clicked && !result.confirmed && !result.pressed && callbacks == 4);
+      }
+    }
+  }
+  return true;
+}
+
+bool ModalLayerStopsScrollDragAndFocusReveal() {
+  FrameStorage frame;
+  constexpr WidgetId kScroll = 6;
+  constexpr WidgetId kOffscreen = 7;
+  constexpr Rect kViewport{0, 0, 60, 30};
+  FocusManager focus;
+  const GestureEvent start{.type = GestureType::kDragStart, .start_pos = {5, 17}, .pos = {5, 5},
+                           .delta = {0, -12}};
+  const auto draw = [&](const GestureEvent* gesture, uint8_t min_z_layer) {
+    frame.hits.Clear();
+    PageBuilder page({.viewport = kViewport, .state_store = &frame.state, .next_hits = &frame.hits,
+                      .focus = &focus, .gesture = gesture, .z_layer = 1,
+                      .min_z_layer = min_z_layer});
+    page.ScrollView({.id = kScroll, .gap = 0}, [&] {
+      page.Spacer(60);
+      page.Button({.id = kOffscreen, .height = 20});
+    });
+  };
+  draw(nullptr, 0);
+  auto* slot = frame.state.Find(kScroll);
+  CHECK(slot != nullptr && slot->scroll.max_offset == 50.0f);
+  const auto* hit = frame.hits.FindById(kOffscreen);
+  CHECK(hit != nullptr && hit->bounds.Empty());
+  draw(&start, 0);
+  CHECK(slot->scroll.dragging && slot->scroll.offset == 12.0f);
+  CHECK(focus.SetFocus(kOffscreen, frame.hits));
+  draw(&start, 2);
+  CHECK(!slot->scroll.dragging && slot->scroll.velocity == 0.0f && slot->scroll.offset == 12.0f);
+  CHECK(frame.hits.FindById(kOffscreen) != nullptr);
+  slot->scroll.EndDrag(50.0f);
+  draw(&start, 2);
+  CHECK(!slot->scroll.dragging && slot->scroll.velocity == 50.0f && slot->scroll.offset == 12.0f);
+  draw(nullptr, 0);
+  CHECK(slot->scroll.offset == 50.0f && slot->scroll.velocity == 0.0f);
+  return true;
+}
+
+bool AlphaMaskScopesReplaceSuspendAndRestore() {
+  FrameStorage frame;
+  constexpr Rect kViewport{0, 0, 12, 8};
+  const uint8_t outer_pixels[30]{};
+  const uint8_t inner_pixels[20]{};
+  const AlphaMaskDesc outer{SurfaceView::FromAlpha8(outer_pixels, 6, 5, 6), {2, 1}};
+  const AlphaMaskDesc inner{SurfaceView::FromAlpha8(inner_pixels, 5, 4, 5), {5, 2}};
+  const AlphaMaskDesc invalid{SurfaceView::FromAlpha8(nullptr, 5, 4, 5), {5, 2}};
+  CHECK(outer.Valid() && inner.Valid() && !invalid.Valid());
+  PageBuilder page({.canvas = &frame.canvas, .viewport = kViewport, .next_hits = &frame.hits});
+  page.ZStack({}, [&] {
+    page.WithAlphaMask(&outer, [&] {
+      page.Backdrop({.id = 1});
+      page.WithAlphaMask(&inner, [&] { page.Backdrop({.id = 2}); });
+      page.WithAlphaMask(&invalid, [&] { page.Backdrop({.id = 3}); });
+      page.WithAlphaMask(nullptr, [&] { page.Backdrop({.id = 4}); });
+      page.Backdrop({.id = 5});
+      page.Button({.id = 8, .height = 8});
+    });
+    page.Backdrop({.id = 6});
+  });
+  const AlphaMaskDesc* masks[]{&outer, &inner, &outer, nullptr, &outer, nullptr};
+  for (std::size_t i = 0; i < std::size(masks); ++i) {
+    const auto* cmd = frame.list.FindById(SubDrawId(static_cast<WidgetId>(i + 1), 0));
+    CHECK(cmd != nullptr && cmd->alpha_mask == masks[i] && SameRect(cmd->bounds, kViewport));
+    const auto* mask = masks[i];
+    const Rect clip = mask == nullptr ? kViewport : Rect{mask->origin.x, mask->origin.y,
+                                                        mask->mask.width, mask->mask.height};
+    CHECK(SameRect(cmd->clip, clip));
+  }
+  CHECK(frame.hits.HitTest({0, 0}) == 8 && frame.hits.HitTest({4, 4}) == 8);
+  CHECK(page.Diagnostics().dropped_cmds == 0 && SameRect(frame.canvas.Clip(), kScreen));
+  PageBuilder headless({.viewport = kViewport});
+  bool called = false;
+  headless.WithAlphaMask(&outer, [&] { called = true; });
+  CHECK(called);
+  return true;
+}
+
+bool ContentMasksAndScrollbarAreIsolated() {
+  FrameStorage frame;
+  constexpr Rect kViewport{0, 0, 16, 12};
+  constexpr Rect kScrollClip{2, 4, 14, 4};
+  constexpr auto kBlue = Color::FromHex(0x0000ff);
+  constexpr auto kGreen = Color::FromHex(0x00ff00);
+  constexpr auto kRed = Color::FromHex(0xff0000);
+  std::array<uint8_t, 14 * 12> outer_pixels;
+  std::array<uint8_t, 4 * 6> content_pixels;
+  outer_pixels.fill(255);
+  content_pixels.fill(255);
+  outer_pixels[(6 * 14) + 10] = 0;
+  const AlphaMaskDesc outer{SurfaceView::FromAlpha8(outer_pixels.data(), 14, 12, 14), {2, 0}};
+  const AlphaMaskDesc content{SurfaceView::FromAlpha8(content_pixels.data(), 4, 6, 4), {3, 2}};
+  const AlphaMaskDesc invalid{};
+  struct Capture {
+    const AlphaMaskDesc* content;
+    Color color;
+    bool drew = false;
+    bool guarded = false;
+    bool changed_transform = false;
+  } capture{&content, kRed};
+  const StyleHooks styles{
+      .user_data = &capture,
+      .draw_scrollbar = [](Canvas& canvas, WidgetId id, const Rect& rect, const ScrollbarState&,
+                           const Theme&, void* user_data) {
+        auto& state = *static_cast<Capture*>(user_data);
+        canvas.SetClip({12, 5, 1, 1});
+        canvas.ResetClip();
+        state.guarded = SameRect(canvas.Clip(), rect) && !canvas.PopClip() &&
+                        !canvas.PopTransform() && canvas.Transform().tx == 1.0f &&
+                        canvas.Quality() == QualityHint::kSmooth &&
+                        !canvas.PushClip(kScreen);
+        state.drew = canvas.FillRect(SubDrawId(id, 0), {10, 0, 6, 12}, state.color);
+        canvas.SetAlphaMask(state.content);
+        state.changed_transform = canvas.PushTransform(Matrix2D::Translate(4, 3));
+        canvas.SetQuality(QualityHint::kFast);
+      }};
+  CHECK(frame.canvas.SetAlphaMask(&outer));
+  CHECK(frame.canvas.PushTransform(Matrix2D::Translate(1, 0)));
+  frame.canvas.SetClip({2, 0, 14, 12});
+  for (std::size_t i = 1; i < Canvas::kMaxClipStackDepth; ++i) {
+    CHECK(frame.canvas.PushClip(kViewport));
+  }
+  constexpr WidgetId kScrollId = 21;
+  auto* slot = frame.state.GetOrCreate(kScrollId);
+  CHECK(slot != nullptr);
+  slot->scroll.SetRange(0, 8);
+  slot->scroll.offset = 2;
+  PageBuilder page({.canvas = &frame.canvas, .viewport = kViewport, .state_store = &frame.state,
+                    .styles = &styles});
+  Rect scrolled_rect;
+  bool content_transform = false;
+  page.VStack({.gap = 0}, [&] {
+    page.Card({.id = 20, .gap = 0, .padding = 0, .height = 4, .content_mask = &content}, [&] {
+      page.Backdrop({.id = 22, .fallback_tint = kBlue});
+    });
+    page.ScrollView({.id = kScrollId, .height = 4, .content_mask = &content}, [&] {
+      scrolled_rect = page.Backdrop({.id = 23, .fallback_tint = kGreen, .height = 12});
+      frame.canvas.SetQuality(QualityHint::kFast);
+      content_transform = frame.canvas.PushTransform(Matrix2D::Translate(2, 0));
+      frame.canvas.ClearAlphaMask();
+    });
+    page.Card({.id = 24, .padding = 0, .height = 2, .content_mask = &invalid}, [&] {
+      page.Backdrop({.id = 25, .fallback_tint = kBlue});
+    });
+    page.ScrollView({.id = 26, .height = 2, .show_scrollbar = false, .content_mask = &invalid},
+                    [&] { page.Backdrop({.id = 27, .fallback_tint = kBlue, .height = 2}); });
+  });
+  CHECK(capture.drew && capture.guarded && capture.changed_transform && content_transform);
+  CHECK(SameRect(scrolled_rect, {0, 2, 16, 12}) && slot->scroll.offset == 2.0f);
+  CHECK(frame.canvas.Transform().tx == 1.0f && frame.canvas.Transform().ty == 0.0f &&
+        frame.canvas.Quality() == QualityHint::kSmooth &&
+        SameRect(frame.canvas.Clip(), {2, 0, 14, 12}));
+  for (const WidgetId id : {20, 21, 22, 23, 24, 25, 27}) {
+    const auto* cmd = frame.list.FindById(SubDrawId(id, 0));
+    CHECK(cmd != nullptr && cmd->alpha_mask == ((id == 22 || id == 23) ? &content : &outer));
+  }
+  CHECK(SameRect(frame.list.FindById(SubDrawId(kScrollId, 0))->clip, kScrollClip));
+  CHECK(SameRect(frame.list.FindById(SubDrawId(23, 0))->clip, {3, 4, 4, 4}));
+  CHECK(page.Diagnostics().dropped_cmds == 0);
+  for (std::size_t i = 1; i < Canvas::kMaxClipStackDepth; ++i) {
+    CHECK(frame.canvas.PopClip());
+  }
+  CHECK(!frame.canvas.PopClip() && frame.canvas.PopTransform() && !frame.canvas.PopTransform());
+  std::array<uint32_t, kViewport.Area()> pixels{};
+  const Surface surface = Surface::FromArgb8888(pixels.data(), kViewport.width, kViewport.height,
+                                                  kViewport.width);
+  SoftwareRasterizer rasterizer;
+  CHECK(RenderToSurface(rasterizer, surface, frame.list) == RenderStatus::kOk);
+  CHECK(surface.RowArgb8888(3)[4] == kBlue.ToPremulArgb8888());
+  CHECK(surface.RowArgb8888(5)[4] == kGreen.ToPremulArgb8888());
+  CHECK(surface.RowArgb8888(5)[8] == 0 && surface.RowArgb8888(5)[12] == kRed.ToPremulArgb8888());
+  CHECK(surface.RowArgb8888(6)[12] == 0);
+  CHECK(surface.RowArgb8888(3)[12] != kRed.ToPremulArgb8888());
+  CHECK(surface.RowArgb8888(8)[12] == kBlue.ToPremulArgb8888());
+  CHECK(surface.RowArgb8888(10)[12] == kBlue.ToPremulArgb8888());
+  return true;
+}
+
+bool FullClipStackPreservesMaskAndSuppressesScrollDrawing() {
+  FrameStorage frame;
+  constexpr Rect kViewport{0, 0, 4, 4};
+  std::array<uint8_t, kViewport.Area()> parent_pixels{}, content_pixels{};
+  const AlphaMaskDesc parent{SurfaceView::FromAlpha8(parent_pixels.data(), 4, 4, 4)};
+  const AlphaMaskDesc content{SurfaceView::FromAlpha8(content_pixels.data(), 4, 4, 4)};
+  CHECK(frame.canvas.SetAlphaMask(&parent));
+  for (std::size_t i = 0; i < Canvas::kMaxClipStackDepth; ++i) {
+    CHECK(frame.canvas.PushClip(kViewport));
+  }
+  const GestureEvent tap{.type = GestureType::kTap, .pos = {1, 1}};
+  PageBuilder page({.canvas = &frame.canvas, .viewport = kViewport, .next_hits = &frame.hits,
+                    .gesture = &tap});
+  bool body_called = false;
+  ClickableResult button;
+  page.ZStack({}, [&] {
+    page.WithAlphaMask(&content, [&] { page.Backdrop({.id = 1}); });
+    page.WithAlphaMask(nullptr, [&] { page.Backdrop({.id = 2}); });
+    page.Card({.id = 3, .padding = 0, .content_mask = &content}, [&] { page.Backdrop({.id = 4}); });
+    page.ScrollView({.id = 5, .content_mask = &content}, [&] {
+      body_called = true;
+      button = page.Button({.id = 6, .height = 8});
+    });
+    page.Backdrop({.id = 7});
+  });
+  CHECK(body_called && !button.clicked && frame.list.Count() == 5);
+  const auto* hit = frame.hits.FindById(6);
+  CHECK(hit != nullptr && hit->focusable && hit->bounds.Empty() &&
+        frame.hits.HitTest(tap.pos) == kInvalidWidgetId);
+  for (std::size_t i = 0; i < frame.list.Count(); ++i) {
+    CHECK(frame.list.Data()[i].alpha_mask == &parent);
+  }
+  CHECK(page.Diagnostics().dropped_cmds == 0 && !frame.canvas.PushClip(kViewport));
+  return true;
+}
+
+bool AlphaMaskVersionTracksSameAddressPixelChanges() {
+  constexpr Rect kViewport{0, 0, 12, 8};
+  constexpr Rect kMaskRect{3, 2, 3, 2};
+  constexpr auto kWhite = Color::FromHex(0xffffff);
+  std::array<uint8_t, kMaskRect.Area()> mask_pixels{};
+  AlphaMaskDesc mask{SurfaceView::FromAlpha8(mask_pixels.data(), 3, 2, 3), {3, 2}, 1};
+  FrameStorage previous, current;
+  const auto draw = [&](FrameStorage& frame) {
+    PageBuilder page({.canvas = &frame.canvas, .viewport = kViewport});
+    page.WithAlphaMask(&mask, [&] { page.Backdrop({.id = 1, .fallback_tint = kWhite}); });
+  };
+  std::array<uint32_t, kViewport.Area()> pixels{};
+  const Surface target = Surface::FromArgb8888(pixels.data(), 12, 8, 12);
+  SoftwareRasterizer rasterizer;
+  draw(previous);
+  CHECK(RenderToSurface(rasterizer, target, previous.list) == RenderStatus::kOk);
+  CHECK(target.RowArgb8888(2)[3] == 0);
+  mask_pixels[0] = 255;
+  ++mask.version;
+  draw(current);
+  DirtyTracker tracker;
+  const DisplayCaps caps{.width = kViewport.width, .height = kViewport.height};
+  const auto dirty = tracker.Compute(previous.list, current.list, caps);
+  CHECK(dirty.count == 1 && SameRect(dirty.union_rect, kMaskRect));
+  CHECK(RenderToSurface(rasterizer, target, current.list) == RenderStatus::kOk);
+  CHECK(target.RowArgb8888(2)[3] == kWhite.ToPremulArgb8888() && target.RowArgb8888(2)[4] == 0);
+  CHECK(tracker.Compute(current.list, current.list, caps).count == 0);
+  return true;
+}
+
+bool BackdropLayoutTintAndStyleOverride() {
+  constexpr Rect kViewport{0, 0, 20, 16};
+  constexpr Rect kClip{4, 3, 10, 9};
+  FrameStorage frame;
+  frame.canvas.SetClip(kClip);
+  CHECK(frame.canvas.PushTransform(Matrix2D::Translate(6, 5)));
+  PageBuilder page({.canvas = &frame.canvas, .viewport = kViewport});
+  Rect fallback;
+  page.ZStack({}, [&] {
+    fallback = page.Backdrop({});
+    page.Backdrop({.id = 2, .fallback_tint = Color::FromHex(0xffffff, 0)});
+  });
+  CHECK(SameRect(fallback, kViewport) && frame.list.Count() == 1);
+  const auto& tint = frame.list.Data()[0];
+  CHECK(tint.id == SubDrawId(CombineId(0, 0x80000000u), 0) && tint.type == CmdType::kFillRect &&
+        SameRect(tint.bounds, kViewport) && SameRect(tint.clip, kClip) &&
+        SameColor(tint.color, Color::FromHex(0x000000, 140)));
+  CHECK(page.Diagnostics().dropped_cmds == 0 && frame.canvas.PopTransform());
+
+  struct Capture {
+    const Theme* theme = nullptr;
+    WidgetId id = kInvalidWidgetId;
+    Rect rect;
+    uint32_t version = 0;
+    bool drew = false;
+  } capture;
+  const StyleHooks styles{
+      .user_data = &capture,
+      .draw_backdrop = [](Canvas& canvas, WidgetId id, const Rect& rect, const BackdropProps& props,
+                          const Theme& theme, void* user_data) {
+        auto& observed = *static_cast<Capture*>(user_data);
+        observed = {&theme, id, rect, props.content_version,
+                    canvas.FillRect(SubDrawId(id, 1), rect, theme.accent)};
+      }};
+  frame.list.Clear();
+  PageBuilder styled({.canvas = &frame.canvas, .viewport = kViewport, .styles = &styles});
+  Rect custom;
+  styled.HStack({.gap = 0}, [&] {
+    styled.Spacer(6);
+    custom = styled.Backdrop(
+        {.id = 3, .fallback_tint = Color::FromHex(0, 0), .content_version = 8});
+  });
+  CHECK(SameRect(custom, {6, 0, 14, 16}) && SameRect(capture.rect, custom));
+  CHECK(capture.theme == &styled.CurrentTheme() && capture.id == 3 && capture.version == 8 &&
+        capture.drew && frame.list.Count() == 1);
+  const auto* command = frame.list.FindById(SubDrawId(3, 1));
+  CHECK(command != nullptr && SameColor(command->color, styled.CurrentTheme().accent));
+
+  const auto before_scroll = frame.list.Count();
+  PageBuilder scroll({.canvas = &frame.canvas, .viewport = kViewport});
+  Rect empty;
+  scroll.ScrollView({.show_scrollbar = false}, [&] { empty = scroll.Backdrop({.id = 4}); });
+  CHECK(empty.Empty() && frame.list.Count() == before_scroll &&
+        scroll.Diagnostics().dropped_cmds == 0);
+
+  DrawCmd one_command[1]{};
+  DisplayList one(one_command, std::size(one_command));
+  Canvas limited(one, kViewport);
+  PageBuilder queued({.canvas = &limited, .viewport = kViewport});
+  queued.ZStack({}, [&] {
+    queued.Backdrop({.id = 1});
+    queued.Backdrop({.id = 2, .fallback_tint = Color::FromHex(0, 0)});
+    queued.Backdrop({.id = 3});
+  });
+  CHECK(one.Count() == 1 && queued.Diagnostics().dropped_cmds == 1);
+  return true;
+}
+
+#if MCUI_RENDER_EFFECTS
+bool BackdropBlurRecordsParametersAndFallsBackUnderTransform() {
+  FrameStorage frame;
+  constexpr Rect kViewport{0, 0, 20, 16};
+  constexpr Rect kClip{4, 3, 10, 9};
+  constexpr StackBlurPassParams kBlur{.radius = 2};
+  constexpr StackBlurPassParams kZero{};
+  frame.canvas.SetClip(kClip);
+  PageBuilder page({.canvas = &frame.canvas, .viewport = kViewport});
+  bool translated = false;
+  bool restored = false;
+  page.ZStack({}, [&] {
+    page.Backdrop({.id = 1, .content_version = 7, .blur = &kBlur});
+    page.Backdrop({.id = 2, .blur = &kZero});
+    page.Backdrop({.id = 3});
+    translated = frame.canvas.PushTransform(Matrix2D::Translate(6, 5));
+    page.Backdrop({.id = 4, .blur = &kBlur});
+    page.Backdrop({.id = 5, .fallback_tint = Color::FromHex(0, 0), .blur = &kBlur});
+    restored = frame.canvas.PopTransform();
+    frame.canvas.SetClip({});
+    page.Backdrop({.id = 6, .blur = &kBlur});
+    page.Backdrop({.id = 7});
+  });
+  CHECK(translated && restored && frame.list.Count() == 5 && page.Diagnostics().dropped_cmds == 0);
+  const auto* pass = frame.list.FindById(SubDrawId(1, 0));
+  CHECK(pass != nullptr && pass->type == CmdType::kCustomPass && pass->content_version == 7 &&
+        pass->payload.custom_pass.fn == EffectsPassStackBlur &&
+        pass->payload.custom_pass.user_data == &kBlur &&
+        pass->payload.custom_pass.read_radius == 2);
+  CHECK(SameRect(pass->bounds.Intersect(pass->clip), kClip));
+  for (const WidgetId id : {2, 3, 4, 7}) {
+    const auto* cmd = frame.list.FindById(SubDrawId(id, 0));
+    CHECK(cmd != nullptr && cmd->type == CmdType::kFillRect && SameRect(cmd->bounds, kViewport) &&
+          SameColor(cmd->color, Color::FromHex(0x000000, 140)));
+    CHECK(id == 7 ? cmd->clip.Empty() : SameRect(cmd->clip, kClip));
+  }
+  CHECK(frame.list.FindById(SubDrawId(5, 0)) == nullptr &&
+        frame.list.FindById(SubDrawId(6, 0)) == nullptr);
+
+  DisplayList full(nullptr, 0);
+  Canvas limited(full, kViewport);
+  PageBuilder rejected({.canvas = &limited, .viewport = kViewport});
+  rejected.Backdrop({.blur = &kBlur});
+  CHECK(full.Count() == 0 && rejected.Diagnostics().dropped_cmds == 1);
+  return true;
+}
+
+bool BackdropBlurAndTintReplayWithCommandMasks() {
+  constexpr Rect kViewport{0, 0, 12, 6};
+  constexpr Rect kBackdrop{2, 1, 8, 4};
+  constexpr auto kBlack = Color::FromHex(0x000000);
+  constexpr auto kWhite = Color::FromHex(0xffffff);
+  constexpr auto kRed = Color::FromHex(0xff0000);
+  const uint8_t mask_pixels[]{255, 0};
+  const AlphaMaskDesc mask{SurfaceView::FromAlpha8(mask_pixels, 1, 2, 1), {4, 2}};
+  StackBlurPassParams blur{.radius = 1, .tint = Color::FromHex(0, 0), .noise_amplitude = 0};
+  FrameStorage blurred, tinted, updated;
+  const auto draw = [&](FrameStorage& frame, const StackBlurPassParams* params, uint32_t version) {
+    if (!frame.canvas.FillRect(10, kViewport, kBlack) ||
+        !frame.canvas.FillRect(11, {6, 0, 6, 6}, kWhite)) {
+      return false;
+    }
+    PageBuilder page({.canvas = &frame.canvas, .viewport = kBackdrop});
+    page.WithAlphaMask(&mask, [&] {
+      page.Backdrop({.id = 12, .fallback_tint = kRed, .content_version = version, .blur = params});
+    });
+    return page.Diagnostics().dropped_cmds == 0;
+  };
+  CHECK(draw(blurred, &blur, 1) && draw(tinted, nullptr, 1));
+  const auto* pass = blurred.list.FindById(SubDrawId(12, 0));
+  const auto* tint = tinted.list.FindById(SubDrawId(12, 0));
+  CHECK(pass != nullptr && pass->type == CmdType::kCustomPass && pass->alpha_mask == nullptr);
+  CHECK(tint != nullptr && tint->type == CmdType::kFillRect && tint->alpha_mask == &mask);
+
+  std::array<uint32_t, kViewport.Area()> blur_pixels{}, tint_pixels{};
+  const Surface blurred_target = Surface::FromArgb8888(blur_pixels.data(), 12, 6, 12);
+  const Surface tinted_target = Surface::FromArgb8888(tint_pixels.data(), 12, 6, 12);
+  alignas(uint32_t) std::array<uint8_t, 4096> memory{};
+  const EffectsScratch scratch{memory.data(), memory.size()};
+  SoftwareRasterizer rasterizer;
+  CHECK(RenderToSurface(rasterizer, blurred_target, blurred.list, {}, true, nullptr, scratch) ==
+        RenderStatus::kOk);
+  CHECK(RenderToSurface(rasterizer, tinted_target, tinted.list) == RenderStatus::kOk);
+  for (int16_t y = 0; y < kViewport.height; ++y) {
+    for (int16_t x = 0; x < kViewport.width; ++x) {
+      const auto base = x < 6 ? kBlack : kWhite;
+      auto expected_blur = base;
+      if (kBackdrop.Contains({x, y, 1, 1})) {
+        if (x == 5) {
+          expected_blur = Color::FromHex(0x404040);
+        } else if (x == 6) {
+          expected_blur = Color::FromHex(0xbfbfbf);
+        }
+      }
+      const auto expected_tint = x == 4 && y == 2 ? kRed : base;
+      CHECK(blurred_target.RowArgb8888(y)[x] == expected_blur.ToPremulArgb8888());
+      CHECK(tinted_target.RowArgb8888(y)[x] == expected_tint.ToPremulArgb8888());
+    }
+  }
+  blur.tint = kRed;
+  CHECK(draw(updated, &blur, 2));
+  DirtyTracker tracker;
+  const DisplayCaps caps{.width = kViewport.width, .height = kViewport.height};
+  CHECK(tracker.Compute(blurred.list, updated.list, caps).union_rect.Contains(kBackdrop));
+  CHECK(tracker.Compute(updated.list, updated.list, caps).count == 0);
+  CHECK(RenderToSurface(rasterizer, blurred_target, updated.list, {}, true, nullptr, scratch) ==
+        RenderStatus::kOk);
+  CHECK(blurred_target.RowArgb8888(2)[5] == kRed.ToPremulArgb8888());
+  return true;
+}
+#endif
 
 bool PageDrawIdsAreStableAndUnique() {
   FrameStorage frame;
@@ -2255,6 +2854,12 @@ bool TtfLayoutAndPixelReplay() {
 }
 
 bool RunTests() {
+#if MCUI_RENDER_EFFECTS
+  if (!BackdropBlurRecordsParametersAndFallsBackUnderTransform() ||
+      !BackdropBlurAndTintReplayWithCommandMasks()) {
+    return false;
+  }
+#endif
 #if MCUI_RENDER_TTF
   if (!TtfRolePriorityAndFallback() || !TtfLayoutAndPixelReplay()) {
     return false;
@@ -2270,6 +2875,12 @@ bool RunTests() {
          CountsEachDroppedCommandHitAndSlot() && CustomCanvasScopes() &&
          CustomInteractiveRoutesTouchAndSkipsUnusedSlots() &&
          CustomInteractiveIsolatesClipAndLayer() &&
+         ModalLayerFiltersControlsAndPreservesHits() &&
+         ModalLayerCancelsCustomPressAcrossFrames() &&
+         ModalLayerStopsScrollDragAndFocusReveal() && AlphaMaskScopesReplaceSuspendAndRestore() &&
+         ContentMasksAndScrollbarAreIsolated() &&
+         FullClipStackPreservesMaskAndSuppressesScrollDrawing() &&
+         AlphaMaskVersionTracksSameAddressPixelChanges() && BackdropLayoutTintAndStyleOverride() &&
          CustomInteractiveScrollFollowsKeyboardAndEncoder() &&
          CustomInteractiveScrollCancelsPointerPress() && PageDrawIdsAreStableAndUnique() &&
          ScrollViewClipsDrawingAndTouch() && ScrollViewTracksRealDragThroughDirectionChanges() &&

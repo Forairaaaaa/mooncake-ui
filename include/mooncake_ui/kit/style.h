@@ -10,6 +10,9 @@
 #include "mooncake_ui/render/canvas.h"
 #include "mooncake_ui/render/text_layout.h"
 #include "mooncake_ui/render/types.h"
+#if MCUI_RENDER_EFFECTS
+#include "mooncake_ui/render/effects.h"
+#endif
 
 namespace mcui::kit {
 
@@ -53,6 +56,17 @@ struct ImageProps {
   bool dither = false;
   int16_t width = 0;
   int16_t height = 0;
+};
+
+struct BackdropProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  render::Color fallback_tint = render::Color::FromHex(0x000000, 140);
+  int16_t width = 0;
+  int16_t height = 0;
+  uint32_t content_version = 0;
+#if MCUI_RENDER_EFFECTS
+  const render::StackBlurPassParams* blur = nullptr;
+#endif
 };
 
 struct DividerProps {
@@ -202,6 +216,8 @@ struct StyleHooks {
                          const Theme& theme, void* user_data) = nullptr;
   void (*draw_image)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
                      const ImageProps& props, const Theme& theme, void* user_data) = nullptr;
+  void (*draw_backdrop)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                        const BackdropProps& props, const Theme& theme, void* user_data) = nullptr;
 };
 
 constexpr uint32_t SubDrawId(core::WidgetId widget_id, uint32_t slot) {

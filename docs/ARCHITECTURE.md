@@ -1,6 +1,6 @@
-# mooncake-ui 架构设计文档（v1.4 基线）
+# mooncake-ui 架构设计文档（v1.6 基线）
 
-> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v1.4 基线**实际架构与接口边界（L1 v1.x 四期全部收官）；设计规范见 `docs/DESIGN_SYSTEM.md`，L1 渲染引擎深度架构见 `docs/L1_ARCHITECTURE.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
+> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v1.6 基线**实际架构与接口边界（L1 v1.5 能力与 L2/L3 垂直升级 Spec 01–28 全部收官）；设计规范见 `docs/DESIGN_SYSTEM.md`，L1 渲染引擎深度架构见 `docs/L1_ARCHITECTURE.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
 
 ## 1. 核心理念：MCU 优先、做“分层库”不做“全家桶框架”
 
@@ -22,8 +22,9 @@
 +-----------------------------------------------------------------------+
 |  L3  mcui::kit : 可组合 UI 库与声明式页面层                            |
 |      - Balanced Studio 双主题 (RGB565 无色偏) + StyleHooks + 零堆诊断  |
-|      - 单遍栈式 PageBuilder (VStack/HStack/ZStack/Card/ScrollView)     |
-|      - 控件集 (Label[多行/省略/可选TTF]/Image/Divider/ProgressBar/     |
+|      - 单遍栈式 PageBuilder (VStack/HStack/ZStack/Card/ScrollView +    |
+|        min_z_layer 模态隔离 / AlphaMaskDesc 通用蒙版 / 可选毛玻璃)     |
+|      - 控件集 (Label[多行/省略/TTF]/Image/Backdrop/Divider/ProgressBar/|
 |        ProgressArc/Icon/ListItem/Button/SegmentedControl/Switch/Slider)|
 +-----------------------------------------------------------------------+
                                     | 依赖
@@ -56,7 +57,7 @@
 +-----------------------------------------------------------------------+
 ```
 
-## 3. 各层已验收核心能力（v1.4 基线）
+## 3. 各层已验收核心能力（v1.6 基线）
 
 ### 3.1 L1：`mcui::render`
 * **多格式缓冲、分层内存、顺序流与稳定 ID（`types.h`、`matrix.h`、`surface.h`、`stream.h`、`allocator.h`、`std_allocator.h`、`frame_arena.h`、`owned_surface.h`、`draw_id.h`）**：支持 `kRgb565`/`kRgb565Swapped`/`kArgb8888`（预乘 Alpha）/`kAlpha8` 四格式字节步长 `Surface` 与只读 `SurfaceView`（含 `ByteRange`/`ByteSpan` 重叠校验）、Core 通用蒙版描述符 `AlphaMaskDesc`、2D 仿射变换矩阵 `Matrix2D`、通用行跨度掩码 `IMaskSpanProvider`、零堆单遍顺序流 `ReadStream`/`MemoryReadStream`；提供分域抽象 `IAllocator`（默认堆实现 `StdHeapAllocator` 独立于核心库）、单块有界 `FrameArena`（平凡析构 + `Checkpoint`/`Rollback`）、自动版本号托管画布 `OwnedSurface` 与 L1 作用域稳定 ID 生成器 `DrawIdGen`/`DrawIdScopeGuard`。
@@ -73,8 +74,8 @@
 * **动效、快照转场与 Headless 行为（`animator.h`、`transition.h`、`state_store.h`、`behaviors.h`）**：数值稳定的 `SpringState`（含矩阵快速幂大步长收敛）与 `ScrollState`（惯性阻尼 + 越界回弹），`UiStateStore::HasActiveAnimations()` 驱动空闲休眠；零堆零拷贝 `SnapshotTransition` 基于调用方 `SurfaceView` 与 L1 `ClipGuard`/`BlitSurface`/`BlitTransform` 提供 7 种页面转场（`kNone`/`kFade`/`kSlide*`/`kScaleFade`）；`UpdateClickable`（区分 `PressSource`、失焦自动取消按键长按）、`UpdateToggleable`、`UpdateRange`（拖拽归属防串动）。
 
 ### 3.3 L3：`mcui::kit`
-* **设计系统、双主题与可选 TTF/九宫格皮肤（`theme.h`、`style.h`、`docs/DESIGN_SYSTEM.md`）**：Balanced Studio 中性设计体系（RGB565 无色偏 `DefaultDarkTheme` Studio Graphite 与 `DefaultLightTheme` Studio Paper、`on_accent`、`caption_font`、`card_background` 九宫格皮肤，以及 `#if MCUI_RENDER_TTF` 可选 `title_ttf`/`body_ttf`/`caption_ttf` 字体与字号，关开关零符号残留）+ `StyleHooks` 单控件绘制函数覆写钩子（覆盖基础控件、图标、图像、列表项、滚动条与分段控件）。
-* **声明式构建器、多行排版、图像、局部覆写、可选动画与自定义交互控件（`builder.h`）**：单遍零堆分配 `PageBuilder`（`VStack`、`HStack`、`ZStack`、`Card`（含 `NineSliceSurface` 实例/主题皮肤）、`ScrollView`、`Spacer`），内置 `Label`（多行折行、`\n`/`\r\n`、对齐、`max_lines`、省略号、自动算高与三路字体统一解除 24B 截断）/`Image`（`SurfaceView` 四种 `ImageFit` 模式、`src_rect`、不透明度、`content_version`、父变换感知的快慢分流）/`Divider`/`ProgressBar`/`ProgressArc`/`Icon`/`ListItem`/`Button`（`kPrimary`/`kSecondary` 全圆角胶囊）/`SegmentedControl`（灰槽浮起胶囊）/`Switch`/`Slider` 共 11 个精简控件；支持栈上 RAII 作用域局部覆写（`WithTheme`、`WithStyles`、`WithAccent`、`WithRadius`、`WithMotion`）、整页/局部/单控件三级可选弹簧动画（`Theme::animate_widgets`、`MotionMode`，覆盖 `Switch`/`SegmentedControl`/`Slider`/`ProgressBar`/`ProgressArc` 且首帧不乱飞、拖拽零滞后）、`PageDiagnostics` 零堆诊断、`ScrollView` 视口裁剪/离屏双剔除/触摸惯性拖滚/按键旋钮焦点自动滚入，以及基于 `ClipGuard` 隔离的 `CustomCanvas` 与一等公民自定义交互控件入口 `CustomInteractive`。
+* **设计系统、双主题与可选 TTF/九宫格皮肤（`theme.h`、`style.h`、`docs/DESIGN_SYSTEM.md`）**：Balanced Studio 中性设计体系（RGB565 无色偏 `DefaultDarkTheme` Studio Graphite 与 `DefaultLightTheme` Studio Paper、`on_accent`、`caption_font`、`card_background` 九宫格皮肤，以及 `#if MCUI_RENDER_TTF` 可选 `title_ttf`/`body_ttf`/`caption_ttf` 字体与字号，关开关零符号残留）+ `StyleHooks` 单控件绘制函数覆写钩子（覆盖基础控件、图标、图像、毛玻璃/遮罩背景、列表项、滚动条与分段控件）。
+* **声明式构建器、多行排版、图像、通用蒙版、模态桥接与可选毛玻璃（`builder.h`）**：单遍零堆分配 `PageBuilder`（`VStack`、`HStack`、`ZStack`、`Card`（含 `NineSliceSurface` 实例/主题皮肤与 `content_mask`）、`ScrollView`（含 `content_mask` 与独立滚动条裁剪隔离）、`Spacer`），内置 `Label`（多行折行、`\n`/`\r\n`、对齐、`max_lines`、省略号、自动算高与三路字体统一解除 24B 截断）/`Image`（`SurfaceView` 四种 `ImageFit` 模式、`src_rect`、不透明度、`content_version`、父变换感知的快慢分流）/`Backdrop`（`#if MCUI_RENDER_EFFECTS` 单位父变换单遍 `EffectsPassStackBlur` 毛玻璃，关开关或非单位变换自动退化为 `FillRect`，ALL OFF 零 Effects 符号残留）/`Divider`/`ProgressBar`/`ProgressArc`/`Icon`/`ListItem`/`Button`（`kPrimary`/`kSecondary` 全圆角胶囊）/`SegmentedControl`（灰槽浮起胶囊）/`Switch`/`Slider` 共 12 个精简控件；支持 `PageContext::min_z_layer` 对接 L2 `LayerStack` 模态阻断与按压/滚拖清理、栈上 RAII 作用域覆写（`WithTheme`、`WithStyles`、`WithAlphaMask`、`WithAccent`、`WithRadius`、`WithMotion`）、整页/局部/单控件三级可选弹簧动画（`Theme::animate_widgets`、`MotionMode`）、`PageDiagnostics` 零堆诊断、`ScrollView` 视口裁剪/离屏双剔除/触摸惯性拖滚/按键旋钮焦点自动滚入，以及基于 `ClipGuard` 隔离的 `CustomCanvas` 与一等公民自定义交互控件入口 `CustomInteractive`。
 
 ## 4. 生态打包与目录结构
 
@@ -96,7 +97,7 @@ mooncake-ui/
 │   ├── DEVELOPMENT.md            # 本机测试、WASM、OrbStack Docker 与烧录指南
 │   ├── SPEC_PROTOCOL.md          # 跨模型 Spec 协作协议
 │   └── specs/
-│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–27)
+│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–28)
 ├── include/mooncake_ui/          # render/ (23), core/ (11), kit/ (3)
 ├── src/                          # render/ (22), core/ (10), kit/ (3)
 ├── third_party/                  # stb/ (MIT/PD), pngdec/ (Apache-2.0+Zlib), jpegdec/ & animatedgif/ (Apache-2.0) + 逐文件许可清单

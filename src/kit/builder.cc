@@ -78,6 +78,13 @@ float NormalizeProgress(float value) {
   return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
 }
 
+void ClearPress(core::WidgetStateSlot& slot) {
+  slot.pressed = false;
+  slot.press_source = core::PressSource::kNone;
+  slot.hold_confirmed = false;
+  slot.hold_elapsed_ms = 0;
+}
+
 float AnimateValue(core::WidgetStateSlot* slot, float target, bool animate) {
   if (slot == nullptr) {
     return target;
@@ -243,6 +250,8 @@ bool PageBuilder::BeginScrollView(const ScrollViewProps& props, ScrollFrame& scr
     scroll.clip_guard = canvas->EnterClipScope(scroll.visible_clip);
     if (!scroll.clip_guard.active) {
       scroll.visible_clip = {};
+    } else if (props.content_mask != nullptr && props.content_mask->Valid()) {
+      canvas->SetAlphaMask(props.content_mask);
     }
   }
 
@@ -253,10 +262,16 @@ bool PageBuilder::BeginScrollView(const ScrollViewProps& props, ScrollFrame& scr
   float offset = 0;
   if (scroll.slot != nullptr) {
     auto& state = scroll.slot->scroll;
-    scroll.consumes_pointer = state.dragging;
-    if (context_.gesture != nullptr) {
-      UpdateScroll(state, props, scroll.visible_clip, *context_.gesture);
-      scroll.consumes_pointer |= state.dragging;
+    if (context_.z_layer < context_.min_z_layer) {
+      if (state.dragging) {
+        state.EndDrag(0.0f);
+      }
+    } else {
+      scroll.consumes_pointer = state.dragging;
+      if (context_.gesture != nullptr) {
+        UpdateScroll(state, props, scroll.visible_clip, *context_.gesture);
+        scroll.consumes_pointer |= state.dragging;
+      }
     }
     offset = state.offset;
   }
@@ -298,17 +313,20 @@ void PageBuilder::EndScrollView(const ScrollViewProps& props, const ScrollFrame&
     offset = state.offset;
     dragging = state.dragging;
   }
-  if (props.show_scrollbar && max_offset > 0.0f) {
-    constexpr int kMaxExtent = std::numeric_limits<int16_t>::max();
-    const ScrollbarState state{
-        props.axis, offset, max_offset,
-        static_cast<int16_t>(std::min(viewport_extent, kMaxExtent)),
-        static_cast<int16_t>(std::min<int64_t>(content_extent, kMaxExtent)), dragging};
-    DrawStyled(scroll.visible_clip, &StyleHooks::draw_scrollbar, scroll.id, scroll.visible_clip,
-               state);
-  }
   if (auto* canvas = context_.canvas) {
     canvas->ExitClipScope(scroll.clip_guard);
+    if (props.show_scrollbar && max_offset > 0.0f && !scroll.visible_clip.Empty()) {
+      const CanvasScope scope{*canvas, canvas->EnterClipScope(scroll.visible_clip)};
+      if (scope.guard.active) {
+        constexpr int kMaxExtent = std::numeric_limits<int16_t>::max();
+        const ScrollbarState state{
+            props.axis, offset, max_offset,
+            static_cast<int16_t>(std::min(viewport_extent, kMaxExtent)),
+            static_cast<int16_t>(std::min<int64_t>(content_extent, kMaxExtent)), dragging};
+        DrawStyled(scroll.visible_clip, &StyleHooks::draw_scrollbar, scroll.id, scroll.visible_clip,
+                   state);
+      }
+    }
   }
   scroll_ = scroll.parent;
   --depth_;
@@ -388,12 +406,13 @@ bool PageBuilder::AcceptsPointer(WidgetId id, render::Point pos) const {
   if (context_.prev_hits == nullptr) {
     return true;
   }
-  const WidgetId hit = context_.prev_hits->HitTest(pos);
+  const WidgetId hit = context_.prev_hits->HitTest(pos, context_.min_z_layer);
   return hit == core::kInvalidWidgetId || hit == id;
 }
 
 bool PageBuilder::HasFocus(WidgetId id) const {
-  return context_.focus != nullptr && context_.focus->Focused() == id;
+  return context_.z_layer >= context_.min_z_layer && context_.focus != nullptr &&
+         context_.focus->Focused() == id;
 }
 
 bool PageBuilder::ResolveMotion(MotionMode motion) const {
@@ -437,19 +456,26 @@ PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const Layo
   Interaction route{
       .hit_rect = hit_rect,
       .slot = needs_slot ? GetStateSlot(id, true) : nullptr,
-      .input = context_.input,
-      .gesture = context_.gesture,
-      .focused = enabled && focusable && HasFocus(id),
+      .input = nullptr,
+      .gesture = nullptr,
+      .focused = false,
   };
+  const bool blocked = context_.z_layer < context_.min_z_layer;
+  if (blocked) {
+    if (route.slot != nullptr) {
+      ClearPress(*route.slot);
+    }
+    return route;
+  }
+  route.input = context_.input;
+  route.gesture = context_.gesture;
+  route.focused = enabled && focusable && HasFocus(id);
   if (scroll_ != nullptr && route.focused) {
     TrackFocusedChild(rect);
   }
   if (scroll_ != nullptr && scroll_->consumes_pointer) {
     if (route.slot != nullptr && route.slot->press_source == core::PressSource::kPointer) {
-      route.slot->pressed = false;
-      route.slot->press_source = core::PressSource::kNone;
-      route.slot->hold_confirmed = false;
-      route.slot->hold_elapsed_ms = 0;
+      ClearPress(*route.slot);
     }
     if (route.input != nullptr &&
         (route.input->type == core::InputEventType::kPointerDown ||
@@ -567,6 +593,13 @@ Rect PageBuilder::Image(const ImageProps& props) {
   if (!src.Empty() && props.opacity != 0) {
     DrawStyled(rect, &StyleHooks::draw_image, id, rect, props);
   }
+  return rect;
+}
+
+Rect PageBuilder::Backdrop(const BackdropProps& props) {
+  const WidgetId id = ResolveId(props.id);
+  const Rect rect = AllocateRect(props.width, props.height).ToRect();
+  DrawStyled(rect, &StyleHooks::draw_backdrop, id, rect, props);
   return rect;
 }
 

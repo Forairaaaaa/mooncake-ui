@@ -709,6 +709,21 @@ void DrawImage(Canvas& canvas, WidgetId id, const Rect& rect, const ImageProps& 
                                           props.dither, {}, render::EdgeMode::kClamp));
 }
 
+void DrawBackdrop(Canvas& canvas, WidgetId id, const Rect& rect, const BackdropProps& props,
+                  const Theme&, void* data) {
+#if MCUI_RENDER_EFFECTS
+  if (props.blur != nullptr && props.blur->radius > 0 && canvas.Transform().IsIdentity()) {
+    CountDropped(data, canvas.CustomPixelPass(SubDrawId(id, 0), rect, render::EffectsPassStackBlur,
+                                              props.blur, props.blur->radius,
+                                              props.content_version));
+    return;
+  }
+#endif
+  if (props.fallback_tint.a != 0) {
+    CountDropped(data, canvas.FillRect(SubDrawId(id, 0), rect, props.fallback_tint));
+  }
+}
+
 void DrawListItem(Canvas& canvas, WidgetId id, const Rect& rect, const ListItemProps& props,
                   const core::ClickableResult& state, const Theme& theme, void* data) {
   const Color primary = props.enabled ? theme.text_primary : theme.disabled;
@@ -833,6 +848,7 @@ const StyleHooks& DefaultStyles() {
       .draw_scrollbar = DrawScrollbar,
       .draw_segmented = DrawSegmented,
       .draw_image = DrawImage,
+      .draw_backdrop = DrawBackdrop,
   };
   return kStyles;
 }
