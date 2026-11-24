@@ -63,6 +63,7 @@
   CONFIG_MCUI_RENDER_CODEC_GIF=n
   CONFIG_ESP_MAIN_TASK_STACK_SIZE=32768
   CONFIG_FREERTOS_HZ=1000
+  CONFIG_ESP_TASK_WDT_TIMEOUT_S=15
   ```
 * **运行时 Cache Line 查询与降级路径（严禁写死 64 B）**：
   * 在示例内封装对 `esp_private/esp_cache_private.h` 中 `esp_cache_get_alignment(MALLOC_CAP_SPIRAM, &ext_cache_line)`（及内部 SRAM 对应对齐）的调用（绑定 `espressif/idf:v5.4`）；
@@ -74,7 +75,7 @@
   * 主画布：`1280 × 720` `kRgb565`（`1,843,200 B` 向上取整分配，记录真实 `alloc_bytes`），供 `Compositor` 以 `RenderMode::kDirectBuffer` 直写；
   * 软件参考画布（独立增量对比）与独立全刷参考画布：各 `1280 × 720` `kRgb565`；
   * 离屏自检画布：`256 × 128` `kRgb565`（已注册父缓冲，验证 ④⑤）与专用带行 padding + 尾部哨兵字节的离屏分配（如 `stride_px = 264` 且尾部保留哨兵页，验证越界/padding 保护）；
-  * 预生成只读资产：大尺寸 `kRgb565` 背景/卡片贴图（`640×360`、`320×240`、`256×256`）与 `kAlpha8` 图标蒙版（`128×128`），全部注册为只读父缓冲并在生成后执行一次检查返回值的 C2M 刷入 PSRAM；
+  * 预生成只读资产：大尺寸 `kRgb565` 背景/卡片贴图（`640×360`、`320×240`、`128×128`）与 `kAlpha8` 图标蒙版（`128×128`），全部注册为只读父缓冲并在生成后执行一次检查返回值的 C2M 刷入 PSRAM；
   * Effects 工作区：`2 MiB` PSRAM `EffectsScratch`（不注册进 PPA 表，专门验证未注册平面自动回退与上屏 `CopyPixels` 同步）。
 
 ### 3.2 `PpaRasterizer` 外部装饰器契约（严格遵循 Spec 23 §3.3 与 IDF v5.4 驱动行为）
@@ -144,7 +145,7 @@
 * **四组 1280×720 确定性上屏场景**（固定资产、稳定 `DrawId`、固定帧号动画参数）：
   1. **`fill_heavy`（`kStrictExact`）**：1280×720 背景清屏 + 多层大尺寸 RGB565 卡片（含红/绿/蓝/不对称色）+ 局部 `RoundRect` 与 `Text`（断言 `raster_fill_ops > 0`）；
   2. **`blit_blend`（`kStrictExact` & `kExperimentalApprox` 双测）**：640×360 背景贴图 + 移动不透明 1:1 卡片 + 半透明（`opacity ∈ {1, 127, 128, 254}`）卡片 + 8-bit `kAlphaMask`（覆盖 `0/1/127/128/254/255` 梯度及 `color.a ∈ {128, 255}`）；严格模式断言 `raster_srm_copy_ops > 0`，实验模式分别断言 `raster_blend_rgb565_ops > 0` 且 `raster_blend_a8_ops > 0`；
-  3. **`srm_transform`（`kStrictExact` & `kExperimentalApprox` 双测）**：严格模式测非方形卡片精确 90°/180°/270° 旋转（含非零源偏移裁切，断言 `raster_srm_rotate_ops > 0`）；实验模式测 `EdgeMode::kClamp` 双线性缩放，包含 `{8, 12, 16, 17, 24}/16`（如 `256×256 × 17/16 = 272×272` 验证不可约 1/16 步进精度，断言 `raster_srm_scale_ops > 0`）；
+  3. **`srm_transform`（`kStrictExact` & `kExperimentalApprox` 双测）**：严格模式测非方形卡片精确 90°/180°/270° 旋转（含非零源偏移裁切，断言 `raster_srm_rotate_ops > 0`）；实验模式测 `EdgeMode::kClamp` 双线性缩放，使用 `128×128` 源贴图覆盖 `{8, 12, 16, 17, 24}/16`（输出 `64×64` 至 `192×192`，含 `128×128 × 17/16 = 136×136` 验证不可约 1/16 步进精度且全部远大于 `min_ppa_area_px`，断言 `raster_srm_scale_ops > 0`）；
   4. **`mixed_ui_effects`（`kStrictExact`）**：底层大图填充/贴图 + 固定 `radius = 6`、区域 `{240, 120, 800, 480}` 的 `EffectsPassStackBlur`（2 MiB 未注册 PSRAM `EffectsScratch`，期望 `RenderStatus::kOk`）+ 顶层文字/圆角控件 + 一张**严格位于模糊区外（留出 `> radius` 边距，例如 `x ∈ [16, 200]`、面积 `>= min_ppa_area_px`）的移动不透明卡片**。命中门禁按记录分别绑定：**`full` 记录**断言 `custom_pass_ops > 0` 与 `mismatched_pixels == 0`（全屏 4 块 `640×360` 瓦片均与模糊区相交，`raster_fill_ops == 0` 合法）；**`dirty` 记录**（仅模糊区外卡片增量移动，绕过 Effects 走主画布 `DrawTile`）断言 `raster_fill_ops > 0` 与 `mismatched_pixels == 0`。
 * **启动契约自检套件（独立于 30 帧计时，结果单独汇总于顶层 `self_checks`）**：
   1. **独立全刷参考多帧核对**：每个场景以独立 `Compositor` 历史先全刷 1 帧再跑连续 4 帧增量脏区（共 5 帧，覆盖多脏区、右下边界、跨 Cache Line 非对齐窄块）；**每帧均与同一帧的独立 SW 全刷参考逐像素比对**，并断言脏区外像素与前帧完全一致；
@@ -250,3 +251,5 @@
   * 采纳方案 1，明确 §3.3 显示 SRM 提交先设置 `config.mode = PPA_TRANS_MODE_NON_BLOCKING`，再调用 `ppa_do_scale_rotate_mirror(client, &config)`，匹配 ESP-IDF v5.4 两参数签名，其余 1000 ms 有界等待与 `PpaFatalFault` 契约不变。
 * **2026-11-23（Architect 裁决第 2 次 `[SPEC_BLOCKER]` 修订 §3.2(3) 与 §4）**：
   * 明确本示例必须兼容原版未打补丁的 `espressif/idf:v5.4`（拒绝维护私有补丁镜像与更换 SDK）；将 `PpaFatalFault` 精确界定为原版 v5.4 驱动可观测的全部提交后故障（`1000 ms` 等待超时、提交后 `ppa_do_* != ESP_OK`、`esp_cache_msync != ESP_OK`），如实记录上游 `ppa_event_data_t` 为空导致无法观测底层 `RX_DESC_ERROR` 的限制，由提交前 `RegisteredAllocation` 强预检与逐像素校验兜底；同步将 §3.2(3) 残余 `ppa_pending > 0` 统一为 `write_borrows > 0`。
+* **2026-11-23（基于 Tab5 首轮实机看门狗反馈修订 §3.1 与 §3.4）**：
+  * 将 `srm_transform` 缩放源贴图由 `256×256` 调整为 `128×128`（仍完整覆盖 `{8, 12, 16, 17, 24}/16` 与不可约 `17/16 → 136×136`，将纯软件双线性像素量降低 4× 以避免单轮 SW 参考耗时过长）；`sdkconfig.defaults` 增加 `CONFIG_ESP_TASK_WDT_TIMEOUT_S=15`，并在校验/基准循环中每次单帧渲染之间 `vTaskDelay(1)` 喂狗，以及在非计时阶段间隙打印简洁阶段进度日志。
