@@ -1,8 +1,8 @@
 # mooncake-ui L1 渲染层架构设计文档（v1.5 基线）
 
-* **文档状态**：`Current Baseline (v1.5)`（完整反映 Spec 13–23 全部已验收实现）
+* **文档状态**：`Current Baseline (v1.5)`（完整反映 Spec 13–24 全部已验收实现）
 * **目标模块**：`mcui::render`（L1 渲染引擎层）
-* **关联文档**：`docs/ARCHITECTURE.md`（全局三层架构）、`AGENTS.md`（编码与合规红线）、`docs/DESIGN_SYSTEM.md`（Balanced Studio 审美规范）、`docs/specs/archive/13..23-*.md`（历史阶段 Spec 归档）
+* **关联文档**：`docs/ARCHITECTURE.md`（全局三层架构）、`AGENTS.md`（编码与合规红线）、`docs/DESIGN_SYSTEM.md`（Balanced Studio 审美规范）、`docs/specs/archive/13..24-*.md`（历史阶段 Spec 归档）
 
 ## 1. 战略定位与五项核心原则
 
@@ -140,8 +140,14 @@
   * 基础 L3 设置界面：**48.3–50.4 FPS**，单帧 **1.3–2.8 ms**；
   * L3 设置界面 + `72×24` GIF 动图并发播放：**43.4–43.7 FPS**，单帧中位数 **3.76 ms**，剩余内部 RAM **214 KiB**；
   * 160 MHz `96×96` 离屏 `ConicGradient`（含 `atan2f`）相对纯色增量：**+4.79 ms/帧**。
+* **M5Stack Tab5（ESP32-P4 360 MHz，200 MHz 32 MB PSRAM，1280×720 MIPI-DSI，零改库 PPA 装饰器 `examples/tab5_ppa_benchmark/`，13/13 契约自检 + 12/12 基准全绿、360 帧热路径 0 分配）**：
+  * `fill_heavy`（`strict_exact`，逐字一致）：全刷 **4.19×**（55.6 → 13.3 ms），脏区 **4.12×**（18.4 → 4.5 ms，**67.5 FPS**）；
+  * `srm_transform` 正交旋转（`strict_exact`，逐字一致）：全刷 **7.44×**（68.4 → 9.2 ms），脏区 **9.10×**（38.6 → 4.2 ms，**133.7 FPS**）；
+  * `blit_blend`（`experimental_approx`，max 1/1/1 LSB）：全刷 **4.85×**（120.7 → 24.9 ms），脏区 **7.70×**（74.9 → 9.7 ms，**50.2 FPS**）；
+  * `srm_transform` 双线性缩放（`experimental_approx`，max 1/1/1 LSB）：全刷 **78.68×**（1,044.2 → 13.3 ms），脏区 **100.98×**（1,018.1 → 10.1 ms，**54.3 FPS**）；
+  * `mixed_ui_effects` 脏区绕过（`strict_exact`，逐字一致）：**338.9 FPS**，剩余 PSRAM **19.5 MB**、内部 SRAM **545 KB**。
 
-## 6. L1 演进归档索引（Spec 13–23）
+## 6. L1 演进归档索引（Spec 13–24）
 
 | Spec | 主题 | 归档路径 |
 | :--- | :--- | :--- |
@@ -156,3 +162,4 @@
 | Spec 21 | 纯 L1 多分辨率综合展示与三路校验套件（`l1_showcase`） | `docs/specs/archive/21-l1-showcase.md` |
 | Spec 22 | L1 光栅热路径低复杂度提速优化（无除法 `/255`、32 位 StackBlur、矢量扫描线步进与可选 PSRAM Effects） | `docs/specs/archive/22-l1-hotpath-optimization.md` |
 | Spec 23 | L1 2D 硬件加速免改库扩展同步契约（`IRasterizer::FinishSurface` 5 处边界、三方 Cache 契约与可证伪延迟光栅单测） | `docs/specs/archive/23-l1-hw2d-extension-hook.md` |
+| Spec 24 | M5Stack Tab5（ESP32-P4）零改库 PPA 硬件加速与 PSRAM 对比测试示例（`examples/tab5_ppa_benchmark/`） | `docs/specs/archive/24-tab5-ppa-benchmark-example.md` |

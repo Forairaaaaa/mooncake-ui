@@ -91,12 +91,12 @@ mooncake-ui/
 ├── library.json                  # PlatformIO 库清单
 ├── docs/
 │   ├── ARCHITECTURE.md           # 本文档 (现行三层架构基线)
-│   ├── L1_ARCHITECTURE.md        # L1 渲染引擎深度架构手册 (v1.5 基线，含 Spec 13–23)
+│   ├── L1_ARCHITECTURE.md        # L1 渲染引擎深度架构手册 (v1.5 基线，含 Spec 13–24)
 │   ├── DESIGN_SYSTEM.md          # Balanced Studio 审美规范与 Impeccable 视觉验收规矩
 │   ├── DEVELOPMENT.md            # 本机测试、WASM、OrbStack Docker 与烧录指南
 │   ├── SPEC_PROTOCOL.md          # 跨模型 Spec 协作协议
 │   └── specs/
-│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–23)
+│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–24)
 ├── include/mooncake_ui/          # render/ (22), core/ (9), kit/ (3)
 ├── src/                          # render/ (22), core/ (8), kit/ (3)
 ├── third_party/                  # stb/ (MIT/PD), pngdec/ (Apache-2.0+Zlib), jpegdec/ & animatedgif/ (Apache-2.0) + 逐文件许可清单
@@ -105,7 +105,8 @@ mooncake-ui/
 ├── tools/                        # setup_emsdk.sh, dev_shell.sh, flash_host.sh, pio_build.py,
 │                                 # asset_baker/ (bake_font.py, bake_icon.py)
 ├── examples/                     # shared/, l1_basic_dial, l1_nineslice_demo, l1_vector_diagnostics,
-│                                 # l1_effects_showcase, l1_media_showcase, l1_wasm_dial, l2_headless_panel,
-│                                 # l3_settings_demo, esp_idf_m5unified, pio_m5unified
+│                                 # l1_effects_showcase, l1_media_showcase, l1_showcase, l1_showcase_esp_idf,
+│                                 # tab5_ppa_benchmark, l1_wasm_dial, l2_headless_panel, l3_settings_demo,
+│                                 # esp_idf_m5unified, pio_m5unified
 └── tests/unit/                   # 16 组零依赖 C++ 单测（含 ergonomics 与可选 vector/effects/ttf/codecs）+ Python 资产烘焙单测
 ```

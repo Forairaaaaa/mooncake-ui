@@ -1,7 +1,7 @@
 # Spec 24: M5Stack Tab5（ESP32-P4）PPA 硬件加速与 PSRAM 对比测试示例
 
 * **Spec 编号**：24
-* **状态**：`Ready`
+* **状态**：`Accepted`
 * **所属 Phase**：L1 Hardware Validation（v1.5）
 * **前置阅读**：`AGENTS.md`、`docs/SPEC_PROTOCOL.md`、`docs/L1_ARCHITECTURE.md`（v1.5 基线）、`docs/specs/archive/23-l1-hw2d-extension-hook.md`、`docs/DEVELOPMENT.md`
 * **依赖的已验收 Spec**：Spec 23（`IRasterizer::FinishSurface` 扩展同步契约）
@@ -253,3 +253,5 @@
   * 明确本示例必须兼容原版未打补丁的 `espressif/idf:v5.4`（拒绝维护私有补丁镜像与更换 SDK）；将 `PpaFatalFault` 精确界定为原版 v5.4 驱动可观测的全部提交后故障（`1000 ms` 等待超时、提交后 `ppa_do_* != ESP_OK`、`esp_cache_msync != ESP_OK`），如实记录上游 `ppa_event_data_t` 为空导致无法观测底层 `RX_DESC_ERROR` 的限制，由提交前 `RegisteredAllocation` 强预检与逐像素校验兜底；同步将 §3.2(3) 残余 `ppa_pending > 0` 统一为 `write_borrows > 0`。
 * **2026-11-23（基于 Tab5 首轮实机看门狗反馈修订 §3.1 与 §3.4）**：
   * 将 `srm_transform` 缩放源贴图由 `256×256` 调整为 `128×128`（仍完整覆盖 `{8, 12, 16, 17, 24}/16` 与不可约 `17/16 → 136×136`，将纯软件双线性像素量降低 4× 以避免单轮 SW 参考耗时过长）；`sdkconfig.defaults` 增加 `CONFIG_ESP_TASK_WDT_TIMEOUT_S=15`，并在校验/基准循环中每次单帧渲染之间 `vTaskDelay(1)` 喂狗，以及在非计时阶段间隙打印简洁阶段进度日志。
+* **2026-11-23（Architect 验收 `Accepted` 并归档）**：
+  * 库本体零侵入、12 文件白名单、本机 ALL OFF 12/12 与 ALL ON 16/16 回归、原版 `espressif/idf:v5.4` 零警告交叉编译及 M5Stack Tab5 实机全项通过（总 `status == "PASS"`，13/13 专项自检 PASS，12/12 基准记录 PASS，360 帧 `hot_alloc_count == 0`，Fill 4.12×–4.19×、Blend/A8 4.85×–7.70×、严格正交 SRM 7.44×–9.10×、双线性缩放 SRM 78.68×–100.98×）；归档至 `docs/specs/archive/24-tab5-ppa-benchmark-example.md`，并同步更新 `docs/L1_ARCHITECTURE.md` 与 `docs/ARCHITECTURE.md`。
