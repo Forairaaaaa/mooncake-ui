@@ -131,7 +131,7 @@
   * `Tab5DsiBackend` 显式绑定当前运行中的主画布父分配（SW 参考画布与 PPA 主画布各自绑定自身父基址）；
   * `Present(area, src)` 按完整五元组核对 `src` 与 `bound_primary_.SubSurface(area)` 一致，然后统一以**主画布父基址**、`in.pic_w = 1280`、`in.block_offset_x = area.x`、`in.block_offset_y = area.y` 提交（绝不二次偏移）；
   * 结合 Tab5 面板 `offset_rotation = 0` 与 `setRotation(1)`：逻辑点 `(x, y)` → 物理 `(719 - y, x)`，逻辑半开矩形 `(x, y, w, h)` → 物理 `(720 - y - h, x, h, w)`，对应 **`PPA_SRM_ROTATION_ANGLE_270`（270° CCW）**；
-  * `Present` 采用**非阻塞 `ppa_do_scale_rotate_mirror(..., PPA_TRANS_MODE_NON_BLOCKING)` + 有界等待（`1000 ms`）**（绝不使用 `portMAX_DELAY` 的 IDF 阻塞模式），等待该笔搬运完成后再返回 `Present`（对调用方保持同步，确保 `kDirectBuffer` 下一脏区不与显示 SRM 读冲突）；超时走 `PpaFatalFault`；
+  * `Present` 采用**非阻塞 SRM 提交（先设 `config.mode = PPA_TRANS_MODE_NON_BLOCKING`，再调用 `ppa_do_scale_rotate_mirror(client, &config)`）+ 有界等待（`1000 ms`）**（绝不使用 `portMAX_DELAY` 的 IDF 阻塞模式），等待该笔搬运完成后再返回 `Present`（对调用方保持同步，确保 `kDirectBuffer` 下一脏区不与显示 SRM 读冲突）；超时走 `PpaFatalFault`；
   * PPA 直写 PSRAM 完成后 DPI DMA 直接可读（仅切回 CPU/`M5GfxBackend` 时先对 DPI 帧缓冲做 M2C 失效）；`M5.Touch` 已内部 `convertRawXY`，直接消费逻辑 `(x, y)`。
 
 ### 3.4 性能归因、四组场景、完备自检与 JSON 契约
@@ -245,3 +245,5 @@
   * `[P1]` 冻结 JSON 多帧聚合口径（`mismatched_pixels`/`over_threshold_pixels` 按 5 帧求和、通道差跨 5 帧取最大、`first_mismatch` 为 `[frame, x, y]` 或 `null`、`ops` 按 30 有效计时帧求和、`self_checks` 独立上报）。
 * **2026-11-23（Architect 冻结为 `Ready`）**：
   * 经 `6.2 astra` 终审确认 `READY_TO_FREEZE`，正式冻结进入实现阶段。
+* **2026-11-23（Architect 裁决 `[SPEC_BLOCKER]` 修订 §3.3）**：
+  * 采纳方案 1，明确 §3.3 显示 SRM 提交先设置 `config.mode = PPA_TRANS_MODE_NON_BLOCKING`，再调用 `ppa_do_scale_rotate_mirror(client, &config)`，匹配 ESP-IDF v5.4 两参数签名，其余 1000 ms 有界等待与 `PpaFatalFault` 契约不变。
