@@ -26,7 +26,7 @@ class HitRegistry {
   std::size_t Count() const;
   const HitEntry* Data() const;
   const HitEntry* FindById(WidgetId id) const;
-  WidgetId HitTest(render::Point p) const;
+  WidgetId HitTest(render::Point p, uint8_t min_z_layer = 0) const;
 
  private:
   HitEntry* storage_ = nullptr;

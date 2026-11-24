@@ -5,15 +5,17 @@
 namespace mcui::core {
 namespace {
 
-bool IsFocusable(const HitEntry& entry) { return entry.enabled && entry.focusable; }
+bool IsFocusable(const HitEntry& entry, uint8_t min_z_layer) {
+  return entry.enabled && entry.focusable && entry.z_layer >= min_z_layer;
+}
 
 }
 
 WidgetId FocusManager::Focused() const { return focused_; }
 
-bool FocusManager::SetFocus(WidgetId id, const HitRegistry& registry) {
+bool FocusManager::SetFocus(WidgetId id, const HitRegistry& registry, uint8_t min_z_layer) {
   const HitEntry* entry = registry.FindById(id);
-  if (entry == nullptr || !IsFocusable(*entry)) {
+  if (entry == nullptr || !IsFocusable(*entry, min_z_layer)) {
     return false;
   }
   focused_ = id;
@@ -22,43 +24,48 @@ bool FocusManager::SetFocus(WidgetId id, const HitRegistry& registry) {
 
 void FocusManager::ClearFocus() { focused_ = kInvalidWidgetId; }
 
-WidgetId FocusManager::Sync(const HitRegistry& registry) {
-  if (!SetFocus(focused_, registry)) {
+WidgetId FocusManager::Sync(const HitRegistry& registry, uint8_t min_z_layer) {
+  if (!SetFocus(focused_, registry, min_z_layer)) {
     ClearFocus();
   }
   return focused_;
 }
 
-WidgetId FocusManager::MoveNext(const HitRegistry& registry) { return MoveBy(1, registry); }
+WidgetId FocusManager::MoveNext(const HitRegistry& registry, uint8_t min_z_layer) {
+  return MoveBy(1, registry, min_z_layer);
+}
 
-WidgetId FocusManager::MovePrev(const HitRegistry& registry) { return MoveBy(-1, registry); }
+WidgetId FocusManager::MovePrev(const HitRegistry& registry, uint8_t min_z_layer) {
+  return MoveBy(-1, registry, min_z_layer);
+}
 
-WidgetId FocusManager::HandleNavigation(const InputEvent& event, const HitRegistry& registry) {
+WidgetId FocusManager::HandleNavigation(const InputEvent& event, const HitRegistry& registry,
+                                        uint8_t min_z_layer) {
   if (event.type == InputEventType::kKeyDown) {
     switch (event.key) {
       case KeyCode::kRight:
       case KeyCode::kDown:
-        return MoveNext(registry);
+        return MoveNext(registry, min_z_layer);
       case KeyCode::kLeft:
       case KeyCode::kUp:
-        return MovePrev(registry);
+        return MovePrev(registry, min_z_layer);
       default:
         break;
     }
   }
   if (event.type == InputEventType::kEncoderDelta && event.encoder_delta != 0) {
-    return MoveBy(event.encoder_delta, registry);
+    return MoveBy(event.encoder_delta, registry, min_z_layer);
   }
-  return Sync(registry);
+  return Sync(registry, min_z_layer);
 }
 
-WidgetId FocusManager::MoveBy(int steps, const HitRegistry& registry) {
+WidgetId FocusManager::MoveBy(int steps, const HitRegistry& registry, uint8_t min_z_layer) {
   const HitEntry* entries = registry.Data();
   const std::size_t count = registry.Count();
   std::size_t focusable_count = 0;
   std::size_t current = count;
   for (std::size_t i = 0; i < count; ++i) {
-    if (IsFocusable(entries[i])) {
+    if (IsFocusable(entries[i], min_z_layer)) {
       if (entries[i].id == focused_) {
         current = focusable_count;
       }
@@ -82,7 +89,7 @@ WidgetId FocusManager::MoveBy(int steps, const HitRegistry& registry) {
   }
 
   for (std::size_t i = 0; i < count; ++i) {
-    if (IsFocusable(entries[i]) && target-- == 0) {
+    if (IsFocusable(entries[i], min_z_layer) && target-- == 0) {
       focused_ = entries[i].id;
       break;
     }

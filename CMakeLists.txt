@@ -88,6 +88,8 @@ if(ESP_PLATFORM)
       src/core/gesture.cc
       src/core/hit_test.cc
       src/core/focus.cc
+      src/core/layer_stack.cc
+      src/core/transition.cc
       src/core/animator.cc
       src/core/state_store.cc
       src/core/behaviors.cc
@@ -170,6 +172,8 @@ add_library(mcui_core STATIC
   src/core/gesture.cc
   src/core/hit_test.cc
   src/core/focus.cc
+  src/core/layer_stack.cc
+  src/core/transition.cc
   src/core/animator.cc
   src/core/state_store.cc
   src/core/behaviors.cc
@@ -295,7 +299,7 @@ if(PROJECT_IS_TOP_LEVEL)
     target_link_libraries(test_wasm_backend PRIVATE mcui_wasm)
     target_link_libraries(test_raster_quality PRIVATE mcui_headless)
 
-    foreach(test IN ITEMS observable input_gesture focus_hit animator_behaviors)
+    foreach(test IN ITEMS observable input_gesture focus_hit animator_behaviors layer_transition)
       add_executable(test_${test} tests/unit/test_main.cc tests/unit/test_${test}.cc)
       target_link_libraries(test_${test} PRIVATE mcui::core)
       mcui_compile_settings(test_${test})

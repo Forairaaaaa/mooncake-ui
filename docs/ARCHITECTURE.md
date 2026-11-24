@@ -30,11 +30,11 @@
                                     v
 +-----------------------------------------------------------------------+
 |  L2  mcui::core : Headless 控件骨架与响应式基础层 (零视觉样式)         |
-|      - 编译期 WidgetId + IdStack / HitRegistry(含离屏焦点) & Focus     |
+|      - 编译期 WidgetId + IdStack / HitRegistry & Focus (支持模态隔离)  |
+|      - 零堆 LayerStack (嵌套模态焦点恢复链 / 外点关闭) & 快照转场原语  |
 |      - 触摸 + 实体键 + 旋钮统一输入与 GestureRecognizer (32位回绕安全) |
 |      - 侵入式零堆分配 Observable<T> & Binding<T>                       |
-|      - SpringState / ScrollState / UiStateStore (空闲休眠判定)         |
-|      - Headless Behaviors (按压源归属 / 拖拽防串动)                    |
+|      - SpringState / ScrollState / UiStateStore / Headless Behaviors   |
 +-----------------------------------------------------------------------+
                                     | 依赖
                                     v
@@ -69,8 +69,8 @@
 
 ### 3.2 L2：`mcui::core`
 * **标识与响应式（`id.h`、`observable.h`）**：编译期 FNV-1a `WidgetId` + `IdStack`；侵入式双向链表 `Observable<T>`（支持嵌套通知与回调内自析构安全）及通用 `Binding<T>`（桥接 `Observable`、指针或回调）。
-* **全硬件输入、命中与焦点（`input.h`、`gesture.h`、`hit_test.h`、`focus.h`）**：覆盖触摸、实体按键与旋钮，`GestureRecognizer` 支持 32 位时间戳自然回绕与倒退防御；`HitRegistry` 支持空矩形可聚焦条目供离屏导航且 `HitTest` 永不误触，`FocusManager` 同时服务触屏与纯按键/旋钮设备。
-* **动效与 Headless 行为（`animator.h`、`state_store.h`、`behaviors.h`）**：数值稳定的 `SpringState`（含矩阵快速幂大步长收敛）与 `ScrollState`（惯性阻尼 + 越界回弹），`UiStateStore::HasActiveAnimations()` 驱动空闲休眠；`UpdateClickable`（区分 `PressSource`、失焦自动取消按键长按）、`UpdateToggleable`、`UpdateRange`（拖拽归属防串动）。
+* **全硬件输入、命中、焦点与图层栈（`input.h`、`gesture.h`、`hit_test.h`、`focus.h`、`layer_stack.h`）**：覆盖触摸、实体按键与旋钮，`GestureRecognizer` 支持 32 位时间戳自然回绕与倒退防御；`HitRegistry` 与 `FocusManager` 支持 `min_z_layer` 模态隔离过滤；零堆 `LayerStack` 管理严格递增 `z_layer` 多层级（主页面/模态弹窗/Toast）、维护嵌套模态 `saved_focus_layer_id` 焦点恢复链与上层持焦保护，并提供按下/抬起双点校验的 `ShouldDismissTopModal`。
+* **动效、快照转场与 Headless 行为（`animator.h`、`transition.h`、`state_store.h`、`behaviors.h`）**：数值稳定的 `SpringState`（含矩阵快速幂大步长收敛）与 `ScrollState`（惯性阻尼 + 越界回弹），`UiStateStore::HasActiveAnimations()` 驱动空闲休眠；零堆零拷贝 `SnapshotTransition` 基于调用方 `SurfaceView` 与 L1 `ClipGuard`/`BlitSurface`/`BlitTransform` 提供 7 种页面转场（`kNone`/`kFade`/`kSlide*`/`kScaleFade`）；`UpdateClickable`（区分 `PressSource`、失焦自动取消按键长按）、`UpdateToggleable`、`UpdateRange`（拖拽归属防串动）。
 
 ### 3.3 L3：`mcui::kit`
 * **设计系统、双主题与可选 TTF/九宫格皮肤（`theme.h`、`style.h`、`docs/DESIGN_SYSTEM.md`）**：Balanced Studio 中性设计体系（RGB565 无色偏 `DefaultDarkTheme` Studio Graphite 与 `DefaultLightTheme` Studio Paper、`on_accent`、`caption_font`、`card_background` 九宫格皮肤，以及 `#if MCUI_RENDER_TTF` 可选 `title_ttf`/`body_ttf`/`caption_ttf` 字体与字号，关开关零符号残留）+ `StyleHooks` 单控件绘制函数覆写钩子（覆盖基础控件、图标、图像、列表项、滚动条与分段控件）。
@@ -96,9 +96,9 @@ mooncake-ui/
 │   ├── DEVELOPMENT.md            # 本机测试、WASM、OrbStack Docker 与烧录指南
 │   ├── SPEC_PROTOCOL.md          # 跨模型 Spec 协作协议
 │   └── specs/
-│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–26)
-├── include/mooncake_ui/          # render/ (22), core/ (9), kit/ (3)
-├── src/                          # render/ (22), core/ (8), kit/ (3)
+│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–27)
+├── include/mooncake_ui/          # render/ (23), core/ (11), kit/ (3)
+├── src/                          # render/ (22), core/ (10), kit/ (3)
 ├── third_party/                  # stb/ (MIT/PD), pngdec/ (Apache-2.0+Zlib), jpegdec/ & animatedgif/ (Apache-2.0) + 逐文件许可清单
 ├── backends/                     # m5gfx/, headless/, wasm/
 ├── docker/                       # 统一 ESP-IDF v5.4 + PlatformIO Docker 环境
@@ -108,5 +108,5 @@ mooncake-ui/
 │                                 # l1_effects_showcase, l1_media_showcase, l1_showcase, l1_showcase_esp_idf,
 │                                 # tab5_ppa_benchmark, l1_wasm_dial, l2_headless_panel, l3_settings_demo,
 │                                 # esp_idf_m5unified, pio_m5unified
-└── tests/unit/                   # 16 组零依赖 C++ 单测（含 ergonomics 与可选 vector/effects/ttf/codecs）+ Python 资产烘焙单测
+└── tests/unit/                   # 17 组零依赖 C++ 单测（含 ergonomics、layer_transition 与可选 vector/effects/ttf/codecs）+ Python 资产烘焙单测
 ```

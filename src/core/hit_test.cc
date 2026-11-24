@@ -30,12 +30,13 @@ const HitEntry* HitRegistry::FindById(WidgetId id) const {
   return nullptr;
 }
 
-WidgetId HitRegistry::HitTest(render::Point p) const {
+WidgetId HitRegistry::HitTest(render::Point p, uint8_t min_z_layer) const {
   const HitEntry* hit = nullptr;
   for (std::size_t i = 0; i < count_; ++i) {
     const HitEntry& entry = storage_[i];
     const render::Rect& bounds = entry.bounds;
-    if (entry.enabled && !bounds.Empty() && (hit == nullptr || entry.z_layer >= hit->z_layer) &&
+    if (entry.enabled && !bounds.Empty() && entry.z_layer >= min_z_layer &&
+        (hit == nullptr || entry.z_layer >= hit->z_layer) &&
         bounds.x <= p.x && p.x < bounds.Right() && bounds.y <= p.y && p.y < bounds.Bottom()) {
       hit = &entry;
     }
