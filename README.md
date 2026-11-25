@@ -27,6 +27,7 @@
 ## 文档
 
 * 在线文档与快速开始 — *即将上线*
+* [API 参考索引](docs/api/index.md) — L1 / L2 / L3 与后端公开 C++20 接口速查
 * [架构设计总览](docs/ARCHITECTURE.md) — 三层职责边界与目录结构
 * [L1 渲染引擎参考](docs/L1_ARCHITECTURE.md) — 渲染管线、内存模型与硬件加速钩子
 * [L3 默认主题规范](docs/L3_DEFAULT_THEME.md) — `mcui::kit` 默认皮肤的 Token 与控件形态

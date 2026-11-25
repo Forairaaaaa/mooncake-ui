@@ -2,6 +2,7 @@
 
 `mooncake-ui` 是面向现代彩色单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（MIT License，`-fno-exceptions -fno-rtti`）。
 
+* **公开 API 参考**：[`docs/api/index.md`](api/index.md)
 * **L1 渲染引擎深度参考**：[`docs/L1_ARCHITECTURE.md`](L1_ARCHITECTURE.md)
 * **L3 默认主题规范（仅约束 `mcui::kit` 默认皮肤）**：[`docs/L3_DEFAULT_THEME.md`](L3_DEFAULT_THEME.md)
 * **构建、仿真与烧录指南**：[`docs/DEVELOPMENT.md`](DEVELOPMENT.md)
@@ -108,6 +109,7 @@ mooncake-ui/
 │   ├── L3_DEFAULT_THEME.md       # L3 默认主题皮肤规范（仅约束 mcui::kit 默认样式）
 │   ├── DEVELOPMENT.md            # 本机测试、WASM、Docker 与真机烧录指南
 │   ├── SPEC_PROTOCOL.md          # 跨模型 Spec 协作协议
+│   ├── api/                      # 公开 C++20 API 参考（可复用至文档站点与 Agent Skill）
 │   └── specs/archive/            # 已验收的历史阶段 Spec 归档
 ├── include/mooncake_ui/          # render/、core/、kit/ 公开头文件
 ├── src/                          # render/、core/、kit/ 核心实现
