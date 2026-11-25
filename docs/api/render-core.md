@@ -2,6 +2,8 @@
 
 > Namespace: `mcui::render` · Always enabled (no optional flags) · Zero implicit heap allocation on hot paths.
 
+**Contents**: [1. Pixel Formats, Color & Geometry](#1-pixel-formats-color--geometry) · [2. 2D Affine Matrix](#2-2d-affine-matrix) · [3. Surfaces & Alpha Mask Descriptor](#3-surfaces--alpha-mask-descriptor) · [4. DisplayList, DirtyTracker & Canvas](#4-displaylist-dirtytracker--canvas) · [5. Bitmap Fonts & Multi-Line Text Layout](#5-bitmap-fonts--multi-line-text-layout) · [6. Compositor, Rasterizer & Display Backend](#6-compositor-rasterizer--display-backend)
+
 ## 1. Pixel Formats, Color & Geometry
 
 **Header**: `#include "mooncake_ui/render/types.h"`

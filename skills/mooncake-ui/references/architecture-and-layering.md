@@ -1,0 +1,72 @@
+# Requirement Decomposition, Layering, Host Architecture & Libraries
+
+This reference explains how to map product features across MooncakeUI's three layers, structure host application code (state machine, MVP, MVVM), and choose compatible third-party libraries.
+
+## 1. Decomposing Requirements Across Layers
+
+Do not force an entire product into one layer. Mix layers across screens — and even within the same screen via `CustomCanvas` / `CustomInteractive` — so every region pays only for what it uses.
+
+| Feature / Region Category | Best Layer | Rationale |
+| :--- | :--- | :--- |
+| Live oscilloscopes, audio spectrums, analog gauges, camera HUDs, animated faces/mascots, boot logos | **L1 (`mcui::render`)** | Full control over `DrawId` granularity, offscreen baking, transforms, and zero widget overhead. |
+| Bespoke launchers, media players, radial menus, photo viewers with gesture navigation | **L2 + L1** | Reuses `GestureRecognizer`, `FocusManager`, `LayerStack`, `SpringState`, `ScrollState`, and `SnapshotTransition` while keeping 100% custom visuals. |
+| Settings screens, device onboarding, Wi-Fi/BLE forms, alarm/schedule lists, confirmation modals | **L3 (`mcui::kit`)** | Single-pass `PageBuilder` layout, built-in `ScrollView`, focus auto-scroll, `Roller`, `NumberFlow`, and `StyleHooks` theming. |
+| Structured L3 page with one high-FPS plot, live gauge, or custom interactive control | **L3 + `CustomCanvas` / `CustomInteractive`** | Preserves declarative layout and focus navigation while giving the hot region a clipped, z-layered L1/L2 sandbox. |
+
+### Anti-Patterns to Avoid
+
+- **Prematurely dropping L3 to L1 for speed**: Layout and widget recording in L3 is typically a tiny fraction of frame time compared to bus transfers and pixel rasterization. Always profile the display backend and raster hotspots before rewriting L3 views in L1.
+- **Leaking bespoke widget state into L2**: Keep L2 purely headless and visual-free. Store custom interactive widget state in app models, `CustomInteractive`, or L3 `KitStateStore`.
+- **Putting all screens into one giant `DisplayList`**: Size `DisplayList` and `HitRegistry` for the active screen (plus active modal layers), not the sum of every screen in the product.
+
+## 2. Host Application Architectures (State Machine / MVP / MVVM)
+
+MooncakeUI does not dictate your app loop, routing, or state management.
+
+### Standard Decoupled Frame Loop
+
+```text
+[Background Tasks: Touch / Encoder / Buttons / IMU / Network / DSP]
+        |  atomic snapshots or lock-free event queue
+        v
+[UI Task / Main Loop]
+  1. Drain latest input events -> GestureRecognizer / FocusManager / LayerStack
+  2. Apply domain logic (State Machine / Presenter / ViewModel)
+  3. Step animations: UiStateStore::StepAll(dt_ms), SnapshotTransition::Step(dt_ms)
+  4. Record frame: DisplayList::Clear() -> Canvas / PageBuilder
+  5. Submit: Compositor::RenderFrame(list)
+  6. Reset FrameArena
+  7. If !HasActiveAnimations() and no pending input -> sleep / wait for event
+```
+
+### Choosing a Host Pattern
+
+- **State Machine / Screen Controller**: Ideal for appliances, instruments, and wearables with discrete modes. Each screen owns its state struct and exposes `OnInput(...)`, `Update(dt_ms)`, and `Render(Canvas& / PageContext&)`.
+- **MVP (Model-View-Presenter)**: Ideal for multi-page industrial HMIs or testable desktop-simulated UIs.
+  - **View** is a pure render function taking `const ViewModel&` and returning user intents (clicked IDs, changed values).
+  - **Presenter** translates intents into hardware/service calls and updates state.
+- **MVVM (Model-View-ViewModel)**: Ideal for reactive settings panels and smart-home controls.
+  - **ViewModel** holds zero-heap `mcui::core::Observable<T>` properties.
+  - **View** binds controls directly via `Binding<T>::FromObservable(vm.target_temp)` and attaches `ObserverNode` only for side effects.
+
+### Mandatory Concurrency Boundary
+
+**Never poll slow I2C/SPI peripherals, flash filesystems, or network sockets synchronously inside the UI render loop.** Offload touch controllers, encoders, IMUs, audio DSP, and storage I/O to dedicated tasks or DMA interrupts and pass atomic snapshots or bounded queues to the UI thread.
+
+## 3. Third-Party Libraries & License Hygiene
+
+MooncakeUI is **MIT License** and bundles only permissive kernels (`stb_truetype` MIT/PD, `PNGdec` Apache-2.0+Zlib, `JPEGDEC` Apache-2.0, `AnimatedGIF` Apache-2.0).
+
+### Recommended Companion Ecosystem
+
+| Domain | Recommended Choices | Guidance |
+| :--- | :--- | :--- |
+| Display & bus drivers | **LovyanGFX / M5GFX** (MIT), **ESP-IDF `esp_lcd`** (Apache-2.0), vendor HALs | Keep all hardware bus code in host HAL behind `IDisplayBackend`. |
+| Typography | **Google Fonts (SIL OFL 1.1)** baked via `tools/asset_baker/bake_font.py` (in the `mooncake-ui` repository) | Prefer 4-bit `BitmapFont` for predictable Flash/RAM and fast rendering; enable `MCUI_RENDER_TTF` when dynamic font sizes or large glyph sets (e.g. CJK) are needed. |
+| Iconography | **Tabler Icons** / **Lucide** (MIT / ISC) baked via `tools/asset_baker/bake_icon.py` (in the `mooncake-ui` repository) | Bake uniform-weight 4-bit `AlphaMaskAsset` icons; tint dynamically via `Color`. |
+| Image / animation decoding | Built-in `MCUI_RENDER_CODEC_QOI` / `PNG` / `JPEG` / `GIF` | Enable only the formats you actually decode. Use `QOI` for lossless compressed built-in assets. If user-uploaded legacy files require Adam7 interlaced or 16-bit PNG, keep a permissive fallback decoder (e.g. LodePNG, Zlib) in the host app on `kUnsupportedFormat`. |
+| Config / IPC / DSP | **ArduinoJson** (MIT), **nanopb** (Zlib), **esp-dsp** (Apache-2.0), **kissfft** (BSD-3) | Run parsing and DSP off the render loop; hand ready-to-draw arrays to L1/L3. |
+
+### License Red Line
+
+Never statically link GPL, LGPL, or AGPL libraries into MIT-licensed firmware or MooncakeUI extensions. External host CLI tools (`esptool`, `idf.py`, `pio`, `docker`) run as separate processes and do not affect target firmware licensing.

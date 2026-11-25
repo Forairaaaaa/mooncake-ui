@@ -2,6 +2,8 @@
 
 > Namespace: `mcui::core` · Depends on `mcui::render` · Zero visual styling · Zero implicit heap allocation on hot paths.
 
+**Contents**: [1. IDs & Scope Stack](#1-compile-time-ids--scope-stack) · [2. Observable & Binding](#2-zero-heap-reactive-binding-observablet--bindingt) · [3. Input & Gestures](#3-unified-input--gesture-recognition) · [4. Hit, Focus & LayerStack](#4-hit-registry-focus-manager--modal-layer-stack) · [5. Animators, Transitions & State Store](#5-physics-animators-snapshot-transitions--state-store) · [6. Headless Widget Behaviors](#6-headless-widget-behaviors)
+
 ---
 
 ## 1. Compile-Time IDs & Scope Stack

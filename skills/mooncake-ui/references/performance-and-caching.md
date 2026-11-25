@@ -1,0 +1,49 @@
+# Performance Analysis, Memory Bandwidth & Caching Strategy
+
+Embedded UI performance is governed by three coupled budgets: **CPU rasterization**, **memory bandwidth (SRAM vs external RAM)**, and **display bus transfer**. Always measure which budget dominates before changing code.
+
+## 1. The Three-Bucket Profiling Method
+
+Never diagnose from total FPS alone. Instrument every frame into three non-overlapping durations:
+
+1. **`render_us`**: Input handling, `DisplayList` recording, `DirtyTracker` diff, and CPU/HW rasterization.
+2. **`present_wait_us`**: Strip/tile submission (`Present()`), DMA slot waits (`WaitSurfaceReady()`), and TE/VSYNC waits.
+3. **`end_frame_us`**: End-of-frame DMA drain and bus release (`EndFrame()`).
+
+Also record per-frame **commit interval** (wall-clock time between consecutive presents), **`dirty_pixels`**, **`replayed_pixels`**, **present call count**, and **free internal SRAM / external PSRAM**.
+
+### Diagnostic Decision Tree
+
+- **`present_wait_us + end_frame_us` dominates**: Your bottleneck is the display bus or intermediate framebuffer copying. Fix the backend (disable intermediate PSRAM FB, enable dual internal-SRAM DMA strips, align byte order, tune TE/strip height) before touching UI code.
+- **`render_us` dominates with low `dirty_pixels`**: Individual draw commands are expensive (e.g. heavy bilinear transforms, large blur passes, unoptimized debug `-Og` builds, or direct rasterization into slow PSRAM).
+- **`render_us` dominates with high `dirty_pixels`**: Too much of the screen is invalidating every frame (missing stable `DrawId`s, unintended `InvalidateAll()`, overly aggressive dirty-rect merging, or full-screen animations).
+
+## 2. Seven First-Principles Performance Rules
+
+1. **Confirm compiler optimization first**: Always compile `mooncake-ui` and hot view code with **`-O2`** (and Flash at full rated QIO speed when reading baked fonts/icons). Profiling under `-Og` distorts CPU raster time by 3-5x.
+2. **Audit the real display pipeline**: `RenderMode::kPartialStrip` only tells `Compositor` to render in strips; it does not automatically disable a panel driver's PSRAM framebuffer or enable async DMA. Verify the full pixel path from strip buffer to glass.
+3. **Align pixel formats end-to-end**: On big-endian RGB565 buses (SPI/QSPI), keep panel bus, strip target, and opaque static textures all in `PixelFormat::kRgb565Swapped`. Mismatched formats silently push byte swapping into software blit inner loops.
+4. **Keep hot raster targets in fast internal SRAM**: External SPI/OPI PSRAM has high read-modify-write latency. Rasterizing strips in internal SRAM and DMA-copying out is typically far faster than rendering directly into PSRAM.
+5. **Preserve fine-grained dirty rects**: Do not force all dirty regions into a single bounding rectangle (`max_rects = 1`) unless your bus setup overhead per transfer is huge. Splitting independent updates into separate stable `DrawId`s and keeping moderate `DirtyConfig::max_rects` (e.g. 6-8) avoids repainting large static gaps.
+6. **Cache compute-heavy, low-frequency layers — never solid fills**: Compare **compute cost to re-rasterize** against **memory bandwidth to read the cache**. Reading a large cached solid-color widget from slow PSRAM is often slower than filling it live in internal SRAM.
+7. **Always reset state cleanly on display handoff**: When switching between independent `Compositor` instances or overlays, call `InvalidateAll()` on the resuming `Compositor` and clear stale pointer/gesture state.
+
+## 3. Offscreen Caching Decision Matrix (`OwnedSurface`)
+
+| Content Type | Cache in `OwnedSurface`? | Preferred Memory | Reasoning |
+| :--- | :--- | :--- | :--- |
+| Static complex backgrounds (dial scales, vector emblems, multi-layer cards, static charts) | **Yes** | External PSRAM (`kPsramPreferred`) | Paid once at init; 1:1 blit on dirty strips is cheap. |
+| Affine-transformed / bilinear-sampled elements updating infrequently (<= 1-2 Hz) | **Yes** (bake in screen coordinates) | Internal SRAM (if small) or PSRAM | Avoids expensive per-frame inverse-matrix bilinear resampling whenever overlays cross over them. |
+| Solid-color rectangles, rounded pills, simple borders, flat backgrounds | **No** | Render live in SRAM strips | Live solid-span fill in internal SRAM beats external RAM read bandwidth and saves memory. |
+| Elements changing every frame (live waveforms, animated progress, moving cursors) | **No** | Render live in SRAM strips | Cache misses every frame and adds extra write traffic. |
+| Decoded photos (`PNG`/`JPEG`/`QOI`) and `GifPlayer` canvases | **Yes** | External PSRAM (`kPsramPreferred`) | Decoding is orders of magnitude heavier than blitting; bump `content_version` only when the frame changes. |
+
+### Cache Invalidation Hygiene
+
+Key every cache on all inputs that affect its pixels: data value, dimensions, theme colors, scale/rotation, and target `PixelFormat`. When pixel-exact parity with live rendering matters (e.g. cached region overlapping a live transition), bake the offscreen surface aligned to the same screen coordinate grid.
+
+## 4. Tuning `DirtyConfig` & Strip Geometry
+
+- **Strip height**: Too short (e.g. 4-8 rows) increases command replay and bus window setup overhead; too tall wastes internal SRAM without proportional speedups once DMA setup overhead is amortized (16-48 rows is the typical sweet spot on 240-480 px panels).
+- **`full_frame_threshold_percent`**: Lower values collapse fragmented updates into a single full-frame pass; higher values preserve partial updates on screens with large static borders or round masks.
+- **`merge_overhead_px`**: Increase if your bus has high per-window command overhead; decrease if pixel transfer/raster cost dominates.

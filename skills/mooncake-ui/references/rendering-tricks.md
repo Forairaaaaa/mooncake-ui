@@ -1,0 +1,50 @@
+# Practical Rendering Tricks & Controlled Motion Proxies
+
+Apply these techniques **after** verifying your display backend, compiler flags (`-O2`), and pixel-format alignment (see [performance-and-caching.md](performance-and-caching.md)). Keep every optimization localized to application or custom-view code — never distort shared library primitives.
+
+## 1. Static / Dynamic Layer Separation
+
+Whenever a screen mixes complex static graphics with fast-moving elements (instruments, dashboards, media players, smart-home thermostats):
+
+- Bake the static backdrop (ticks, grids, vector emblems, complex multi-layer cards, static drop shadows) once into an `OwnedSurface` using `RenderToSurface()`.
+- At runtime, blit the cached backdrop and draw only the moving foreground elements (needles, cursors, waveforms, active readouts) on top with stable `DrawId`s.
+- Use `dirty_hint` on small moving elements when their bounding box is larger than the region that actually changed.
+
+## 2. Snapshot Page Transitions
+
+Re-laying out and rasterizing two full L3 widget trees simultaneously during a slide, fade, or scale transition doubles CPU work.
+
+- Capture the outgoing screen once into an `OwnedSurface` and the incoming screen once into a second `OwnedSurface` (in external PSRAM if available).
+- Drive the transition with `mcui::core::SnapshotTransition` (`kFade`, `kSlideLeft/Right/Up/Down`, `kScaleFade`) at zero heap cost.
+- Switch back to live rendering as soon as `!transition.Active()`.
+
+## 3. Controlled Motion-Phase Proxies (Large-Area Rapid Movement)
+
+When a large portion of the viewport moves rapidly (fast list fling, full-screen drawer pull, map/canvas pan, zoom gesture), use **explicit, reversible motion proxies** in app code:
+
+1. **Suspend expensive pixel passes while moving**: Swap `Backdrop` (`EffectsPassStackBlur`) to its solid translucent `fallback_tint` while `ScrollState::dragging || ScrollState::active || SpringState::active`, and restore live blur on settle.
+2. **Swap heavy visual detail for lightweight proxies during high-velocity travel**:
+   - During rapid scrolling or zooming of complex cards (layered badges, fine vector illustrations, multi-pass overlays), render simplified card silhouettes or pre-baked low-cost sprites while velocity is above threshold.
+   - **Restore on full settle, not on finger-up**: Restoring heavy rendering the instant a finger lifts while inertial scrolling is still fast creates a jarring mid-deceleration frame drop. Gate restoration on `!scroll.dragging && !scroll.active` (and `!spring.active`), verify the settled frame matches the full-quality reference pixel-for-pixel, and verify subsequent idle frames emit zero dirty rects.
+3. **Prefer lossless fast paths over aliased hacks**: Rely on L1's lossless solid-span `DrawRoundRect` and 2-crossing `FillPath` optimizations before sacrificing edge antialiasing.
+
+## 4. Viewport Virtualization for Long Lists & Grids
+
+Fixed-capacity `DisplayList` and `HitRegistry` buffers should never be sized for hundreds of offscreen items:
+
+- Compute the visible index window `[first_visible, last_visible]` from `ScrollState::offset`, item height/width, and viewport extent.
+- Record draw commands and hit entries **only** for visible items (plus at most 1 item of overscan if needed), using stable item-derived IDs (`PushId(item_index)` or `DrawIdGen`) so scrolling does not invalidate unrelated slots.
+
+## 5. High-Frequency Specialized Visuals (Plots, Gauges, Counters)
+
+- **Live plots, oscilloscopes & audio spectrums**: Generic 8x sub-scanline vector rasterization (`MCUI_RENDER_VECTOR`) is ideal for icons, curves, and moderate path counts, but replaying dozens of dynamic paths across many strips every frame can saturate a 200-300 MHz MCU. For 60 FPS live plots, prefer L1 `Canvas::Line` / `Canvas::Arc` primitives, clipped convex spans, or a compact local `OwnedSurface` filled by a dedicated scanline loop.
+- **High-frequency numeric readouts**:
+  - For rapid counters (milliseconds, RPM, voltage, frequency), split individual digits into separate `Canvas::Text` commands with stable `DrawId`s and a monospace `BitmapFont` so unchanging leading digits generate zero dirty area.
+  - For expressive dashboard metrics where rolling transitions add clarity, use L3 `NumberFlow` (per-digit rolling slots with stable sub-IDs).
+- **Large media assets**: Always call `ProbePngHeader` / `ProbeJpegHeader` before decoding unknown files, and use `JpegScale::kHalf`/`kQuarter`/`kEighth` to decode thumbnails directly at display size rather than decoding full camera resolution into RAM.
+
+## 6. Occlusion & Mask Discipline
+
+- **Enable occlusion culling**: Make full-screen backgrounds opaque (`a == 255`, `kSrcOver`/`kSrc`, no active `AlphaMaskDesc`) so `Compositor` can cull completely hidden commands underneath.
+- **Scope `AlphaMaskDesc` tightly**: An active `AlphaMaskDesc` disables occlusion culling (`Covers()`) and RGB565 fast `memcpy` blits. Wrap only the exact clipped element (e.g. a circular avatar or rounded viewport) inside `WithAlphaMask` / `EnterClipScope`.
+- **Non-rectangular screens**: Always supply a static per-row `IMaskSpanProvider` LUT on `DisplayCaps::mask` for circular or notched displays so every primitive automatically skips off-glass pixels.

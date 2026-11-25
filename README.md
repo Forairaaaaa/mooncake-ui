@@ -10,7 +10,7 @@
 * **多输入交互与物理动效**：统一处理触摸、按键与旋钮焦点环，内置模态图层栈、页面转场、响应式绑定及弹簧/惯性动效。
 * **免改库扩展**：搭配 LovyanGFX、SDL 或任意自定义渲染后端，开放硬件 2D 加速钩子、样式覆写与降层绘制接口。
 * **宿主机仿真与诊断**：零依赖 Headless 模拟器导出渲染图、脏区图与 JSON 诊断，配合浏览器 WASM 工作台，脱离硬件完成验证与调优。
-* **Agent-ready Skills** — *规划中*：覆盖硬件与加速对接、选层组合、性能调优、动效节奏，以及协同 `$impeccable` 等第三方视觉 Skill。
+* **Agent-ready Skills**：内置 [`mooncake-ui`](skills/mooncake-ui/SKILL.md) 跨 Agent 技能包，覆盖硬件与加速对接、选层组合、性能调优、渲染技巧、仿真验证，以及协同 `$impeccable` 等第三方视觉 Skill。
 * **多生态与宽松协议**：支持 CMake、ESP-IDF 与 PlatformIO，库本体与依赖均采用宽松开源协议。
 
 ## 效果展示

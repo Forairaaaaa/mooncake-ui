@@ -2,6 +2,8 @@
 
 > Namespace: `mcui::render` · All 7 extensions are `OFF` by default (physically excluded, zero symbols). Enable independently via CMake (`-DMCUI_RENDER_*=ON`), ESP-IDF `Kconfig`, or PlatformIO `CPPDEFINES`.
 
+**Contents**: [1. Vector Path Engine](#1-vector-path-engine-mcui_render_vector) · [2. Extended Blends, Filters & Post-Processing](#2-extended-blends-filters--post-processing-mcui_render_effects) · [3. Runtime TTF Fonts](#3-runtime-ttf-fonts-mcui_render_ttf) · [4. Image & GIF Codecs](#4-image--gif-codecs-mcui_render_codec_)
+
 ---
 
 ## 1. Vector Path Engine (`MCUI_RENDER_VECTOR`)
