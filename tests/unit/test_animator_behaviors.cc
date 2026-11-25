@@ -270,11 +270,74 @@ bool RangeHandlesDragStepsAndReadback() {
   return true;
 }
 
+bool RangeSeparatesHitBoundsFromValueBounds() {
+  float number = 0.0f;
+  const auto binding = Binding<float>::FromPointer(&number);
+  WidgetStateSlot slot;
+  RangeConfig config{.bounds = kBounds};
+  const InputEvent down{.type = InputEventType::kPointerDown, .pos = {60, 15}};
+  CHECK(config.hit_bounds == nullptr);
+  const auto full = UpdateRange(config, &slot, binding, &down, nullptr, false);
+  CHECK(full.dragging && full.changed && full.value == 50.0f && full.normalized == 0.5f);
+  CHECK(!UpdateRange(config, &slot, binding, &kUp, nullptr, false).dragging);
+
+  constexpr mcui::render::Rect kHit{30, 10, 31, 41};
+  config.hit_bounds = &kHit;
+  auto result = UpdateRange(config, &slot, binding, &kDown, nullptr, false);
+  CHECK(!result.dragging && !result.changed && result.value == full.value);
+  GestureEvent gesture{.type = GestureType::kDragStart, .start_pos = kDown.pos, .pos = down.pos};
+  result = UpdateRange(config, &slot, binding, nullptr, &gesture, false);
+  CHECK(!result.dragging && !result.changed && result.value == full.value);
+
+  number = 0.0f;
+  result = UpdateRange(config, &slot, binding, &down, nullptr, false);
+  CHECK(result.dragging && result.changed && result.value == full.value &&
+        result.normalized == full.normalized);
+  const InputEvent move{.type = InputEventType::kPointerMove, .pos = {90, 15}};
+  result = UpdateRange(config, &slot, binding, &move, nullptr, false);
+  CHECK(result.dragging && result.changed && result.value == 80.0f);
+  CHECK(!UpdateRange(config, &slot, binding, &kUp, nullptr, false).dragging);
+
+  gesture.start_pos = down.pos;
+  result = UpdateRange(config, &slot, binding, nullptr, &gesture, false);
+  CHECK(result.dragging && result.changed && result.value == full.value);
+  gesture.type = GestureType::kDragMove;
+  struct DragCase {
+    int16_t x;
+    float value;
+  };
+  constexpr DragCase kDragCases[]{{110, 100.0f}, {9, 0.0f}, {111, 100.0f}, {10, 0.0f}};
+  for (const auto& drag : kDragCases) {
+    gesture.pos = {drag.x, 15};
+    result = UpdateRange(config, &slot, binding, nullptr, &gesture, false);
+    CHECK(result.dragging && result.changed && result.value == drag.value &&
+          result.normalized == drag.value / 100.0f);
+  }
+  CHECK(!UpdateRange(config, &slot, binding, &kUp, nullptr, false).dragging);
+
+  constexpr mcui::render::Rect kEmptyHit{10, 10, 0, 41};
+  config.hit_bounds = &kEmptyHit;
+  result = UpdateRange(config, &slot, binding, &down, nullptr, false);
+  CHECK(!result.dragging && !result.changed && result.value == 0.0f);
+  gesture.type = GestureType::kDragStart;
+  gesture.pos = down.pos;
+  result = UpdateRange(config, &slot, binding, nullptr, &gesture, false);
+  CHECK(!result.dragging && !result.changed && result.value == 0.0f);
+
+  const InputEvent right{.type = InputEventType::kKeyDown, .key = KeyCode::kRight};
+  const InputEvent encoder{.type = InputEventType::kEncoderDelta, .encoder_delta = 2};
+  result = UpdateRange(config, &slot, binding, &right, nullptr, true);
+  CHECK(result.focused && !result.dragging && result.changed && result.value == 5.0f);
+  result = UpdateRange(config, &slot, binding, &encoder, nullptr, true);
+  CHECK(result.focused && !result.dragging && result.changed && result.value == 15.0f);
+  return true;
+}
+
 }
 
 bool RunTests() {
   return SpringSettlesAndReportsFinalChange() && ScrollCoastsAndBounces() &&
          SlotsRecycleAndBothAnimationsStep() && ClicksAndConfirmsOnlyOnce() &&
          CancelsSelectHoldWhenFocusLeaves() && ToggleUsesActualBindingReadback() &&
-         RangeHandlesDragStepsAndReadback();
+         RangeHandlesDragStepsAndReadback() && RangeSeparatesHitBoundsFromValueBounds();
 }

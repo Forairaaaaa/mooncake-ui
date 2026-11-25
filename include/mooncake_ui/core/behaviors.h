@@ -55,6 +55,7 @@ struct RangeConfig {
   float step = 0.0f;
   Axis axis = Axis::kHorizontal;
   bool enabled = true;
+  const render::Rect* hit_bounds = nullptr;
 };
 
 struct RangeResult {

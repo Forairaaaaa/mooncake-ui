@@ -342,6 +342,123 @@ bool FillsByLocalWinding() {
   return true;
 }
 
+bool FillsConvexShapesSymmetrically() {
+  VectorFixture f;
+  PathBuffer circle, ellipse, round_rect, diamond;
+  constexpr PointF kDiamond[] = {{20, 10}, {30, 20}, {20, 30}, {10, 20}};
+  CHECK(circle.builder.AddCircle(20, 20, 10));
+  CHECK(ellipse.builder.AddEllipse(20, 20, 12, 7));
+  CHECK(round_rect.builder.AddRoundRect(7, 12, 26, 16, 5, 4));
+  CHECK(diamond.builder.AddPolygon(kDiamond, std::size(kDiamond)));
+
+  AlphaImage non_zero{}, even_odd{};
+  for (const PathView path : {circle.View(), ellipse.View(), round_rect.View(), diamond.View()}) {
+    f.list.Clear();
+    CHECK(f.canvas.FillPath(1, path, kSolid, FillRule::kNonZero));
+    CHECK(f.Render(AlphaTarget(non_zero)) == RenderStatus::kOk);
+    f.list.Clear();
+    CHECK(f.canvas.FillPath(1, path, kSolid, FillRule::kEvenOdd));
+    CHECK(f.Render(AlphaTarget(even_odd)) == RenderStatus::kOk);
+    CHECK(non_zero == even_odd && At(non_zero, 20, 20) == 255 && At(non_zero, 0, 0) == 0);
+    CHECK(std::any_of(non_zero.begin(), non_zero.end(), [](uint8_t alpha) {
+      return alpha > 0 && alpha < 255;
+    }));
+    for (int y = 0; y < kView.height; ++y) {
+      for (int x = 0; x < kView.width; ++x) {
+        CHECK(At(non_zero, x, y) == At(non_zero, kView.width - 1 - x, y));
+        CHECK(At(non_zero, x, y) == At(non_zero, x, kView.height - 1 - y));
+      }
+    }
+  }
+  CHECK(At(non_zero, 10, 19) == 128 && At(non_zero, 9, 19) == 0);
+  return true;
+}
+
+bool FillsCoincidentVerticesAndClippedIntervals() {
+  VectorFixture f;
+  PathBuffer path;
+  AlphaImage pixels{};
+  constexpr PointF kTriangle[] = {{18, 10.9375f}, {22, 14.9375f}, {14, 14.9375f}};
+  CHECK(path.builder.AddPolygon(kTriangle, std::size(kTriangle)));
+  for (FillRule rule : {FillRule::kNonZero, FillRule::kEvenOdd}) {
+    f.list.Clear();
+    CHECK(f.canvas.FillPath(1, path.View(), kSolid, rule));
+    CHECK(f.Render(AlphaTarget(pixels)) == RenderStatus::kOk);
+    for (int x = 0; x < kView.width; ++x) {
+      CHECK(At(pixels, x, 10) == 0);
+    }
+    CHECK(At(pixels, 17, 11) == 143 && At(pixels, 18, 11) == 143);
+    CHECK(At(pixels, 17, 12) == 255 && At(pixels, 18, 12) == 255);
+  }
+
+  path.builder.Clear();
+  CHECK(path.builder.AddRect(-2.75f, -3.25f, 6.75f, 5.75f));
+  constexpr Point kOrigin{-4, -3};
+  for (const Rect clip : {Rect{-3, -2, 10, 6}, Rect{-2, -2, 9, 6}}) {
+    Canvas canvas(f.list, clip);
+    for (FillRule rule : {FillRule::kNonZero, FillRule::kEvenOdd}) {
+      f.list.Clear();
+      pixels.fill(0);
+      CHECK(canvas.FillPath(1, path.View(), kSolid, rule));
+      f.rasterizer.Draw(AlphaTarget(pixels), kOrigin, clip, f.commands[0], nullptr);
+      for (int y = 0; y < kView.height; ++y) {
+        for (int x = 0; x < kView.width; ++x) {
+          const int screen_x = x + kOrigin.x;
+          const int screen_y = y + kOrigin.y;
+          int alpha = 0;
+          if (screen_x >= clip.x && screen_x < 4 && screen_y >= clip.y && screen_y <= 2) {
+            const int eighths = (screen_x == -3 ? 3 : 4) * (screen_y == 2 ? 1 : 2);
+            alpha = (eighths * 255 + 4) / 8;
+          }
+          CHECK(At(pixels, x, y) == alpha);
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool FillsFourCrossingsByWinding() {
+  VectorFixture f;
+  PathBuffer nested, hole, self_intersection;
+  constexpr PointF kReverseInner[] = {{14, 14}, {14, 26}, {26, 26}, {26, 14}};
+  constexpr PointF kIntersecting[] = {{28, 12}, {28, 28}, {4, 28},  {4, 4},   {28, 4},
+                                      {28, 12}, {36, 12}, {36, 36}, {12, 36}, {12, 12}};
+  CHECK(nested.builder.AddRect(6, 6, 28, 28) && nested.builder.AddRect(14, 14, 12, 12));
+  CHECK(hole.builder.AddRect(6, 6, 28, 28) &&
+        hole.builder.AddPolygon(kReverseInner, std::size(kReverseInner)));
+  CHECK(self_intersection.builder.AddPolygon(kIntersecting, std::size(kIntersecting)));
+  struct Case {
+    PathView path;
+    Rect first;
+    Rect second;
+    int second_direction;
+  };
+  const Case cases[] = {
+      {nested.View(), {6, 6, 28, 28}, {14, 14, 12, 12}, 1},
+      {hole.View(), {6, 6, 28, 28}, {14, 14, 12, 12}, -1},
+      {self_intersection.View(), {4, 4, 24, 24}, {12, 12, 24, 24}, 1},
+  };
+  AlphaImage pixels{};
+  for (const auto& test : cases) {
+    for (FillRule rule : {FillRule::kNonZero, FillRule::kEvenOdd}) {
+      f.list.Clear();
+      CHECK(f.canvas.FillPath(1, test.path, kSolid, rule));
+      CHECK(f.Render(AlphaTarget(pixels)) == RenderStatus::kOk);
+      for (int16_t y = 0; y < kView.height; ++y) {
+        for (int16_t x = 0; x < kView.width; ++x) {
+          const Rect pixel{x, y, 1, 1};
+          const int winding = test.first.Contains(pixel) +
+                              test.second.Contains(pixel) * test.second_direction;
+          const bool filled = rule == FillRule::kNonZero ? winding != 0 : (winding & 1) != 0;
+          CHECK(At(pixels, x, y) == (filled ? 255 : 0));
+        }
+      }
+    }
+  }
+  return true;
+}
+
 bool StrokesCapsJoinsAndDegeneracies() {
   VectorFixture f;
   PathBuffer path;
@@ -1220,6 +1337,118 @@ bool MatchesConicAcrossTargetFormats() {
   return true;
 }
 
+bool MeasuresScratchForVisibleWidth() {
+  constexpr Rect kWideView{0, 0, 466, 40};
+  constexpr Rect kNarrowPath{200, 4, 12, 31};
+  VectorFixture f;
+  Canvas canvas(f.list, kWideView);
+  PathBuffer path;
+  CHECK(path.builder.AddRect(0, kNarrowPath.y, kNarrowPath.width, kNarrowPath.height));
+  CHECK(canvas.FillPath(1, path.View(), kSolid, FillRule::kNonZero, Matrix2D::Scale(40, 1)));
+  CHECK(f.commands[0].bounds.width == kWideView.width);
+  CHECK(f.rasterizer.PrepareFrame(f.list, kWideView) == RenderStatus::kOk);
+  const std::size_t wide_peak = f.rasterizer.LastVectorScratchPeakBytes();
+
+  f.list.Clear();
+  CHECK(canvas.FillPath(1, path.View(), kSolid, FillRule::kNonZero,
+                        Matrix2D::Translate(kNarrowPath.x, 0)));
+  const Rect bounds = f.commands[0].bounds;
+  CHECK(bounds.width == kNarrowPath.width + 2);
+  std::array<uint16_t, kWideView.Area()> reference{}, direct{}, tiled{};
+  const Surface reference_target{reference.data(), kWideView.width, kWideView.height,
+                                 kWideView.width};
+  CHECK(f.Render(reference_target, kBlack) == RenderStatus::kOk);
+  const std::size_t peak = f.rasterizer.LastVectorScratchPeakBytes();
+  CHECK(peak > 1 && peak < wide_peak);
+  const std::size_t coverage_savings = (kWideView.width - bounds.width) * sizeof(float);
+  CHECK(wide_peak - peak == coverage_savings);
+  for (int16_t y = 0; y < kWideView.height; ++y) {
+    for (int16_t x = 0; x < kWideView.width; ++x) {
+      CHECK(reference[y * kWideView.width + x] ==
+            (kNarrowPath.Contains({x, y, 1, 1}) ? kWhite.ToRgb565() : kBlack.ToRgb565()));
+    }
+  }
+
+  direct.fill(0x1234);
+  const Surface direct_target{direct.data(), kWideView.width, kWideView.height, kWideView.width};
+  DrawCmd previous[1]{};
+  HeadlessBackend backend({.width = kWideView.width, .height = kWideView.height});
+  Compositor compositor(backend, f.rasterizer,
+                        {.primary_surface = direct_target,
+                         .prev_cmd_storage = previous,
+                         .prev_cmd_capacity = std::size(previous),
+                         .clear_color = kBlack});
+  f.rasterizer.SetVectorScratch({f.scratch, peak - 1});
+  CHECK(f.rasterizer.PrepareFrame(f.list, kWideView) == RenderStatus::kScratchExhausted);
+  CHECK(compositor.RenderFrame(f.list).status == RenderStatus::kScratchExhausted);
+  CHECK(backend.BeginFrameCount() == 0 && backend.PresentCallCount() == 0 &&
+        backend.EndFrameCount() == 0);
+  CHECK(std::all_of(direct.begin(), direct.end(), [](uint16_t pixel) { return pixel == 0x1234; }));
+
+  f.rasterizer.SetVectorScratch({f.scratch, peak});
+  CHECK(compositor.RenderFrame(f.list).status == RenderStatus::kOk && direct == reference);
+  CHECK(f.rasterizer.LastVectorScratchPeakBytes() == peak);
+  const int16_t split_odd = bounds.x + 5;
+  const int16_t split_even = bounds.x + 6;
+  for (int16_t y = 0; y < kWideView.height; y += 8) {
+    const int16_t split = y % 16 == 0 ? split_odd : split_even;
+    const Rect tiles[]{{bounds.x, y, static_cast<int16_t>(split - bounds.x), 8},
+                       {split, y, static_cast<int16_t>(bounds.Right() - split), 8}};
+    for (const Rect& tile : tiles) {
+      const Surface target{tiled.data() + tile.y * kWideView.width + tile.x, tile.width,
+                           tile.height, kWideView.width};
+      f.rasterizer.Draw(target, {tile.x, tile.y}, tile, f.commands[0], nullptr);
+    }
+  }
+  CHECK(tiled == reference);
+  return true;
+}
+
+bool TransformsFillAndStrokePaths() {
+  VectorFixture f;
+  PathBuffer fill, stroke;
+  CHECK(fill.builder.AddRect(3, 4, 4, 3));
+  CHECK(stroke.builder.MoveTo(5, 12) && stroke.builder.LineTo(11, 12));
+  const auto record = [&] {
+    f.list.Clear();
+    return f.canvas.FillPath(1, fill.View(), kSolid) &&
+           f.canvas.StrokePath(2, stroke.View(), kSolid, {2});
+  };
+
+  AlphaImage original{}, pixels{};
+  CHECK(record() && f.list.Count() == 2);
+  const Rect original_bounds[]{f.commands[0].bounds, f.commands[1].bounds};
+  CHECK(f.Render(AlphaTarget(original)) == RenderStatus::kOk);
+  CHECK(At(original, 4, 5) == 255 && At(original, 7, 12) == 255);
+  const auto check_translation = [&](int dx, int dy) {
+    CHECK(record() && f.list.Count() == 2);
+    for (std::size_t i = 0; i < f.list.Count(); ++i) {
+      const Rect& actual = f.commands[i].bounds;
+      const Rect& initial = original_bounds[i];
+      CHECK(actual.x == initial.x + dx && actual.y == initial.y + dy &&
+            actual.width == initial.width && actual.height == initial.height);
+    }
+    CHECK(f.Render(AlphaTarget(pixels)) == RenderStatus::kOk);
+    for (int y = 0; y < kView.height; ++y) {
+      for (int x = 0; x < kView.width; ++x) {
+        CHECK(At(pixels, x, y) == (x >= dx && y >= dy ? At(original, x - dx, y - dy) : 0));
+      }
+    }
+    return true;
+  };
+
+  CHECK(f.canvas.PushTransform(Matrix2D::Translate(15, 10)));
+  CHECK(check_translation(15, 10));
+  const ClipGuard guard = f.canvas.EnterClipScope(kView);
+  CHECK(guard.active && f.canvas.PushTransform(Matrix2D::Translate(2, 3)));
+  CHECK(check_translation(17, 13));
+  f.canvas.ExitClipScope(guard);
+  CHECK(check_translation(15, 10));
+  CHECK(f.canvas.PopTransform());
+  CHECK(check_translation(0, 0));
+  return true;
+}
+
 bool MeasuresExactPatternScratch() {
   VectorFixture f;
   PathBuffer path;
@@ -1331,6 +1560,8 @@ bool RunTests() {
             << " B\n";
   return ValidatesPathsAndBuildsGeometry() && ParsesSvgPathData() && RollsBackSvgPathData() &&
          OwnsSvgPathsTransactionally() && FillsByLocalWinding() &&
+         FillsConvexShapesSymmetrically() && FillsCoincidentVerticesAndClippedIntervals() &&
+         FillsFourCrossingsByWinding() &&
          StrokesCapsJoinsAndDegeneracies() && CutsPatternInLocalSpace() && CapsPatternIntervals() &&
          SamplesGradientsAndDithers() && SolidSpansPreservePartialCoverage() &&
          GradientSpansMatchClippedReplay() && SamplesConicGradient() &&
@@ -1342,7 +1573,8 @@ bool RunTests() {
          DiffsNewPaintsWithoutReadingHistoricalResources() &&
          SignedZeroInConicGradientKeepsFrameIdle() && MaskPremultipliesBeforeScaling() &&
          PaintAddressesDoNotAffectDiff() && MatchesDirectAndTiledFrames() &&
-         MatchesConicAcrossTargetFormats() && MeasuresExactPatternScratch() &&
+         MatchesConicAcrossTargetFormats() && MeasuresScratchForVisibleWidth() &&
+         TransformsFillAndStrokePaths() && MeasuresExactPatternScratch() &&
          VerticalClipKeepsSpanningEdgesWithinScratch() && ExhaustionHasNoOutputSideEffects();
 }
 

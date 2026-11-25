@@ -26,6 +26,7 @@ struct JpegKernelState {
 constexpr int16_t kDefaultWidth = 320;
 constexpr int kMaxMcuRows = 16;
 constexpr int kMaxBlocks = 6;
+constexpr int kFramePayloadBytes = 6 + 255 * 3;
 
 using Bytes = std::span<const uint8_t>;
 
@@ -165,20 +166,21 @@ struct JpegState {
   int dc_shift = 0;
 };
 
-CodecStatus ReadFrame(Bytes raw, JpegState& state) {
-  if (raw.size() < 6 || state.component_count != 0 || raw.size() != 6u + raw[5] * 3u) {
+CodecStatus ReadFrame(Bytes raw, int& width, int& height, int& component_count,
+                     JpegComponent (&components)[3]) {
+  if (raw.size() < 6 || component_count != 0 || raw.size() != 6u + raw[5] * 3u) {
     return CodecStatus::kInvalidData;
   }
-  state.height = ReadBig16(raw.data() + 1);
-  state.width = ReadBig16(raw.data() + 3);
-  state.component_count = raw[5];
-  if (state.width == 0 || state.height == 0 || state.component_count == 0) {
+  height = ReadBig16(raw.data() + 1);
+  width = ReadBig16(raw.data() + 3);
+  component_count = raw[5];
+  if (width == 0 || height == 0 || component_count == 0) {
     return CodecStatus::kInvalidData;
   }
-  if (raw[0] != 8 || (state.component_count != 1 && state.component_count != 3)) {
+  if (raw[0] != 8 || (component_count != 1 && component_count != 3)) {
     return CodecStatus::kUnsupportedFormat;
   }
-  for (int i = 0; i < state.component_count; ++i) {
+  for (int i = 0; i < component_count; ++i) {
     const auto* item = raw.data() + 6 + i * 3;
     const auto h = static_cast<uint8_t>(item[1] >> 4);
     const auto v = static_cast<uint8_t>(item[1] & 15);
@@ -186,23 +188,27 @@ CodecStatus ReadFrame(Bytes raw, JpegState& state) {
       return CodecStatus::kInvalidData;
     }
     for (int j = 0; j < i; ++j) {
-      if (state.components[j].id == item[0]) {
+      if (components[j].id == item[0]) {
         return CodecStatus::kInvalidData;
       }
     }
-    if (state.component_count != 1 && (h > 2 || v > 2 || (i != 0 && (h != 1 || v != 1)))) {
+    if (component_count != 1 && (h > 2 || v > 2 || (i != 0 && (h != 1 || v != 1)))) {
       return CodecStatus::kUnsupportedFormat;
     }
-    state.components[i] = {item[0],
-                           state.component_count == 1 ? uint8_t{1} : h,
-                           state.component_count == 1 ? uint8_t{1} : v,
-                           item[2],
-                           0,
-                           0};
+    components[i] = {item[0], component_count == 1 ? uint8_t{1} : h,
+                     component_count == 1 ? uint8_t{1} : v, item[2], 0, 0};
   }
-  state.h_factor = state.components[0].h;
-  state.v_factor = state.components[0].v;
   return CodecStatus::kOk;
+}
+
+CodecStatus ReadFrame(Bytes raw, JpegState& state) {
+  const auto status =
+      ReadFrame(raw, state.width, state.height, state.component_count, state.components);
+  if (status == CodecStatus::kOk) {
+    state.h_factor = state.components[0].h;
+    state.v_factor = state.components[0].v;
+  }
+  return status;
 }
 
 CodecStatus ReadQuant(Bytes raw, JpegState& state) {
@@ -572,7 +578,7 @@ struct JpegStreamState {
   JpegState jpeg{};
   detail::BufferedStreamReader reader;
   uint8_t huffman[4][16 + 256];
-  uint8_t frame[6 + 255 * 3];
+  uint8_t frame[kFramePayloadBytes];
 };
 
 CodecStatus ReadStreamHuffman(JpegStreamState& state, int length) {
@@ -737,16 +743,38 @@ CodecStatus Decode(JpegState& state, Reader& reader, uint8_t* rows, const ImageI
   return FinishJpeg(reader, state.progressive) ? CodecStatus::kOk : CodecStatus::kInvalidData;
 }
 
-CodecStatus ScaledInfo(const JpegState& state, JpegScale scale, ImageInfo& info) {
+CodecStatus ScaledInfo(int width, int height, int component_count, JpegScale scale,
+                       ImageInfo& info) {
   const int divisor = 1 << static_cast<int>(scale);
-  const int width = (state.width + divisor - 1) / divisor;
-  const int height = (state.height + divisor - 1) / divisor;
+  width = (width + divisor - 1) / divisor;
+  height = (height + divisor - 1) / divisor;
   if (width > INT16_MAX || height > INT16_MAX) {
     return CodecStatus::kUnsupportedFormat;
   }
   info = {static_cast<int16_t>(width), static_cast<int16_t>(height),
-          static_cast<uint8_t>(state.component_count), PixelFormat::kRgb565};
+          static_cast<uint8_t>(component_count), PixelFormat::kRgb565};
   return CodecStatus::kOk;
+}
+
+CodecStatus ProbeFrame(detail::BufferedStreamReader& reader, int length, JpegScale scale,
+                       ImageInfo& out_info) {
+  if (length < 6 || length > kFramePayloadBytes) {
+    return CodecStatus::kInvalidData;
+  }
+  uint8_t frame[kFramePayloadBytes];
+  const auto payload = std::span<uint8_t>(frame).first(length);
+  if (!reader.Read(payload)) {
+    return reader.Error();
+  }
+  int width = 0;
+  int height = 0;
+  int component_count = 0;
+  JpegComponent components[3];
+  const auto status = ReadFrame(payload, width, height, component_count, components);
+  if (status != CodecStatus::kOk) {
+    return status;
+  }
+  return ScaledInfo(width, height, component_count, scale, out_info);
 }
 
 CodecStatus DecodeImage(const uint8_t* data, std::size_t size, CodecScratch scratch,
@@ -775,7 +803,7 @@ CodecStatus DecodeImage(const uint8_t* data, std::size_t size, CodecScratch scra
     return status;
   }
   ImageInfo info;
-  status = ScaledInfo(state, scale, info);
+  status = ScaledInfo(state.width, state.height, state.component_count, scale, info);
   if (status != CodecStatus::kOk) {
     return status;
   }
@@ -815,7 +843,8 @@ CodecStatus DecodeStreamImage(ReadStream stream, CodecScratch scratch, JpegScale
     return status;
   }
   ImageInfo info;
-  status = ScaledInfo(state.jpeg, scale, info);
+  const auto& jpeg = state.jpeg;
+  status = ScaledInfo(jpeg.width, jpeg.height, jpeg.component_count, scale, info);
   if (status != CodecStatus::kOk) {
     return status;
   }
@@ -834,6 +863,66 @@ CodecStatus DecodeStreamImage(ReadStream stream, CodecScratch scratch, JpegScale
   }
   return status;
 }
+}
+
+CodecStatus ProbeJpegHeader(const uint8_t* data, std::size_t size, ImageInfo& out_info,
+                           JpegScale scale) {
+  if (scale > JpegScale::kEighth) {
+    return CodecStatus::kInvalidConfig;
+  }
+  if (detail::BufferRange(data, size).Empty()) {
+    return CodecStatus::kInvalidData;
+  }
+  MemoryReadStream memory{data, size};
+  return ProbeJpegHeader(memory.AsStream(false), out_info, scale);
+}
+
+CodecStatus ProbeJpegHeader(ReadStream stream, ImageInfo& out_info, JpegScale scale) {
+  if (!stream.Valid() || scale > JpegScale::kEighth) {
+    return CodecStatus::kInvalidConfig;
+  }
+  detail::BufferedStreamReader reader(stream);
+  StreamEntropy entropy{reader};
+  uint8_t signature[2];
+  if (!reader.Read(signature) || ReadBig16(signature) != 0xffd8) {
+    return reader.Error();
+  }
+  for (;;) {
+    const int marker = entropy.NextMarker();
+    if (marker == 0xda || marker == 0xd9) {
+      return CodecStatus::kInvalidData;
+    }
+    const int length = marker >= 0xc0 ? SegmentLength(reader) : -1;
+    if (length < 0) {
+      return reader.Error();
+    }
+    if (marker == 0xc0 || marker == 0xc2) {
+      if (marker == 0xc2 && scale != JpegScale::kEighth) {
+        return CodecStatus::kUnsupportedFormat;
+      }
+      return ProbeFrame(reader, length, scale, out_info);
+    }
+    if (marker == 0xdd && length != 2) {
+      return CodecStatus::kInvalidData;
+    }
+    if (!reader.Skip(length)) {
+      return reader.Error();
+    }
+    switch (marker) {
+      case 0xc4:
+      case 0xdb:
+      case 0xdd:
+        break;
+      default:
+        if (marker < 0xd0) {
+          return CodecStatus::kUnsupportedFormat;
+        }
+        if (marker < 0xe0) {
+          return CodecStatus::kInvalidData;
+        }
+        break;
+    }
+  }
 }
 
 std::size_t JpegDecoderScratchBytes(int16_t max_width) {

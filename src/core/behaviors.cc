@@ -49,15 +49,16 @@ int RangeSteps(const InputEvent& input, Axis axis) {
   return 0;
 }
 
-bool UpdateRangePointer(const render::Rect& bounds, const InputEvent* input,
+bool UpdateRangePointer(const RangeConfig& config, const InputEvent* input,
                         const GestureEvent* gesture, render::Point& pos, bool& dragging) {
   if ((input != nullptr && input->type == InputEventType::kPointerUp) ||
       (gesture != nullptr && gesture->type == GestureType::kDragEnd)) {
     dragging = false;
     return false;
   }
+  const render::Rect& hit = config.hit_bounds != nullptr ? *config.hit_bounds : config.bounds;
   if (gesture != nullptr) {
-    if (gesture->type == GestureType::kDragStart && ContainsPoint(bounds, gesture->start_pos)) {
+    if (gesture->type == GestureType::kDragStart && ContainsPoint(hit, gesture->start_pos)) {
       dragging = true;
       pos = gesture->pos;
       return true;
@@ -71,12 +72,12 @@ bool UpdateRangePointer(const render::Rect& bounds, const InputEvent* input,
     return false;
   }
   if (input->type == InputEventType::kPointerDown) {
-    dragging = ContainsPoint(bounds, input->pos);
+    dragging = ContainsPoint(hit, input->pos);
   }
   if (dragging &&
       (input->type == InputEventType::kPointerDown ||
        input->type == InputEventType::kPointerMove) &&
-      ContainsPoint(bounds, input->pos)) {
+      ContainsPoint(config.bounds, input->pos)) {
     pos = input->pos;
     return true;
   }
@@ -174,7 +175,7 @@ RangeResult UpdateRange(const RangeConfig& config, WidgetStateSlot* slot,
   } else {
     result.dragging = slot != nullptr && slot->pressed;
     render::Point pos;
-    const bool pointer = UpdateRangePointer(config.bounds, input, gesture, pos, result.dragging);
+    const bool pointer = UpdateRangePointer(config, input, gesture, pos, result.dragging);
     SetPressSource(slot, result.dragging ? PressSource::kPointer : PressSource::kNone);
 
     const int steps = is_focused && input != nullptr ? RangeSteps(*input, config.axis) : 0;

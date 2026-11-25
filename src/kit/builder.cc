@@ -716,9 +716,10 @@ core::RangeResult PageBuilder::Slider(const SliderProps& props) {
   const WidgetId id = ResolveId(props.id);
   const auto route = PrepareInteraction(id, placement, props.enabled);
   const auto state = core::UpdateRange(
-      {id, route.hit_rect, props.min_value, props.max_value, props.step, props.axis, props.enabled},
-      route.slot, props.value, route.input, route.gesture, props.enabled ? route.focused
-                                                                        : HasFocus(id));
+      {id, rect, props.min_value, props.max_value, props.step, props.axis, props.enabled,
+       &route.hit_rect},
+      route.slot, props.value, route.input, route.gesture,
+      props.enabled ? route.focused : HasFocus(id));
   auto visual_state = state;
   const bool animate = !state.dragging && ResolveMotion(props.motion);
   visual_state.normalized =

@@ -196,10 +196,10 @@ void DrawArcReference(const Surface& target, Rect clip, Point origin, const Draw
   }
 }
 
-template <typename Pixel>
-bool ArcMatchesReference(Rect view, Rect clip, const DrawCmd& cmd, PixelFormat format,
-                         Pixel background, const IMaskSpanProvider* mask = nullptr,
-                         bool tiled = false) {
+template <typename Pixel, typename DrawReference>
+bool RasterMatchesReference(Rect view, Rect clip, const DrawCmd& cmd, PixelFormat format,
+                            Pixel background, const IMaskSpanProvider* mask, bool tiled,
+                            DrawReference draw_reference) {
   const int stride = view.width + 2;
   std::vector<Pixel> actual(stride * view.height, background);
   auto expected = actual;
@@ -226,9 +226,16 @@ bool ArcMatchesReference(Rect view, Rect clip, const DrawCmd& cmd, PixelFormat f
   } else {
     rasterizer.Draw(target, origin, clip, cmd, mask);
   }
-  DrawArcReference(surface(expected.data()), clip, origin, cmd, mask);
+  draw_reference(surface(expected.data()), clip, origin, cmd, mask);
   CHECK(std::memcmp(actual.data(), expected.data(), actual.size() * sizeof(Pixel)) == 0);
   return true;
+}
+
+template <typename Pixel>
+bool ArcMatchesReference(Rect view, Rect clip, const DrawCmd& cmd, PixelFormat format,
+                         Pixel background, const IMaskSpanProvider* mask = nullptr,
+                         bool tiled = false) {
+  return RasterMatchesReference(view, clip, cmd, format, background, mask, tiled, DrawArcReference);
 }
 
 class RoundScreenClip final : public IMaskSpanProvider {
@@ -245,6 +252,112 @@ class RoundScreenClip final : public IMaskSpanProvider {
     return {first, static_cast<int16_t>(kSize - first)};
   }
 };
+
+int RoundRectReferenceCoverage(float dx, float dy, float half_width, float half_height,
+                               float radius) {
+  if (half_width <= 0.0f || half_height <= 0.0f) {
+    return 0;
+  }
+  const float qx = dx - half_width + radius;
+  const float qy = dy - half_height + radius;
+  const float outside_x = std::max(qx, 0.0f);
+  const float outside_y = std::max(qy, 0.0f);
+  const float distance = std::sqrt(outside_x * outside_x + outside_y * outside_y) +
+                         std::min(std::max(qx, qy), 0.0f) - radius;
+  return static_cast<int>(std::clamp(0.5f - distance, 0.0f, 1.0f) * 255.0f + 0.5f);
+}
+
+void DrawRoundRectReference(const Surface& target, Rect clip, Point origin, const DrawCmd& cmd,
+                            const IMaskSpanProvider* mask) {
+  clip = clip.Intersect(cmd.bounds).Intersect({origin.x, origin.y, target.width, target.height});
+  const auto& shape = cmd.payload.round_rect;
+  const int radius =
+      std::clamp<int>(shape.radius, 0, std::min(cmd.bounds.width, cmd.bounds.height) / 2);
+  const int border = std::max<int>(shape.border_width, 0);
+  const float half_width = cmd.bounds.width * 0.5f;
+  const float half_height = cmd.bounds.height * 0.5f;
+  const Color fill = cmd.color;
+  const Color stroke = shape.border_color;
+  SoftwareRasterizer rasterizer;
+  DrawCmd pixel{.type = CmdType::kFillRect};
+  for (int y = clip.y; y < clip.y + clip.height; ++y) {
+    int first = clip.x;
+    int last = clip.x + clip.width;
+    if (mask != nullptr) {
+      const Span span = mask->RowSpan(static_cast<int16_t>(y));
+      first = std::max<int>(first, span.x_min);
+      last = std::min<int>(last, span.x_max);
+    }
+    const float dy = std::abs(y - cmd.bounds.y + 0.5f - half_height);
+    for (int x = first; x < last; ++x) {
+      const float dx = std::abs(x - cmd.bounds.x + 0.5f - half_width);
+      const int outer = RoundRectReferenceCoverage(dx, dy, half_width, half_height, radius);
+      int inner = outer;
+      if (border > 0) {
+        inner = std::min(outer, RoundRectReferenceCoverage(dx, dy, half_width - border,
+                                                          half_height - border,
+                                                          std::max(0, radius - border)));
+      }
+      const int fill_alpha = (fill.a * inner + 127) / 255;
+      const int stroke_alpha = (stroke.a * (outer - inner) + 127) / 255;
+      const int alpha = fill_alpha + stroke_alpha;
+      if (alpha == 0) {
+        continue;
+      }
+      const auto mix = [&](int a, int b) {
+        return static_cast<uint8_t>((a * fill_alpha + b * stroke_alpha + alpha / 2) / alpha);
+      };
+      pixel.bounds = {static_cast<int16_t>(x), static_cast<int16_t>(y), 1, 1};
+      pixel.color = {mix(fill.r, stroke.r), mix(fill.g, stroke.g), mix(fill.b, stroke.b),
+                     static_cast<uint8_t>(alpha)};
+      rasterizer.Draw(target, origin, clip, pixel, nullptr);
+    }
+  }
+}
+
+bool RoundRectScanlinesMatchReference() {
+  constexpr Rect kScreen{0, 0, RoundScreenClip::kSize, RoundScreenClip::kSize};
+  struct Case {
+    Rect view;
+    Rect bounds;
+    int16_t radius;
+    int16_t border = 0;
+    uint8_t alpha = 255;
+    bool use_mask = false;
+  };
+  constexpr Case kCases[] = {
+      {kView, {2, 3, 23, 20}, 0},
+      {kView, {3, 2, 22, 21}, 1},
+      {kView, {4, 4, 23, 21}, 2},
+      {kView, {4, 6, 20, 20}, 10},
+      {{-8, -6, 95, 91}, {-18, -12, 75, 68}, 31},
+      {{0, 0, 291, 105}, {2, 4, 285, 93}, 46},
+      {kScreen, kScreen, kScreen.width / 2, 0, 255, true},
+      {{-16416, -32768, 65, 17}, {-32768, -32768, 32767, 32766}, 16383},
+      {kView, {3, 4, 21, 19}, 7, 3},
+      {kView, {3, 4, 22, 19}, 9, 0, 143},
+      {kView, {3, 4, 21, 18}, 5, 6, 143},
+  };
+  const RoundScreenClip mask;
+  for (const auto& test : kCases) {
+    DrawCmd cmd{};
+    DisplayList list(&cmd, 1);
+    Canvas canvas(list, test.view);
+    CHECK(canvas.RoundRect(1, test.bounds, test.radius, Color::FromHex(0xd9bd56, test.alpha),
+                           test.border, Color::FromHex(0xa2276d, 181)));
+    constexpr Color kBackground = Color::FromHex(0x4875a6);
+    for (const auto format : {PixelFormat::kRgb565, PixelFormat::kRgb565Swapped}) {
+      const uint16_t background = format == PixelFormat::kRgb565 ? kBackground.ToRgb565()
+                                                               : kBackground.ToRgb565Swapped();
+      for (bool tiled : {false, true}) {
+        CHECK(RasterMatchesReference(test.view, test.view, cmd, format, background,
+                                     test.use_mask ? &mask : nullptr, tiled,
+                                     DrawRoundRectReference));
+      }
+    }
+  }
+  return true;
+}
 
 bool ArcScanlinesMatchOnRoundScreen() {
   constexpr Rect kScreen{0, 0, RoundScreenClip::kSize, RoundScreenClip::kSize};
@@ -653,8 +766,9 @@ bool DitherIsAnchoredToDeviceCoordinates(PixelFormat format) {
 
 bool RunTests() {
   return AntialiasesLinesAndRoundCaps() && AntialiasesRoundedCornersAndBorderTransitions() &&
-         AntialiasesArcRadiusAndAngularEnds() && ArcScanlinesMatchOnRoundScreen() &&
-         ArcScanlinesMatchAtGeometryLimits() && ArcScanlinesMatchAcrossPaintModes() &&
+         RoundRectScanlinesMatchReference() && AntialiasesArcRadiusAndAngularEnds() &&
+         ArcScanlinesMatchOnRoundScreen() && ArcScanlinesMatchAtGeometryLimits() &&
+         ArcScanlinesMatchAcrossPaintModes() &&
          BlendsPackedMasksExactly(PixelFormat::kRgb565) &&
          BlendsPackedMasksExactly(PixelFormat::kRgb565Swapped) &&
          RejectsInvalidMasksAndComparesPayloadFields() && RenderModesMatch(PixelFormat::kRgb565) &&

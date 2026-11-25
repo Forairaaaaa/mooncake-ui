@@ -14,6 +14,10 @@
 #include "mooncake_ui/render/software_rasterizer.h"
 #include "mooncake_ui/render/std_allocator.h"
 
+#if MCUI_RENDER_TTF
+#include "../../examples/shared/media_ttf.h"
+#endif
+
 namespace {
 
 using mcui::backend::HeadlessBackend;
@@ -375,6 +379,175 @@ bool RecordsSubSurfaceAndNineSliceAtomically() {
   return true;
 }
 
+bool SameBounds(const Rect& a, const Rect& b) {
+  return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+}
+
+bool TransformsSurfaceDrawing() {
+  constexpr Rect kView{0, 0, 48, 40};
+  constexpr int16_t kDx = 20;
+  constexpr int16_t kDy = 17;
+  constexpr Color kWhite = Color::FromHex(0xffffff);
+  std::array<uint32_t, 9> source_pixels;
+  source_pixels.fill(kWhite.ToPremulArgb8888());
+  constexpr uint8_t kAlpha[]{255, 255, 255, 255};
+  const SurfaceView source = SurfaceView::FromArgb8888(source_pixels.data(), 3, 3, 3);
+  const SurfaceView alpha = SurfaceView::FromAlpha8(kAlpha, 2, 2, 2);
+  DrawCmd commands[14]{};
+  DisplayList list(commands, std::size(commands));
+  Canvas canvas(list, kView);
+  CHECK(canvas.PushTransform(Matrix2D::Translate(kDx, kDy)));
+  CHECK(canvas.BlitSurface(1, source, {2, 2}));
+  CHECK(canvas.BlitSubSurface(2, source, {1, 1, 2, 2}, {7, 2}));
+  CHECK(canvas.BlitTransform(3, source, {.a = 2, .d = 2, .tx = 11, .ty = 2},
+                             SampleMode::kNearest));
+  CHECK(canvas.BlitNineSlice(4, source, {0, 0, 3, 3}, {1, 1, 1, 1}, {2, 12, 8, 6}));
+  CHECK(canvas.AlphaMaskTransform(13, alpha, Matrix2D::Translate(14, 12), kWhite));
+
+  constexpr Rect kLocalBounds[]{
+      {2, 2, 3, 3},  {7, 2, 2, 2},  {11, 2, 6, 6},
+      {2, 12, 1, 1}, {3, 12, 6, 1}, {9, 12, 1, 1},
+      {2, 13, 1, 4}, {3, 13, 6, 4}, {9, 13, 1, 4},
+      {2, 17, 1, 1}, {3, 17, 6, 1}, {9, 17, 1, 1},
+      {14, 12, 2, 2},
+  };
+  CHECK(list.Count() == std::size(kLocalBounds));
+  std::array<Rect, std::size(kLocalBounds)> expected{};
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    expected[i] = kLocalBounds[i];
+    expected[i].x += kDx;
+    expected[i].y += kDy;
+    CHECK(SameBounds(commands[i].bounds, expected[i]));
+  }
+  std::array<uint32_t, kView.Area()> pixels{};
+  const Surface target = Surface::FromArgb8888(pixels.data(), kView.width, kView.height,
+                                              kView.width);
+  SoftwareRasterizer rasterizer;
+  CHECK(RenderToSurface(rasterizer, target, list) == RenderStatus::kOk);
+  for (int16_t y = 0; y < kView.height; ++y) {
+    for (int16_t x = 0; x < kView.width; ++x) {
+      const bool painted = std::any_of(expected.begin(), expected.end(), [&](const Rect& rect) {
+        return rect.Contains({x, y, 1, 1});
+      });
+      CHECK(pixels[y * kView.width + x] == (painted ? kWhite.ToPremulArgb8888() : 0));
+    }
+  }
+
+#if MCUI_RENDER_EFFECTS
+  CHECK(canvas.CustomPixelPass(14, {2, 2, 5, 4},
+                               [](const PixelPassContext&) { return RenderStatus::kOk; }));
+  CHECK(list.Count() == std::size(commands));
+  CHECK(SameBounds(commands[13].bounds, {2 + kDx, 2 + kDy, 5, 4}));
+#endif
+  return true;
+}
+
+bool KeepsBasicDrawingInDeviceCoordinates() {
+  constexpr Rect kView{0, 0, 64, 48};
+  constexpr Color kWhite = Color::FromHex(0xffffff);
+  constexpr Glyph kGlyph{'A', 1, 1, 0, 0, 1, 0};
+  constexpr uint8_t kGlyphBits[]{0x80};
+  const BitmapFont bitmap_font{1, 0, FontBpp::k1Bit, &kGlyph, 1, kGlyphBits, sizeof(kGlyphBits)};
+  constexpr uint16_t kPixel = kWhite.ToRgb565();
+  constexpr uint8_t kAlpha[]{255};
+  const AlphaMaskAsset mask{kAlpha, 1, 1, 1, 8};
+#if MCUI_RENDER_TTF
+  TtfFont ttf;
+  using mcui::examples::kMediaFont;
+  CHECK(ttf.Init(kMediaFont, sizeof(kMediaFont), 1));
+#endif
+
+  const auto record = [&](Canvas& canvas) {
+    CHECK(canvas.Clear(1, Color::FromHex(0)));
+    CHECK(canvas.FillRect(2, {2, 3, 4, 5}, kWhite));
+    CHECK(canvas.RoundRect(3, {4, 7, 8, 5}, 2, kWhite));
+    CHECK(canvas.Line(4, {9, 2}, {17, 4}, 2, kWhite));
+    CHECK(canvas.Arc(5, {16, 11}, 4, 2, 0, 2700, kWhite));
+    CHECK(canvas.Text(6, {2, 15}, "A", 1, kWhite));
+    CHECK(canvas.Text(7, {8, 15}, "A", bitmap_font, kWhite));
+    CHECK(canvas.Blit(8, {16, 3}, &kPixel, 1, 1, 1));
+    CHECK(canvas.AlphaMask(9, {14, 3}, kAlpha, 1, 1, 1, 8, kWhite));
+    CHECK(canvas.AlphaMask(10, {14, 5}, mask, kWhite));
+#if MCUI_RENDER_TTF
+    CHECK(canvas.TextTtf(11, {2, 18}, "A", ttf, 12, kWhite));
+    CHECK(canvas.TextTtfN(12, {16, 18}, "AB", 1, ttf, 12, kWhite));
+#endif
+    return true;
+  };
+
+  DrawCmd original[12]{}, transformed[12]{};
+  DisplayList original_list(original, std::size(original));
+  DisplayList transformed_list(transformed, std::size(transformed));
+  Canvas original_canvas(original_list, kView);
+  Canvas transformed_canvas(transformed_list, kView);
+  CHECK(transformed_canvas.PushTransform(Matrix2D::Translate(23, 17)));
+  CHECK(record(original_canvas) && record(transformed_canvas));
+#if MCUI_RENDER_TTF
+  CHECK(original_list.Count() == 12);
+#else
+  CHECK(original_list.Count() == 10);
+#endif
+  CHECK(transformed_list.Count() == original_list.Count());
+  for (std::size_t i = 0; i < original_list.Count(); ++i) {
+    CHECK(DrawCmdContentEquals(original[i], transformed[i]));
+  }
+  return true;
+}
+
+bool RestoresTransformsAcrossClipScopes() {
+  constexpr Rect kView{0, 0, 48, 40};
+  constexpr Rect kSetClip{3, 4, 35, 30};
+  constexpr Rect kPushedClip{5, 6, 30, 24};
+  constexpr Rect kOuterClip{7, 8, 22, 19};
+  constexpr Rect kInnerClip{8, 9, 20, 17};
+  constexpr Rect kMaskBounds{9, 10, 2, 2};
+  constexpr Matrix2D kTranslation = Matrix2D::Translate(20, 12);
+  constexpr uint8_t kAlpha[]{255, 255, 255, 255};
+  const AlphaMaskDesc mask{SurfaceView::FromAlpha8(kAlpha, 2, 2, 2), {9, 10}};
+  DrawCmd commands[1]{};
+  DisplayList list(commands, std::size(commands));
+  Canvas canvas(list, kView);
+  const auto has_transform = [&](const Matrix2D& expected) {
+    const Matrix2D actual = canvas.Transform();
+    return actual.a == expected.a && actual.b == expected.b && actual.c == expected.c &&
+           actual.d == expected.d && actual.tx == expected.tx && actual.ty == expected.ty;
+  };
+  CHECK(canvas.PushTransform(kTranslation));
+  canvas.SetClip(kSetClip);
+  CHECK(SameBounds(canvas.Clip(), kSetClip));
+  CHECK(canvas.PushClip(kPushedClip) && SameBounds(canvas.Clip(), kPushedClip));
+  const ClipGuard outer = canvas.EnterClipScope(kOuterClip);
+  CHECK(outer.active && SameBounds(canvas.Clip(), kOuterClip));
+  CHECK(!canvas.PopTransform() && !canvas.PopClip() && has_transform(kTranslation));
+  CHECK(canvas.SetAlphaMask(&mask));
+  CHECK(canvas.FillRect(1, kView, Color::FromHex(0xffffff)));
+  CHECK(list.Count() == 1 && commands[0].alpha_mask == &mask);
+  CHECK(SameBounds(commands[0].clip, kMaskBounds) && SameBounds(commands[0].bounds, kView));
+  std::array<uint8_t, kView.Area()> pixels{};
+  const Surface target = Surface::FromAlpha8(pixels.data(), kView.width, kView.height, kView.width);
+  SoftwareRasterizer rasterizer;
+  CHECK(RenderToSurface(rasterizer, target, list) == RenderStatus::kOk);
+  CHECK(std::count(pixels.begin(), pixels.end(), 255) == kMaskBounds.Area());
+  CHECK(pixels[10 * kView.width + 9] == 255 && pixels[11 * kView.width + 10] == 255);
+
+  constexpr Matrix2D kScale = Matrix2D::Scale(2, 3);
+  constexpr Matrix2D kScaled = Matrix2D::Multiply(kTranslation, kScale);
+  CHECK(canvas.PushTransform(kScale) && has_transform(kScaled));
+  const ClipGuard inner = canvas.EnterClipScope(kInnerClip);
+  CHECK(inner.active && SameBounds(canvas.Clip(), kInnerClip) && !canvas.PopTransform());
+  CHECK(canvas.PushTransform(Matrix2D::Translate(2, 3)));
+  canvas.ExitClipScope(inner);
+  CHECK(has_transform(kScaled) && SameBounds(canvas.Clip(), kOuterClip));
+  CHECK(canvas.PopTransform() && has_transform(kTranslation) && !canvas.PopTransform());
+  CHECK(canvas.PushTransform(kScale));
+  canvas.ExitClipScope(outer);
+  CHECK(has_transform(kTranslation) && SameBounds(canvas.Clip(), kPushedClip));
+  CHECK(canvas.AlphaMask() == nullptr);
+  CHECK(canvas.PopClip() && SameBounds(canvas.Clip(), kSetClip));
+  CHECK(canvas.PopTransform() && canvas.Transform().IsIdentity() && !canvas.PopTransform());
+  return true;
+}
+
 bool MaskedZeroOpacityNineSliceRecordsNothing() {
   constexpr Rect view{0, 0, 20, 20};
   constexpr Rect source_rect{0, 0, 3, 3};
@@ -537,6 +710,8 @@ bool RunTests() {
   return ChecksSizesAlignmentAndDomains() && UsesFixedArenaWithTransactionalCopies() &&
          PreservesObjectsAcrossEachAllocationFailure() && PublishesSurfaceVersionOnlyOnSuccess() &&
          GeneratesStableIdsAndDiagnosesPushes() && RecordsSubSurfaceAndNineSliceAtomically() &&
-         MaskedZeroOpacityNineSliceRecordsNothing() && ClampsBilinearSamplesWithinEachCell() &&
+         TransformsSurfaceDrawing() && KeepsBasicDrawingInDeviceCoordinates() &&
+         RestoresTransformsAcrossClipScopes() && MaskedZeroOpacityNineSliceRecordsNothing() &&
+         ClampsBilinearSamplesWithinEachCell() &&
          MatchesIndependentFullFrameWithZeroFrameAllocations();
 }

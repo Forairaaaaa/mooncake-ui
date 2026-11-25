@@ -53,6 +53,9 @@ CodecStatus DecodeQoiStream(const uint8_t* data, std::size_t size, PixelFormat r
 #endif
 
 #if MCUI_RENDER_CODEC_PNG
+CodecStatus ProbePngHeader(const uint8_t* data, std::size_t size, ImageInfo& out_info);
+CodecStatus ProbePngHeader(ReadStream stream, ImageInfo& out_info);
+
 std::size_t PngDecoderScratchBytes(int16_t max_width = 0);
 CodecStatus ProbePng(const uint8_t* data, std::size_t size, ImageInfo& out_info,
                      CodecScratch scratch);
@@ -77,6 +80,11 @@ enum class JpegScale : uint8_t {
   kQuarter = 2,
   kEighth = 3,
 };
+
+CodecStatus ProbeJpegHeader(const uint8_t* data, std::size_t size, ImageInfo& out_info,
+                            JpegScale scale = JpegScale::kFull);
+CodecStatus ProbeJpegHeader(ReadStream stream, ImageInfo& out_info,
+                            JpegScale scale = JpegScale::kFull);
 
 std::size_t JpegDecoderScratchBytes(int16_t max_width = 0);
 CodecStatus ProbeJpeg(const uint8_t* data, std::size_t size, ImageInfo& out_info,

@@ -88,6 +88,40 @@ bool LongPressWithTimeAndCapacityLimits() {
   return true;
 }
 
+bool SingleSlotLongPress() {
+  GestureRecognizer recognizer({120, 120});
+  GestureEvent output;
+  CHECK(recognizer.ProcessPointer({InputEventType::kPointerDown, 100, {50, 40}}, &output, 1) == 0);
+  CHECK(recognizer.Tick(99, &output, 1) == 1);
+  CHECK(output.type == GestureType::kLongPressProgress && output.elapsed_ms == 0 &&
+        output.progress == 0.0f);
+  CHECK(recognizer.ProcessPointer({InputEventType::kPointerMove, 300, {54, 43}}, &output, 1) == 0);
+  CHECK(recognizer.Tick(699, &output, 1) == 1);
+  CHECK(output.type == GestureType::kLongPressProgress && output.elapsed_ms == 599 &&
+        output.progress > 0.0f && output.progress < 1.0f);
+  CHECK(recognizer.Tick(700, &output, 1) == 1);
+  CHECK(output.type == GestureType::kLongPress && output.progress == 1.0f &&
+        output.elapsed_ms == 600);
+  CHECK(output.start_pos.x == 50 && output.start_pos.y == 40 && output.pos.x == 54 &&
+        output.pos.y == 43);
+  CHECK(recognizer.Tick(701, &output, 1) == 0);
+  CHECK(recognizer.ProcessPointer({InputEventType::kPointerUp, 702, {54, 43}}, &output, 1) == 0);
+
+  recognizer.ProcessPointer({InputEventType::kPointerDown, 0xffffff00u, {50, 40}}, &output, 1);
+  CHECK(recognizer.Tick(0x157u, &output, 1) == 1);
+  CHECK(output.type == GestureType::kLongPressProgress && output.elapsed_ms == 599);
+  CHECK(recognizer.Tick(0x158u, &output, 1) == 1);
+  CHECK(output.type == GestureType::kLongPress && output.progress == 1.0f &&
+        output.elapsed_ms == 600);
+
+  recognizer.ProcessPointer({InputEventType::kPointerDown, 100, {50, 40}}, &output, 1);
+  output.type = GestureType::kNone;
+  CHECK(recognizer.Tick(700, &output, 0) == 0 && output.type == GestureType::kNone);
+  CHECK(recognizer.Tick(701, &output, 1) == 0);
+  CHECK(recognizer.ProcessPointer({InputEventType::kPointerUp, 702, {50, 40}}, &output, 1) == 0);
+  return true;
+}
+
 bool SwipeAndAllEdges() {
   struct Case {
     Point from;
@@ -130,5 +164,6 @@ bool LongPressAcrossClockWrap() {
 
 bool RunTests() {
   return TapAndNonPointerEvents() && DragThresholdAndTruncation() &&
-         LongPressWithTimeAndCapacityLimits() && LongPressAcrossClockWrap() && SwipeAndAllEdges();
+         LongPressWithTimeAndCapacityLimits() && SingleSlotLongPress() &&
+         LongPressAcrossClockWrap() && SwipeAndAllEdges();
 }

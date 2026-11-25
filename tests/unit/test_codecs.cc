@@ -2,7 +2,9 @@
 #include <array>
 #include <cstring>
 #include <iostream>
+#include <span>
 #include <utility>
+#include <vector>
 
 #include "media_test_assets.h"
 #include "mooncake_ui/render/codecs.h"
@@ -128,6 +130,26 @@ bool StreamErrors(const uint8_t* bytes, std::size_t length, Probe probe) {
       CHECK(broken.seeks == 0);
     }
   }
+  return true;
+}
+
+constexpr ImageInfo kSentinelInfo{12, 34, 5, PixelFormat::kAlpha8};
+
+bool SameImageInfo(const ImageInfo& a, const ImageInfo& b) {
+  return a.width == b.width && a.height == b.height && a.channels == b.channels &&
+         a.native_format == b.native_format;
+}
+
+template <class Probe>
+bool HeaderStreamErrors(std::span<const uint8_t> prefix, Probe probe) {
+  bool unchanged = true;
+  CHECK(StreamErrors(prefix.data(), prefix.size(), [&](ReadStream stream) {
+    ImageInfo info = kSentinelInfo;
+    const auto status = probe(stream, info);
+    unchanged &= SameImageInfo(info, kSentinelInfo);
+    return status;
+  }));
+  CHECK(unchanged);
   return true;
 }
 #endif
@@ -343,6 +365,211 @@ uint32_t Crc(const uint8_t* data, std::size_t count) {
   return ~crc;
 }
 
+void WritePngWord(uint8_t* data, uint32_t value) {
+  for (int i = 0; i < 4; ++i) {
+    data[i] = static_cast<uint8_t>(value >> (24 - 8 * i));
+  }
+}
+
+uint32_t ReadPngWord(const uint8_t* data) {
+  return (uint32_t{data[0]} << 24) | (uint32_t{data[1]} << 16) | (uint32_t{data[2]} << 8) |
+         data[3];
+}
+
+void UpdatePngCrc(uint8_t* chunk) {
+  const auto size = ReadPngWord(chunk);
+  WritePngWord(chunk + 8 + size, Crc(chunk + 4, 4 + size));
+}
+
+void AppendPngChunk(std::vector<uint8_t>& png, const char (&type)[5],
+                    std::span<const uint8_t> payload) {
+  const auto offset = png.size();
+  png.resize(offset + 12 + payload.size());
+  auto* chunk = png.data() + offset;
+  WritePngWord(chunk, static_cast<uint32_t>(payload.size()));
+  std::memcpy(chunk + 4, type, 4);
+  if (!payload.empty()) {
+    std::memcpy(chunk + 8, payload.data(), payload.size());
+  }
+  UpdatePngCrc(chunk);
+}
+
+std::size_t PngChunkOffset(std::span<const uint8_t> png, const char (&type)[5]) {
+  for (std::size_t offset = 8; offset <= png.size() && png.size() - offset >= 12;) {
+    const auto* chunk = png.data() + offset;
+    if (std::memcmp(chunk + 4, type, 4) == 0) {
+      return offset;
+    }
+    const auto size = ReadPngWord(chunk);
+    if (size > png.size() - offset - 12) {
+      break;
+    }
+    offset += size + 12;
+  }
+  return png.size();
+}
+
+bool CheckPngHeader(std::span<const uint8_t> png) {
+  uint8_t storage[64 * 1024];
+  ImageInfo expected;
+  CHECK(ProbePng(png.data(), png.size(), expected, {storage, sizeof(storage)}) ==
+        CodecStatus::kOk);
+  ImageInfo info = kSentinelInfo;
+  CHECK(ProbePngHeader(png.data(), png.size(), info) == CodecStatus::kOk);
+  CHECK(SameImageInfo(info, expected));
+  const auto idat = PngChunkOffset(png, "IDAT");
+  CHECK(idat < png.size());
+  const auto prefix = idat + 8;
+  for (const std::size_t chunk : {1, 3, 7, 256}) {
+    for (const bool seekable : {false, true}) {
+      Input input{.data = png.data(), .size = png.size(), .chunk = chunk, .fault = prefix};
+      info = kSentinelInfo;
+      CHECK(ProbePngHeader(input.Stream(seekable), info) == CodecStatus::kOk);
+      CHECK(SameImageInfo(info, expected));
+      CHECK(input.pos == prefix && input.seeks == 0);
+    }
+  }
+  return true;
+}
+
+bool PngHeaderMetadata() {
+  constexpr std::size_t kHeaderEnd = 33;
+  constexpr uint8_t kGrayData[] = {
+      0x78, 0x9c, 0x63, 0x70, 0x0b, 0x88, 0x4a, 0x61, 0x48, 0x89, 0x0a, 0x70,
+      0x63, 0xa8, 0x68, 0xea, 0x99, 0x06, 0x00, 0x1f, 0xb3, 0x04, 0xc5,
+  };
+  constexpr uint8_t kIndexedData[] = {
+      0x78, 0x9c, 0x63, 0x08, 0x60, 0x58, 0xc0, 0xf0, 0x01, 0x00, 0x04, 0x66, 0x01, 0xe1,
+  };
+  constexpr uint8_t kPalette[] = {0, 0, 0, 255, 255, 255};
+  constexpr uint8_t kGrayTransparency[] = {0, 70};
+  constexpr uint8_t kRgbTransparency[] = {0, 210, 0, 101, 0, 17};
+  CHECK(CheckPngHeader(kTestPngRgb));
+  CHECK(CheckPngHeader(kTestPngRgba));
+  CHECK(CheckPngHeader(kTestPngIndexed));
+
+  std::vector<uint8_t> gray(kTestPngRgb, kTestPngRgb + kHeaderEnd);
+  gray[25] = 0;
+  UpdatePngCrc(gray.data() + 8);
+  auto transparent_gray = gray;
+  AppendPngChunk(transparent_gray, "tRNS", kGrayTransparency);
+  for (auto* png : {&gray, &transparent_gray}) {
+    AppendPngChunk(*png, "IDAT", kGrayData);
+    AppendPngChunk(*png, "IEND", {});
+    CHECK(CheckPngHeader(*png));
+  }
+
+  std::vector<uint8_t> indexed(kTestPngIndexed, kTestPngIndexed + kHeaderEnd);
+  indexed[24] = 1;
+  UpdatePngCrc(indexed.data() + 8);
+  AppendPngChunk(indexed, "PLTE", kPalette);
+  AppendPngChunk(indexed, "IDAT", kIndexedData);
+  AppendPngChunk(indexed, "IEND", {});
+  CHECK(CheckPngHeader(indexed));
+
+  std::vector<uint8_t> transparent_rgb(kTestPngRgb, kTestPngRgb + kHeaderEnd);
+  std::array<uint8_t, 600> text{};
+  std::memcpy(text.data(), "Comment", 8);
+  std::fill(text.begin() + 8, text.end(), 'a');
+  AppendPngChunk(transparent_rgb, "tEXt", text);
+  AppendPngChunk(transparent_rgb, "tRNS", kRgbTransparency);
+  transparent_rgb.insert(transparent_rgb.end(), kTestPngRgb + kHeaderEnd, std::end(kTestPngRgb));
+  CHECK(CheckPngHeader(transparent_rgb));
+  return true;
+}
+
+bool PngHeaderDecode() {
+  Input input{kTestPngIndexed, sizeof(kTestPngIndexed), 3};
+  const auto stream = input.Stream(true);
+  ImageInfo info;
+  CHECK(ProbePngHeader(stream, info) == CodecStatus::kOk);
+  CHECK(input.pos < input.size && input.seeks == 0);
+  std::vector<uint8_t> bytes(PngStreamDecoderScratchBytes(info.width));
+  const CodecScratch scratch{bytes.data(), bytes.size()};
+  std::vector<uint32_t> pixels(static_cast<std::size_t>(info.width) * info.height);
+  const auto target = Surface::FromArgb8888(pixels.data(), info.width, info.height, info.width);
+  CHECK(stream.seek(stream.user_data, 0));
+  CHECK(DecodePngToSurface(stream, target, scratch) == CodecStatus::kOk);
+  CHECK(input.seeks == 1 && pixels.size() == 12);
+  CHECK(pixels[0] == Color{210, 101, 17, 128}.ToPremulArgb8888() && pixels[2] == 0);
+  return true;
+}
+
+bool PngHeaderErrors() {
+  constexpr auto kInvalid = CodecStatus::kInvalidData;
+  const auto expect_error = [](std::span<const uint8_t> png, CodecStatus status) {
+    ImageInfo info = kSentinelInfo;
+    CHECK(ProbePngHeader(png.data(), png.size(), info) == status);
+    CHECK(SameImageInfo(info, kSentinelInfo));
+    Input input{png.data(), png.size(), 3};
+    CHECK(ProbePngHeader(input.Stream(true), info) == status);
+    CHECK(SameImageInfo(info, kSentinelInfo) && input.seeks == 0);
+    return true;
+  };
+  ImageInfo info = kSentinelInfo;
+  CHECK(ProbePngHeader(nullptr, 1, info) == kInvalid);
+  CHECK(SameImageInfo(info, kSentinelInfo));
+  CHECK(ProbePngHeader(kTestPngRgb, 0, info) == kInvalid);
+  CHECK(SameImageInfo(info, kSentinelInfo));
+  CHECK(ProbePngHeader(ReadStream{}, info) == CodecStatus::kInvalidConfig);
+  CHECK(SameImageInfo(info, kSentinelInfo));
+
+  auto bad = std::to_array(kTestPngRgb);
+  for (const auto offset : {0, 32}) {
+    bad[offset] ^= 1;
+    CHECK(expect_error(bad, kInvalid));
+    bad[offset] ^= 1;
+  }
+  for (const uint8_t interlace : {1, 2}) {
+    bad[28] = interlace;
+    UpdatePngCrc(bad.data() + 8);
+    CHECK(expect_error(bad, interlace == 1 ? CodecStatus::kUnsupportedFormat : kInvalid));
+  }
+
+  auto indexed = std::to_array(kTestPngIndexed);
+  const auto plte = PngChunkOffset(indexed, "PLTE");
+  const auto trns = PngChunkOffset(indexed, "tRNS");
+  const auto idat = PngChunkOffset(indexed, "IDAT");
+  CHECK(plte < trns && trns < idat && idat < indexed.size());
+  for (const auto last_crc_byte : {trns - 1, idat - 1}) {
+    indexed[last_crc_byte] ^= 1;
+    CHECK(expect_error(indexed, kInvalid));
+    indexed[last_crc_byte] ^= 1;
+  }
+  std::vector<uint8_t> missing_plte(indexed.begin(), indexed.begin() + plte);
+  missing_plte.insert(missing_plte.end(), indexed.begin() + idat, indexed.end());
+  CHECK(expect_error(missing_plte, kInvalid));
+  indexed[24] = 1;
+  UpdatePngCrc(indexed.data() + 8);
+  CHECK(expect_error(indexed, kInvalid));
+  CHECK(HeaderStreamErrors(std::span(kTestPngIndexed).first(idat + 8),
+                           [](ReadStream stream, ImageInfo& out) {
+                             return ProbePngHeader(stream, out);
+                           }));
+  return true;
+}
+
+bool PngHeaderVsStrictProbe() {
+  auto bad = std::to_array(kTestPngRgb);
+  const auto idat = PngChunkOffset(bad, "IDAT");
+  CHECK(idat < bad.size());
+  const auto truncated = std::span(kTestPngRgb).first(idat + 9);
+  bad[idat + 8] = 0;
+  UpdatePngCrc(bad.data() + idat);
+  uint8_t storage[64 * 1024];
+  const CodecScratch scratch{storage, sizeof(storage)};
+  for (const auto png : {truncated, std::span<const uint8_t>(bad)}) {
+    ImageInfo info;
+    CHECK(ProbePngHeader(png.data(), png.size(), info) == CodecStatus::kOk);
+    CHECK(ProbePng(png.data(), png.size(), info, scratch) == CodecStatus::kInvalidData);
+    Input input{png.data(), png.size(), 3};
+    CHECK(ProbePngHeader(input.Stream(), info) == CodecStatus::kOk);
+    input.pos = 0;
+    CHECK(ProbePng(input.Stream(), info, scratch) == CodecStatus::kInvalidData);
+  }
+  return true;
+}
+
 bool Png() {
   uint8_t storage[64 * 1024]{};
   const CodecScratch scratch{storage + 1, PngDecoderScratchBytes(4)};
@@ -383,6 +610,167 @@ bool Png() {
 #endif
 
 #if MCUI_RENDER_CODEC_JPEG
+constexpr JpegScale kJpegScales[] = {
+    JpegScale::kFull, JpegScale::kHalf, JpegScale::kQuarter, JpegScale::kEighth,
+};
+
+std::size_t JpegMarkerOffset(std::span<const uint8_t> jpeg, uint8_t marker) {
+  const uint8_t bytes[] = {0xff, marker};
+  return std::search(jpeg.begin(), jpeg.end(), std::begin(bytes), std::end(bytes)) - jpeg.begin();
+}
+
+bool CheckJpegHeader(std::span<const uint8_t> jpeg, JpegScale scale, uint8_t sof = 0xc0) {
+  const auto frame = JpegMarkerOffset(jpeg, sof);
+  CHECK(frame + 4 <= jpeg.size());
+  const auto length = (std::size_t{jpeg[frame + 2]} << 8) | jpeg[frame + 3];
+  const auto prefix = frame + 2 + length;
+  CHECK(prefix < jpeg.size());
+  uint8_t storage[16 * 1024];
+  ImageInfo expected;
+  CHECK(ProbeJpeg(jpeg.data(), jpeg.size(), expected, {storage, sizeof(storage)}, scale) ==
+        CodecStatus::kOk);
+  ImageInfo info = kSentinelInfo;
+  CHECK(ProbeJpegHeader(jpeg.data(), jpeg.size(), info, scale) == CodecStatus::kOk);
+  CHECK(SameImageInfo(info, expected));
+  for (const std::size_t chunk : {1, 3, 7, 256}) {
+    for (const bool seekable : {false, true}) {
+      Input input{.data = jpeg.data(), .size = jpeg.size(), .chunk = chunk,
+                  .fault = seekable ? prefix : SIZE_MAX};
+      info = kSentinelInfo;
+      CHECK(ProbeJpegHeader(input.Stream(seekable), info, scale) == CodecStatus::kOk);
+      CHECK(SameImageInfo(info, expected));
+      CHECK(input.pos >= prefix && input.pos < prefix + chunk && input.seeks == 0);
+    }
+  }
+  return true;
+}
+
+bool JpegHeaderMetadata() {
+  for (const auto scale : kJpegScales) {
+    CHECK(CheckJpegHeader(kTestJpeg, scale));
+    CHECK(CheckJpegHeader(kTestJpegGray, scale));
+  }
+
+  std::vector<uint8_t> long_header{0xff, 0xd8, 0xff, 0xff, 0xe2, 0x02, 0x02};
+  long_header.resize(long_header.size() + 512, 0xa5);
+  long_header.insert(long_header.end(), {0xff, 0xfe, 0x01, 0x2e});
+  long_header.resize(long_header.size() + 300, 'a');
+  long_header.insert(long_header.end(), kTestJpeg + 2, std::end(kTestJpeg));
+  CHECK(CheckJpegHeader(long_header, JpegScale::kFull));
+
+  CHECK(CheckJpegHeader(kTestJpegProgressive, JpegScale::kEighth, 0xc2));
+  for (const auto scale : kJpegScales) {
+    ImageInfo info = kSentinelInfo;
+    Input input{kTestJpegProgressive, sizeof(kTestJpegProgressive), 7};
+    const auto status = scale == JpegScale::kEighth ? CodecStatus::kOk
+                                                   : CodecStatus::kUnsupportedFormat;
+    const ImageInfo expected =
+        status == CodecStatus::kOk ? ImageInfo{3, 3, 3, PixelFormat::kRgb565} : kSentinelInfo;
+    CHECK(ProbeJpegHeader(kTestJpegProgressive, sizeof(kTestJpegProgressive), info, scale) ==
+          status);
+    CHECK(SameImageInfo(info, expected));
+    info = kSentinelInfo;
+    CHECK(ProbeJpegHeader(input.Stream(true), info, scale) == status);
+    CHECK(SameImageInfo(info, expected) && input.seeks == 0);
+  }
+  return true;
+}
+
+bool JpegHeaderDecode() {
+  constexpr auto kScale = JpegScale::kQuarter;
+  Input input{kTestJpeg, sizeof(kTestJpeg), 3};
+  ImageInfo info;
+  CHECK(ProbeJpegHeader(input.Stream(), info, kScale) == CodecStatus::kOk);
+  CHECK(input.pos < input.size && input.seeks == 0);
+  std::vector<uint8_t> bytes(JpegStreamDecoderScratchBytes(info.width));
+  const CodecScratch scratch{bytes.data(), bytes.size()};
+  std::vector<uint32_t> pixels(static_cast<std::size_t>(info.width) * info.height);
+  std::vector<uint32_t> expected(pixels.size());
+  const auto target = Surface::FromArgb8888(pixels.data(), info.width, info.height, info.width);
+  const auto reference =
+      Surface::FromArgb8888(expected.data(), info.width, info.height, info.width);
+  Input reopened{kTestJpeg, sizeof(kTestJpeg), 7};
+  CHECK(DecodeJpegToSurface(reopened.Stream(), target, scratch, kScale) == CodecStatus::kOk);
+  CHECK(DecodeJpegToSurface(kTestJpeg, sizeof(kTestJpeg), reference, scratch, kScale) ==
+        CodecStatus::kOk);
+  CHECK(pixels.size() == 45 && pixels == expected);
+  return true;
+}
+
+bool JpegHeaderErrors() {
+  constexpr auto kInvalid = CodecStatus::kInvalidData;
+  constexpr auto kUnsupported = CodecStatus::kUnsupportedFormat;
+  const auto expect_error = [](std::span<const uint8_t> jpeg, CodecStatus status,
+                               JpegScale scale = JpegScale::kFull) {
+    ImageInfo info = kSentinelInfo;
+    CHECK(ProbeJpegHeader(jpeg.data(), jpeg.size(), info, scale) == status);
+    CHECK(SameImageInfo(info, kSentinelInfo));
+    Input input{jpeg.data(), jpeg.size(), 3};
+    CHECK(ProbeJpegHeader(input.Stream(true), info, scale) == status);
+    CHECK(SameImageInfo(info, kSentinelInfo) && input.seeks == 0);
+    return true;
+  };
+  ImageInfo info = kSentinelInfo;
+  CHECK(ProbeJpegHeader(ReadStream{}, info) == CodecStatus::kInvalidConfig);
+  CHECK(SameImageInfo(info, kSentinelInfo));
+  CHECK(ProbeJpegHeader(nullptr, 1, info) == kInvalid);
+  CHECK(SameImageInfo(info, kSentinelInfo));
+  CHECK(expect_error(std::span(kTestJpeg).first(0), kInvalid));
+  CHECK(expect_error(kTestJpeg, CodecStatus::kInvalidConfig, static_cast<JpegScale>(4)));
+
+  auto bad = std::to_array(kTestJpeg);
+  bad[0] = 0;
+  CHECK(expect_error(bad, kInvalid));
+  constexpr uint8_t kSosBeforeFrame[] = {0xff, 0xd8, 0xff, 0xda};
+  constexpr uint8_t kEoiBeforeFrame[] = {0xff, 0xd8, 0xff, 0xd9};
+  CHECK(expect_error(kSosBeforeFrame, kInvalid));
+  CHECK(expect_error(kEoiBeforeFrame, kInvalid));
+
+  const auto frame = JpegMarkerOffset(kTestJpeg, 0xc0);
+  CHECK(frame + 19 < bad.size());
+  bad = std::to_array(kTestJpeg);
+  bad[frame + 4] = 12;
+  CHECK(expect_error(bad, kUnsupported));
+  bad = std::to_array(kTestJpeg);
+  bad[frame + 11] = 0;
+  CHECK(expect_error(bad, kInvalid));
+  bad = std::to_array(kTestJpeg);
+  bad[frame + 13] = bad[frame + 10];
+  CHECK(expect_error(bad, kInvalid));
+  bad = std::to_array(kTestJpeg);
+  bad[frame + 7] = 0x80;
+  CHECK(expect_error(bad, kUnsupported));
+  const auto prefix = std::span(kTestJpeg).first(frame + 19);
+  CHECK(HeaderStreamErrors(prefix, [](ReadStream stream, ImageInfo& out) {
+    return ProbeJpegHeader(stream, out);
+  }));
+  return true;
+}
+
+bool JpegHeaderVsStrictProbe() {
+  const auto truncated = std::span(kTestJpeg).first(sizeof(kTestJpeg) - 3);
+  auto bad = std::to_array(kTestJpeg);
+  const auto scan = JpegMarkerOffset(bad, 0xda);
+  CHECK(scan + 4 < bad.size());
+  const auto length = (std::size_t{bad[scan + 2]} << 8) | bad[scan + 3];
+  const auto entropy = scan + 2 + length;
+  CHECK(entropy + 2 < bad.size());
+  bad[entropy] = 0xff;
+  bad[entropy + 1] = 0xd9;
+  uint8_t storage[16 * 1024];
+  const CodecScratch scratch{storage, sizeof(storage)};
+  for (const auto jpeg : {truncated, std::span<const uint8_t>(bad)}) {
+    ImageInfo info;
+    CHECK(ProbeJpegHeader(jpeg.data(), jpeg.size(), info) == CodecStatus::kOk);
+    CHECK(ProbeJpeg(jpeg.data(), jpeg.size(), info, scratch) == CodecStatus::kInvalidData);
+    Input input{jpeg.data(), jpeg.size(), 3};
+    CHECK(ProbeJpegHeader(input.Stream(), info) == CodecStatus::kOk);
+    input.pos = 0;
+    CHECK(ProbeJpeg(input.Stream(), info, scratch) == CodecStatus::kInvalidData);
+  }
+  return true;
+}
+
 bool Jpeg() {
   uint8_t storage[8 * 1024]{};
   constexpr int kWidth = 35;
@@ -765,12 +1153,14 @@ bool RunTests() {
   }
 #endif
 #if MCUI_RENDER_CODEC_PNG
-  if (!Png() || !PngReadStream()) {
+  if (!Png() || !PngReadStream() || !PngHeaderMetadata() || !PngHeaderDecode() ||
+      !PngHeaderErrors() || !PngHeaderVsStrictProbe()) {
     return false;
   }
 #endif
 #if MCUI_RENDER_CODEC_JPEG
-  if (!Jpeg() || !JpegReadStream()) {
+  if (!Jpeg() || !JpegReadStream() || !JpegHeaderMetadata() || !JpegHeaderDecode() ||
+      !JpegHeaderErrors() || !JpegHeaderVsStrictProbe()) {
     return false;
   }
 #endif

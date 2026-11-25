@@ -493,6 +493,54 @@ void DrawRoundRect(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
     }
 
     const float dy = std::abs(y + 0.5f - center_y);
+    if constexpr (Legacy) {
+      if (border == 0 && cmd.color.a == 255) {
+        constexpr float kCoverageMargin = 0.55f;
+        const float inner_x = outer.half_width - outer.radius;
+        const float qy = dy - (outer.half_height - outer.radius);
+        const float r_outer = outer.radius + kCoverageMargin;
+        if (qy >= r_outer) {
+          return;
+        }
+        const float outer_half_x = inner_x + std::sqrt(r_outer * r_outer - qy * qy);
+        const int span_first = std::clamp(
+            static_cast<int>(std::floor(center_x - outer_half_x - 0.5f)), first, last);
+        const int span_last = std::clamp(
+            static_cast<int>(std::ceil(center_x + outer_half_x - 0.5f)) + 1, span_first, last);
+        if (span_first == span_last) {
+          return;
+        }
+
+        int solid_first = span_last;
+        int solid_last = span_last;
+        const float r_solid = outer.radius - kCoverageMargin;
+        if (r_solid > 0.0f && qy < r_solid) {
+          const float solid_half_x = inner_x + std::sqrt(r_solid * r_solid - qy * qy);
+          solid_first = std::clamp(static_cast<int>(std::ceil(center_x - solid_half_x - 0.5f)),
+                                   span_first, span_last);
+          solid_last = std::clamp(static_cast<int>(std::floor(center_x + solid_half_x - 0.5f)) + 1,
+                                  solid_first, span_last);
+        }
+
+        const auto paint_edge = [&](int start, int end) {
+          for (int x = start; x < end; ++x) {
+            const float dx = std::abs(x + 0.5f - center_x);
+            const int coverage = Coverage(outer.Distance(dx, dy));
+            if (coverage != 0) {
+              area.PutColor(pixels, x - first, x, y, WithCoverage(cmd.color, coverage));
+            }
+          }
+        };
+        paint_edge(span_first, solid_first);
+        if (solid_first < solid_last) {
+          area.PaintRow(area.Advance(pixels, solid_first - first), solid_first, solid_last, y,
+                        cmd.color);
+        }
+        paint_edge(solid_last, span_last);
+        return;
+      }
+    }
+
     for (int x = first; x < last; ++x) {
       const float dx = std::abs(x + 0.5f - center_x);
       const int coverage = Coverage(outer.Distance(dx, dy));
@@ -1440,8 +1488,9 @@ void SoftwareRasterizer::DrawVector(const Surface& target, Point origin, const R
     return;
   }
   const auto& data = cmd.payload.vector_path;
-  const Rect visible =
-      clip.Intersect(cmd.clip).Intersect({origin.x, origin.y, target.width, target.height});
+  const Rect visible = clip.Intersect(cmd.clip)
+                           .Intersect(cmd.bounds)
+                           .Intersect({origin.x, origin.y, target.width, target.height});
   VectorShader shader(cmd);
   bool skip_transparent = true;
 #if MCUI_RENDER_EFFECTS

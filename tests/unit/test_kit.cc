@@ -1630,6 +1630,91 @@ bool ScrollViewClipsDrawingAndTouch() {
   return true;
 }
 
+bool ScrollViewSliderUsesFullTrack(Axis axis) {
+  FrameStorage frame;
+  FocusManager focus;
+  constexpr WidgetId kSliderId = kFirstRowId;
+  constexpr int16_t kTrackLength = 100;
+  constexpr int16_t kThickness = 20;
+  constexpr int16_t kHalfLength = kTrackLength / 2;
+  const bool horizontal = axis == Axis::kHorizontal;
+  const auto point_at = [horizontal](int16_t along) {
+    return horizontal ? Point{along, kThickness / 2} : Point{kThickness / 2, along};
+  };
+  float value = 0.0f;
+  int16_t viewport_extent = kTrackLength;
+  int16_t leading_space = 0;
+  const SliderProps slider{.id = kSliderId,
+                           .value = Binding<float>::FromPointer(&value),
+                           .axis = axis,
+                           .width = horizontal ? kTrackLength : kThickness,
+                           .height = horizontal ? kThickness : kTrackLength};
+  const auto build = [&](const InputEvent* input) {
+    frame.hits.Clear();
+    frame.list.Clear();
+    PageBuilder page({.canvas = &frame.canvas,
+                      .viewport = kScreen,
+                      .state_store = &frame.state,
+                      .next_hits = &frame.hits,
+                      .focus = &focus,
+                      .input = input});
+    RangeResult result;
+    page.ScrollView({.id = kScrollId,
+                     .axis = axis,
+                     .gap = 0,
+                     .width = horizontal ? viewport_extent : kThickness,
+                     .height = horizontal ? kThickness : viewport_extent},
+                    [&] {
+                      page.Spacer(leading_space);
+                      result = page.Slider(slider);
+                    });
+    return result;
+  };
+
+  const InputEvent down{.type = InputEventType::kPointerDown, .pos = point_at(kHalfLength - 1)};
+  const InputEvent up{.type = InputEventType::kPointerUp, .pos = down.pos};
+  const auto full = build(&down);
+  CHECK(full.dragging && full.changed && full.value == 49.0f * 100.0f / 99.0f &&
+        full.normalized == full.value / 100.0f);
+  CHECK(!build(&up).dragging);
+  value = 0.0f;
+
+  viewport_extent = kHalfLength;
+  const InputEvent outside{.type = InputEventType::kPointerDown, .pos = point_at(kHalfLength)};
+  auto result = build(&outside);
+  CHECK(!result.dragging && !result.changed && result.value == 0.0f);
+  CHECK(frame.hits.HitTest(outside.pos) == kInvalidWidgetId);
+  result = build(&down);
+  CHECK(frame.hits.HitTest(down.pos) == kSliderId);
+  CHECK(result.dragging && result.changed && result.value == full.value &&
+        result.normalized == full.normalized);
+
+  InputEvent move{.type = InputEventType::kPointerMove, .pos = point_at(kTrackLength - 1)};
+  result = build(&move);
+  CHECK(result.dragging && result.changed && result.value == 100.0f && result.normalized == 1.0f);
+  move.pos = point_at(0);
+  result = build(&move);
+  CHECK(result.dragging && result.changed && result.value == 0.0f && result.normalized == 0.0f);
+  CHECK(!build(&up).dragging);
+
+  CHECK(focus.SetFocus(kSliderId, frame.hits));
+  const InputEvent key{.type = InputEventType::kKeyDown,
+                       .key = horizontal ? KeyCode::kRight : KeyCode::kDown};
+  const InputEvent encoder{.type = InputEventType::kEncoderDelta, .encoder_delta = 2};
+  result = build(&key);
+  CHECK(result.focused && result.changed && result.value == 5.0f);
+  result = build(&encoder);
+  CHECK(result.focused && result.changed && result.value == 15.0f);
+
+  focus.ClearFocus();
+  leading_space = kHalfLength;
+  result = build(&outside);
+  const auto* hit = frame.hits.FindById(kSliderId);
+  CHECK(hit != nullptr && hit->bounds.Empty());
+  CHECK(!result.dragging && !result.changed && result.value == 15.0f);
+  return true;
+}
+
 bool ScrollViewTracksRealDragThroughDirectionChanges() {
   FrameStorage frame;
   constexpr Rect kViewport{0, 0, 100, 50};
@@ -4029,7 +4114,9 @@ bool RunTests() {
          AlphaMaskVersionTracksSameAddressPixelChanges() && BackdropLayoutTintAndStyleOverride() &&
          CustomInteractiveScrollFollowsKeyboardAndEncoder() &&
          CustomInteractiveScrollCancelsPointerPress() && PageDrawIdsAreStableAndUnique() &&
-         ScrollViewClipsDrawingAndTouch() && ScrollViewTracksRealDragThroughDirectionChanges() &&
+         ScrollViewClipsDrawingAndTouch() && ScrollViewSliderUsesFullTrack(Axis::kHorizontal) &&
+         ScrollViewSliderUsesFullTrack(Axis::kVertical) &&
+         ScrollViewTracksRealDragThroughDirectionChanges() &&
          ScrollViewFollowsKeyboardAndEncoder() && HorizontalScrollAndWideLogicalPlacement() &&
          IconsAndListItemsUseDefaultsAndHooks() && StudioThemeTokens() &&
          StudioButtonAndCardStyles() && ButtonPillFocusAndHoldProgress() &&

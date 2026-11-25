@@ -103,26 +103,37 @@ CodecStatus ParseIhdr(const PngChunk& chunk, PngInfo& info) {
   return CodecStatus::kOk;
 }
 
+bool ValidPaletteSize(unsigned size, const PngInfo& info) {
+  return size != 0 && size <= 768 && size % 3 == 0 && info.type != 0 && info.type != 4 &&
+         (info.type != 3 || size / 3 <= (1u << info.bit_depth));
+}
+
+bool ValidTransparencySize(unsigned size, const PngInfo& info) {
+  return (info.type == 3 && size != 0 && size <= info.palette_count) ||
+         (info.type == 0 && size == 2) || (info.type == 2 && size == 6);
+}
+
+void SetTransparency(PngInfo& info) {
+  ++info.image.channels;
+  info.image.native_format = PixelFormat::kArgb8888;
+}
+
 CodecStatus ReadPalette(const PngChunk& chunk, PngInfo& info, bool has_idat) {
   if (chunk.type == kPlte) {
-    if (has_idat || info.palette != nullptr || info.alpha != nullptr || chunk.size == 0 ||
-        chunk.size > 768 || chunk.size % 3 != 0 || info.type == 0 || info.type == 4 ||
-        (info.type == 3 && chunk.size / 3 > (1u << info.bit_depth))) {
+    if (has_idat || info.palette != nullptr || info.alpha != nullptr ||
+        !ValidPaletteSize(chunk.size, info)) {
       return CodecStatus::kInvalidData;
     }
     info.palette = chunk.data;
     info.palette_count = chunk.size / 3;
     return CodecStatus::kOk;
   }
-  if (has_idat || info.alpha != nullptr ||
-      !((info.type == 3 && chunk.size > 0 && chunk.size <= info.palette_count) ||
-        (info.type == 0 && chunk.size == 2) || (info.type == 2 && chunk.size == 6))) {
+  if (has_idat || info.alpha != nullptr || !ValidTransparencySize(chunk.size, info)) {
     return CodecStatus::kInvalidData;
   }
   info.alpha = chunk.data;
   info.alpha_count = chunk.size;
-  ++info.image.channels;
-  info.image.native_format = PixelFormat::kArgb8888;
+  SetTransparency(info);
   return CodecStatus::kOk;
 }
 
@@ -373,6 +384,30 @@ bool CheckStreamCrc(detail::BufferedStreamReader& reader, unsigned long crc) {
   return reader.Read(expected) && detail::ReadBig32(expected) == crc;
 }
 
+CodecStatus ReadStreamIhdr(detail::BufferedStreamReader& reader, PngInfo& info) {
+  uint8_t header[29];
+  if (!reader.Read(header) || std::memcmp(header, kSignature, sizeof(kSignature)) != 0 ||
+      detail::ReadBig32(header + 8) != 13 ||
+      !CheckStreamCrc(reader, crc32(0, header + 12, 17))) {
+    return reader.Error();
+  }
+  return ParseIhdr({detail::ReadBig32(header + 12), header + 16, 13}, info);
+}
+
+bool SkipChunkWithCrc(detail::BufferedStreamReader& reader, const uint8_t* type,
+                      uint32_t remaining) {
+  auto crc = crc32(0, type, 4);
+  while (remaining != 0) {
+    const auto payload = reader.Take(remaining);
+    if (payload.empty()) {
+      return false;
+    }
+    crc = crc32(crc, payload.data(), static_cast<unsigned>(payload.size()));
+    remaining -= static_cast<uint32_t>(payload.size());
+  }
+  return CheckStreamCrc(reader, crc);
+}
+
 CodecStatus DecodePngChunks(PngStreamState& state, PngRows& rows, PngInfo& info) {
   auto& reader = state.reader;
   bool has_idat = false;
@@ -457,17 +492,8 @@ CodecStatus DecodePngStreamImage(ReadStream stream, CodecScratch scratch, PngOut
   auto* aligned =
       std::align(alignof(PngStreamState), sizeof(PngStreamState), scratch.data, scratch.size_bytes);
   auto& state = *std::construct_at(static_cast<PngStreamState*>(aligned), stream);
-  uint8_t header[29];
-  if (!state.reader.Read(header)) {
-    return state.reader.Error();
-  }
-  if (std::memcmp(header, kSignature, sizeof(kSignature)) != 0 ||
-      detail::ReadBig32(header + 8) != 13 ||
-      !CheckStreamCrc(state.reader, crc32(0, header + 12, 17))) {
-    return state.reader.Error();
-  }
   PngInfo info;
-  const auto status = ParseIhdr({detail::ReadBig32(header + 12), header + 16, 13}, info);
+  const auto status = ReadStreamIhdr(state.reader, info);
   if (status != CodecStatus::kOk) {
     return status;
   }
@@ -512,6 +538,62 @@ CodecStatus DecodePngImage(const uint8_t* data, std::size_t size, CodecScratch s
   return status;
 }
 
+}
+
+CodecStatus ProbePngHeader(const uint8_t* data, std::size_t size, ImageInfo& out_info) {
+  if (detail::BufferRange(data, size).Empty()) {
+    return CodecStatus::kInvalidData;
+  }
+  MemoryReadStream memory{data, size};
+  return ProbePngHeader(memory.AsStream(false), out_info);
+}
+
+CodecStatus ProbePngHeader(ReadStream stream, ImageInfo& out_info) {
+  if (!stream.Valid()) {
+    return CodecStatus::kInvalidConfig;
+  }
+  detail::BufferedStreamReader reader(stream);
+  PngInfo info;
+  const auto status = ReadStreamIhdr(reader, info);
+  if (status != CodecStatus::kOk) {
+    return status;
+  }
+  bool has_trns = false;
+  for (;;) {
+    uint8_t header[8];
+    if (!reader.Read(header)) {
+      return reader.Error();
+    }
+    const auto size = detail::ReadBig32(header);
+    const auto type = detail::ReadBig32(header + 4);
+    if (size > 0x7fffffff || type == kIhdr || type == kIend) {
+      return CodecStatus::kInvalidData;
+    }
+    if (type == kIdat) {
+      if (info.type == 3 && info.palette_count == 0) {
+        return CodecStatus::kInvalidData;
+      }
+      out_info = info.image;
+      return CodecStatus::kOk;
+    }
+    if (type == kPlte && (info.palette_count != 0 || has_trns || !ValidPaletteSize(size, info))) {
+      return CodecStatus::kInvalidData;
+    }
+    if (type == kTrns && (has_trns || !ValidTransparencySize(size, info))) {
+      return CodecStatus::kInvalidData;
+    }
+    if (!SkipChunkWithCrc(reader, header + 4, size)) {
+      return reader.Error();
+    }
+    if (type == kPlte) {
+      info.palette_count = size / 3;
+    } else if (type == kTrns) {
+      has_trns = true;
+      SetTransparency(info);
+    } else if ((type & 0x20000000) == 0) {
+      return CodecStatus::kUnsupportedFormat;
+    }
+  }
 }
 
 std::size_t PngDecoderScratchBytes(int16_t max_width) {

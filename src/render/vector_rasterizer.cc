@@ -896,6 +896,19 @@ CoverageRange IntegrateRow(VectorWorkspace& work, const ActiveEdges& active, Fil
   for (int sample = 0; sample < kSubscanlines; ++sample) {
     const float sub_y = y + (sample + 0.5f) * kSampleHeight;
     const std::size_t count = active.Collect(sub_y, work.crossings);
+    if (count == 0) {
+      continue;
+    }
+    if (count == 2 && work.crossings[0].direction != work.crossings[1].direction) {
+      const float x0 = work.crossings[0].x;
+      const float x1 = work.crossings[1].x;
+      if (x0 < x1) {
+        AddInterval(work.coverage, left, right, x0, x1, range);
+      } else if (x1 < x0) {
+        AddInterval(work.coverage, left, right, x1, x0, range);
+      }
+      continue;
+    }
     SortCrossings(work.crossings, count);
     std::ptrdiff_t winding = 0;
     bool was_inside = false;
@@ -924,7 +937,7 @@ CoverageRange IntegrateRow(VectorWorkspace& work, const ActiveEdges& active, Fil
 bool SoftwareRasterizer::MeasureVectorScratch(const DrawCmd& cmd, const Rect& viewport) {
   const Rect visible = viewport.Intersect(cmd.clip).Intersect(cmd.bounds);
   VectorWorkspace work(vector_scratch_, cmd, visible);
-  const bool fits = work.Build(cmd, viewport.width);
+  const bool fits = work.Build(cmd, visible.width);
   last_vector_scratch_peak_bytes_ = std::max(last_vector_scratch_peak_bytes_, work.arena.used());
   return fits;
 }

@@ -118,7 +118,10 @@ std::size_t GestureRecognizer::Tick(uint32_t now_ms, GestureEvent* out_events,
   if (out_events == nullptr || max_out == 0) {
     return 0;
   }
-  out_events[0] = {.type = GestureType::kLongPressProgress,
+  const GestureType first_type = long_press_fired_ && max_out == 1
+                                     ? GestureType::kLongPress
+                                     : GestureType::kLongPressProgress;
+  out_events[0] = {.type = first_type,
                    .start_pos = start_pos_,
                    .pos = last_pos_,
                    .progress = progress,
