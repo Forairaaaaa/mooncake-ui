@@ -6,7 +6,7 @@
 
 * **项目定位**：`mooncake-ui` 是 MIT 协议的嵌入式 C++20 三层渐进式图形与 UI 库（`mcui::render` → `mcui::core` → `mcui::kit`），不绑架宿主应用架构，不替代底层 GFX 库的板级生态位。
 * **角色与流程**：
-  1. 编码前必须先完整阅读 `docs/SPEC_PROTOCOL.md`、`docs/ARCHITECTURE.md`、以及当前任务对应的 `docs/specs/<spec>.md`（涉及 L3 UI 视觉或示例时须同时阅读 `docs/DESIGN_SYSTEM.md`）。
+  1. 编码前必须先完整阅读 `docs/SPEC_PROTOCOL.md`、`docs/ARCHITECTURE.md`、以及当前任务对应的 `docs/specs/<spec>.md`（涉及 L3 默认主题样式或示例时须同时阅读 `docs/L3_DEFAULT_THEME.md`）。
   2. 严格按 `docs/SPEC_PROTOCOL.md` 的角色边界、熔断上报（`[SPEC_BLOCKER]`）与交付报告（`[HANDOFF]`）契约执行；严格按 Spec 实现公开 API、数据结构、约束边界与验收项，**禁止擅自新增 Spec 之外的公开接口、跨层依赖或第三方库**。
   3. 若发现 Spec 存在歧义或与现有代码冲突，停止猜测并直接上报，等待架构侧澄清。
   4. 任务完成前必须自行跑通对应单元测试与无头仿真校验，不得在编译失败或测试未通过状态下交付。
@@ -66,5 +66,5 @@
   1. **注释合规检查**：确认非 `examples/` 的改动文件无废话注释、TODO 或注释掉的废弃代码（仅允许极少量可验证的数学/生命周期/硬件不变量说明）。
   2. **依赖边界检查**：确认未破坏 `L3 → L2 → L1 → HAL` 单向依赖。
   3. **编译与单元测试**：`headless` 预设及库本体/示例自有源码零警告编译通过，`tests/unit/` 全部绿灯（外部第三方板级依赖如 PlatformIO 引用的 `M5GFX` 产生的上游编译警告不计入库本体告警，须在交付报告中如实注明来源）。
-  4. **仿真与视觉验收**：涉及渲染、脏区或布局改动时，运行 `backends/headless` 输出 PNG、脏区标注图与 JSON 诊断报告并核对结果；涉及 L3 视觉样式或示例界面时，须对照 `docs/DESIGN_SYSTEM.md` 使用 `$impeccable` 审查截图并打磨细节。
+  4. **仿真与视觉验收**：涉及渲染、脏区或布局改动时，运行 `backends/headless` 输出 PNG、脏区标注图与 JSON 诊断报告并核对结果；涉及 L3 默认主题样式或示例界面时，须对照 `docs/L3_DEFAULT_THEME.md` 使用 `$impeccable` 审查截图并打磨细节。
   5. **Git 整洁**：严禁提交 `build/`、`.tools/` 或临时产物；单次提交聚焦单个 Spec 任务。

@@ -28,8 +28,8 @@
 
 * 在线文档与快速开始 — *即将上线*
 * [架构设计总览](docs/ARCHITECTURE.md) — 三层职责边界与目录结构
-* [L1 渲染引擎架构](docs/L1_ARCHITECTURE.md) — 渲染管线、内存模型与硬件加速钩子
-* [设计系统规范](docs/DESIGN_SYSTEM.md) — 主题、排版、动效与视觉规范
+* [L1 渲染引擎参考](docs/L1_ARCHITECTURE.md) — 渲染管线、内存模型与硬件加速钩子
+* [L3 默认主题规范](docs/L3_DEFAULT_THEME.md) — `mcui::kit` 默认皮肤的 Token 与控件形态
 * [开发与仿真指南](docs/DEVELOPMENT.md) — Headless、WASM 工作台、Docker 构建与真机烧录
 
 ## License

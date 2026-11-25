@@ -12,7 +12,7 @@ cmake --build --preset headless --clean-first
 ctest --preset headless --output-on-failure
 ```
 
-三个无头示例（`l1_basic_dial`、`l2_headless_panel`、`l3_settings_demo`）位于 `build/headless/`，可传入输出目录导出渲染 PNG、脏区标注 PNG 与 JSON 诊断报告。
+各无头示例（如 `l1_basic_dial`、`l1_nineslice_demo`、`l1_showcase`、`l2_headless_panel`、`l3_settings_demo`、`l3_widgets_showcase` 等）均生成于 `build/headless/`，可传入输出目录导出渲染 PNG、脏区标注 PNG 与 JSON 诊断报告。
 
 ## 2. WASM 交互式网页工作台（项目内隔离 Emscripten）
 
