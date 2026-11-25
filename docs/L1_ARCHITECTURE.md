@@ -99,7 +99,10 @@
   * 描述符归属调用方/`FrameArena`，挂载于 `DrawCmd` 顶层（`alpha_mask` + 64 位 `alpha_mask_hash`）；`ClipGuard` 为轻量状态快照，须与 `canvas.ExitClipScope(guard)` 显式成对调用以恢复裁剪、变换与蒙版状态。
   * 适用于全部常规图元、贴图、TTF 与矢量路径；`Canvas::Clear` 始终忽略蒙版；蒙版激活时自动关闭 `Covers()` 与 `DrawTranslatedSurface` 的 RGB565 直拷快路径。
   * 统一像素语义：先得预乘源 `S_raw`，再按蒙版覆盖度 `m`（界外为 `0`）缩放得 `S = Scale(S_raw, m)`；`kSrcOver`（及 `kAdd`/`kMultiply`/`kScreen`）界外不改 `dst` 且录制期与蒙版矩形求交；`kSrc`/`kDstIn`/`kSrcIn` 不与蒙版矩形求交，界外或 `m == 0` 处精确清零目标。
-* **2D 仿射变换与原子九宫格**：8 层 `Matrix2D` 变换栈；`BlitSubSurface` 与原子 `BlitNineSlice`（整组槽位/ID/矩阵预检、目标小于 insets 之和按比例折算、格内双线性 `EdgeMode::kClamp` 消除透明接缝暗线）。
+* **2D 仿射变换与原子九宫格**：8 层 `Matrix2D` 变换栈（`Canvas::PushTransform` / `PopTransform`，由 `EnterClipScope`/`ExitClipScope` 保存并锁定深度）；`BlitSubSurface` 与原子 `BlitNineSlice`（整组槽位/ID/矩阵预检、目标小于 insets 之和按比例折算、格内双线性 `EdgeMode::kClamp` 消除透明接缝暗线）。
+  * **`Canvas::PushTransform` 作用范围契约**：
+    * **受变换栈影响**：`BlitSurface`、`BlitSubSurface`、`BlitTransform`、`BlitNineSlice`、`AlphaMaskTransform`、`FillPath` / `StrokePath`（`MCUI_RENDER_VECTOR`）、以及 `CustomPixelPass` 作用域边界（`MCUI_RENDER_EFFECTS`）。
+    * **不受变换栈影响（维持屏幕/设备坐标）**：基础几何（`Clear`、`FillRect`、`RoundRect`、`Line`、`Arc`）、文字（`Text`、`TextTtf` / `TextTtfN`）、整数位图与静态蒙版（`Blit`、`AlphaMask`）、以及裁剪与通用蒙版位置（`SetClip`、`PushClip`、`EnterClipScope`、`SetAlphaMask` 的 `AlphaMaskDesc::origin`）。
 * **多行排版 `TextLayout`（`text_layout.h`、`text_layout.cc`）**：零堆支持 `kLeft`/`kCenter`/`kRight` 对齐、显式 `\n`、按词与超宽码点自动折行、`max_lines` 与 `"..."` 省略号；位图字体按 UTF-8 码点安全分段输出至多条 `Canvas::Text`（突破 24 字节单条上限）。
 * **单遍顺序流 `ReadStream`（`stream.h`）**：零堆、无异常只读流接口与 `MemoryReadStream` 适配器，配合内部有界预读缓冲 `BufferedStreamReader` 实现短读累计、返回值越界防护与显式 `CodecStatus::kIoError`，严格支持 `seek == nullptr`。
 

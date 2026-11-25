@@ -1,7 +1,7 @@
 # Spec 31A：输入手势单槽长按与 Slider 裁剪值域修复
 
 - **Spec 编号**：Spec 31A（`docs/specs/31-c152-field-hardening-roadmap.md` 首个切片）
-- **状态**：`Ready`（接口、不变量与验收项已冻结，可冷启动 Implementer 开工）
+- **状态**：`Accepted`（已验收归档至 `docs/specs/archive/`）
 - **所属 Phase**：v1.8 Field Hardening（Slice 31A）
 - **前置阅读**：`AGENTS.md`、`docs/SPEC_PROTOCOL.md`、`docs/ARCHITECTURE.md`
 - **依赖的已验收 Spec**：v1.7 基线（Spec 01–30，尤其是 Spec 03 L2 Core、Spec 09 ScrollView、Spec 28/29 模态与跨层加固）
@@ -22,6 +22,7 @@
 ### 1.2 非目标
 * 不修改 `GestureRecognizer::ProcessPointer` 的单次事件上限或事件顺序（`ProcessPointer` 单次仍最多产生 2 个事件，如 `kDragStart` + `kDragMove` 或 `kDragEnd` + `kSwipe`/`kEdgeSwipe`）。
 * 不修改 `Slider` 的默认视觉样式、外扩绘制裁剪行为或按下即取值策略（不做拖动阈值/松手提交扩展）。
+* 不改变 `ScrollView` 对同轴 `kDragStart` 手势的既有滚动接管优先级（`scroll_->consumes_pointer` 清除子控件指针按压并拦截后续指针/手势）。
 * 不触碰 L1 `mcui::render` 任何源码与头文件。
 
 ---
@@ -97,7 +98,8 @@ const auto state = core::UpdateRange(
 不变量：
 * `PrepareInteraction` 注册到 `next_hits` 的仍为裁剪后的可见 `route.hit_rect`（不改变焦点与遮挡命中语义）；
 * `Slider` 被 `ScrollView`（横向或纵向）部分裁剪时，同一逻辑轨道坐标点按下得到与全显时完全一致的 `value` 与 `normalized`；
-* `Slider` 被裁剪遮挡的部分区域按下不能起拖；完全滚出视口（`route.hit_rect.Empty()`）时按下不能起拖。
+* `Slider` 被裁剪遮挡的部分区域按下不能起拖；完全滚出视口（`route.hit_rect.Empty()`）时按下不能起拖；
+* 保持 `ScrollView` 对同轴 `kDragStart` 手势的既有滚动接管优先级不变；当父 `ScrollView` 未接管拖动（例如异轴 `kDragStart`/`kDragMove`，或无滚动手势拦截的 `kPointerDown`/`kPointerMove`）时，Slider 捕获拖动后可沿完整逻辑轨道 `rect` 拖至两端。
 
 ---
 
@@ -132,7 +134,7 @@ const auto state = core::UpdateRange(
    - `tests/unit/test_kit.cc`：新增 `ScrollView` 内横向与纵向 `Slider` 裁剪测试，验证：
      1) 同一逻辑轨道触点在全显与半裁剪视口下得到完全相同的 `value` 与 `normalized`（例如宽 100 px、0–100 水平 Slider 在视口宽 100 与视口宽 50 下点同一轨道点 `(49, y)` 均得 `49.0f * 100.0f / 99.0f`，不再跳变到 `100.0f`）；
      2) 在 `ScrollView` 可见视口外的 Slider 区域按下不能起拖；
-     3) 捕获拖动后可继续拖到轨道端点；键盘/旋钮步进保持原值。
+     3) 在父 `ScrollView` 未接管拖动时（例如异轴 `kDragStart`/`kDragMove`，或无滚动手势拦截的 `kPointerDown`/`kPointerMove`），捕获拖动后可继续拖到完整逻辑轨道端点；键盘/旋钮步进保持原值。
 4. **合规自检**：
    - 确认所有修改文件无废话注释、无 TODO/FIXME、无注释掉的废弃代码；
    - 确认未破坏 `mcui::kit` → `mcui::core` → `mcui::render` 单向依赖；
@@ -142,4 +144,5 @@ const auto state = core::UpdateRange(
 
 ## 6. 变更日志（Changelog）
 
+* **2026-11-25（v1.1）**：裁决 `[SPEC_BLOCKER]`（采纳方案 1）：明确保留 `ScrollView` 对同轴 `kDragStart` 的既有滚动接管优先级，§3.3 与 §5 第 3 项的端点拖动验收仅适用于父 `ScrollView` 未接管拖动的场景（异轴 `kDragStart`/`kDragMove` 或无滚动手势拦截的 `kPointerDown`/`kPointerMove`）。
 * **2026-11-25**：冻结 Spec 31A 为 `Ready`。

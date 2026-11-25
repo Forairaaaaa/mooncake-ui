@@ -1,7 +1,7 @@
 # Spec 31：C152 实战反馈总纲与切片演进规划（Field Hardening Roadmap）
 
 - **Spec 编号**：Spec 31（总纲，后续按切片独立冻结为 `Ready` 子 Spec）
-- **状态**：`Draft`（**禁止编码开工**；已完成 Architect 与 `codex 6.2 astra` 双盲横向对比收敛，待 Owner 拍板切片顺序后逐片冻结为 `Ready`）
+- **状态**：`Accepted`（已验收归档至 `docs/specs/archive/`）
 - **所属 Phase**：v1.8 Field Hardening & Agent Skill Crystallization
 - **前置阅读**：`AGENTS.md`、`docs/SPEC_PROTOCOL.md`、`docs/ARCHITECTURE.md`、`docs/L1_ARCHITECTURE.md`
 - **依赖基线**：v1.7（`a108fb1`，已验收归档 Spec 01–30）
