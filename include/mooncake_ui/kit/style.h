@@ -6,6 +6,8 @@
 #include "mooncake_ui/core/behaviors.h"
 #include "mooncake_ui/core/id.h"
 #include "mooncake_ui/core/observable.h"
+#include "mooncake_ui/kit/number_flow.h"
+#include "mooncake_ui/kit/roller.h"
 #include "mooncake_ui/kit/theme.h"
 #include "mooncake_ui/render/canvas.h"
 #include "mooncake_ui/render/text_layout.h"
@@ -15,12 +17,6 @@
 #endif
 
 namespace mcui::kit {
-
-enum class MotionMode : uint8_t {
-  kInherit = 0,
-  kDisabled = 1,
-  kEnabled = 2,
-};
 
 struct LabelProps {
   core::WidgetId id = core::kInvalidWidgetId;
@@ -218,6 +214,12 @@ struct StyleHooks {
                      const ImageProps& props, const Theme& theme, void* user_data) = nullptr;
   void (*draw_backdrop)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
                         const BackdropProps& props, const Theme& theme, void* user_data) = nullptr;
+  void (*draw_roller)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                      const RollerProps& props, const RollerResult& state, const Theme& theme,
+                      void* user_data) = nullptr;
+  void (*draw_number_flow)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                           const NumberFlowProps& props, const NumberFlowState* state,
+                           const Theme& theme, void* user_data) = nullptr;
 };
 
 constexpr uint32_t SubDrawId(core::WidgetId widget_id, uint32_t slot) {

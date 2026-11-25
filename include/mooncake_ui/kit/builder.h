@@ -20,6 +20,8 @@
 
 namespace mcui::kit {
 
+class KitStateStore;
+
 struct StackProps {
   int16_t gap = -1;
   int16_t padding = 0;
@@ -63,6 +65,7 @@ struct PageContext {
   const Theme* theme = nullptr;
   const StyleHooks* styles = nullptr;
   uint8_t min_z_layer = 0;
+  KitStateStore* kit_state = nullptr;
 };
 
 struct PageDiagnostics {
@@ -133,6 +136,8 @@ class PageBuilder {
 
   void ClearBackground();
   void Spacer(int16_t size);
+  RollerResult Roller(const RollerProps& props);
+  NumberFlowResult NumberFlow(const NumberFlowProps& props);
 
   template <typename Fn>
   void VStack(const StackProps& props, Fn&& body);

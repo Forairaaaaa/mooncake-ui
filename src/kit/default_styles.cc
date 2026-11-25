@@ -1,3 +1,5 @@
+#include "kit_internal.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -10,12 +12,6 @@
 #include "mooncake_ui/render/draw_cmd.h"
 
 namespace mcui::kit::internal {
-
-int TextWidth(const char* text, TextRole role, const Theme& theme);
-int TextHeight(TextRole role, const Theme& theme);
-render::Rect SourceRect(const render::SurfaceView& surface, const render::Rect& requested);
-void DrawCardSkin(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
-                  const NineSliceSurface& skin, void* data);
 
 namespace {
 
@@ -295,6 +291,8 @@ int ProportionalLength(int extent, float normalized) {
   return static_cast<int>(std::lround(extent * normalized));
 }
 
+}
+
 Color InterpolateColor(Color from, Color to, float position) {
   if (position == 0.0f) {
     return from;
@@ -315,6 +313,8 @@ void CountDropped(void* data, bool accepted) {
     ++static_cast<PageDiagnostics*>(data)->dropped_cmds;
   }
 }
+
+namespace {
 
 bool DrawText(Canvas& canvas, uint32_t id, const Rect& box, const Rect& clip, const char* text,
               std::size_t length, const TextFace& face, Color color,
@@ -405,13 +405,17 @@ bool PaintText(Canvas& canvas, uint32_t id, const Rect& rect, const char* text, 
   return DrawText(canvas, id, box, rect, text, length, face, color, kSingleLine, layout, first);
 }
 
+}
+
 bool PaintFocus(Canvas& canvas, uint32_t id, const Rect& rect, int16_t radius, const Theme& theme) {
   return canvas.RoundRect(id, rect, radius, kTransparent, 1, theme.focus_ring);
 }
 
-int16_t PillRadius(const Rect& rect) { return std::min(rect.width, rect.height) / 2; }
-
 bool IsDarkTheme(const Theme& theme) { return theme.bg.r < theme.text_primary.r; }
+
+namespace {
+
+int16_t PillRadius(const Rect& rect) { return std::min(rect.width, rect.height) / 2; }
 
 void DrawCard(Canvas& canvas, WidgetId id, const Rect& rect, const Theme& theme, void* data) {
   if (theme.card_background != nullptr && theme.card_background->surface.Valid()) {
@@ -815,6 +819,26 @@ render::Size MeasureLabel(const LabelProps& props, const Theme& theme, int16_t w
   return LayoutText(FaceFor(props.role, theme), props.text, TextLength(props.text),
                     LabelOptions(props, width))
       .bounds;
+}
+
+bool DrawClippedText(Canvas& canvas, uint32_t id, const Rect& box, const Rect& clip,
+                     const char* text, TextRole role, Color color, const Theme& theme,
+                     TextAlign align) {
+  if (color.a == 0 || clip.Empty() || box.Empty()) {
+    return true;
+  }
+  const auto face = FaceFor(role, theme);
+  const auto length = TextLength(text);
+  auto options = kSingleLine;
+  options.align = align;
+  TextLayoutLine first{};
+  const auto layout = LayoutText(face, text, length, options, &first);
+  return DrawText(canvas, id, box, clip, text, length, face, color, options, layout, first);
+}
+
+Color ScaleAlpha(Color color, float opacity) {
+  color.a = static_cast<uint8_t>(std::lround(color.a * opacity));
+  return color;
 }
 
 Rect SourceRect(const render::SurfaceView& surface, const Rect& requested) {

@@ -12,6 +12,12 @@
 
 namespace mcui::kit {
 
+enum class MotionMode : uint8_t {
+  kInherit = 0,
+  kDisabled = 1,
+  kEnabled = 2,
+};
+
 enum class TextRole : uint8_t {
   kTitle = 0,
   kBody = 1,

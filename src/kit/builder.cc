@@ -5,21 +5,13 @@
 #include <cstdint>
 #include <limits>
 
+#include "kit_internal.h"
+
 namespace mcui::kit {
-namespace internal {
-
-const StyleHooks& DefaultStyles();
-int TextWidth(const char* text, TextRole role, const Theme& theme);
-int TextHeight(TextRole role, const Theme& theme);
-render::Size MeasureLabel(const LabelProps& props, const Theme& theme, int16_t width);
-render::Rect SourceRect(const render::SurfaceView& surface, const render::Rect& requested);
-void DrawCardSkin(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
-                  const NineSliceSurface& skin, void* data);
-}
-
 namespace {
 
 using core::WidgetId;
+using internal::Draw;
 using render::Rect;
 
 constexpr uint32_t kBackgroundId = 0x7fffffffu;
@@ -109,21 +101,6 @@ int64_t SegmentStep(const core::InputEvent* input) {
     }
   }
   return 0;
-}
-
-template <typename Fn, typename... Args>
-void Draw(const PageContext& context, const Rect& rect, Fn draw, Args&&... args) {
-  auto* canvas = context.canvas;
-  if (canvas == nullptr || rect.Empty()) {
-    return;
-  }
-  const Rect previous_clip = canvas->Clip();
-  const uint8_t previous_layer = canvas->Layer();
-  canvas->SetClip(previous_clip.Intersect(rect));
-  canvas->SetLayer(context.z_layer);
-  draw(*canvas, std::forward<Args>(args)...);
-  canvas->SetClip(previous_clip);
-  canvas->SetLayer(previous_layer);
 }
 
 Rect DeviceBounds(const render::Canvas* canvas, const Rect& rect, bool transform_aware) {

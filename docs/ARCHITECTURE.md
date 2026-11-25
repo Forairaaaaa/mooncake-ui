@@ -1,6 +1,6 @@
-# mooncake-ui 架构设计文档（v1.6 基线）
+# mooncake-ui 架构设计文档（v1.7 基线）
 
-> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v1.6 基线**实际架构与接口边界（L1 v1.5 能力、L2/L3 垂直升级与横向加固 Spec 01–29 全部收官）；设计规范见 `docs/DESIGN_SYSTEM.md`，L1 渲染引擎深度架构见 `docs/L1_ARCHITECTURE.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
+> 面向单片机（MCU）的**三层渐进式 C++20 图形与 UI 库**（Progressive Layered Graphics & UI Library）。本文档反映当前已验收的 **v1.7 基线**实际架构与接口边界（L1 v1.5 能力、L2/L3 垂直升级、横向加固与 L3 高阶组件扩展 Spec 01–30 收官）；设计规范见 `docs/DESIGN_SYSTEM.md`，L1 渲染引擎深度架构见 `docs/L1_ARCHITECTURE.md`，历史阶段 Spec 归档于 `docs/specs/archive/`。
 
 ## 1. 核心理念：MCU 优先、做“分层库”不做“全家桶框架”
 
@@ -24,8 +24,10 @@
 |      - Balanced Studio 双主题 (RGB565 无色偏) + StyleHooks + 零堆诊断  |
 |      - 单遍栈式 PageBuilder (VStack/HStack/ZStack/Card/ScrollView +    |
 |        min_z_layer 模态隔离 / AlphaMaskDesc 通用蒙版 / 可选毛玻璃)     |
-|      - 控件集 (Label[多行/省略/TTF]/Image/Backdrop/Divider/ProgressBar/|
-|        ProgressArc/Icon/ListItem/Button/SegmentedControl/Switch/Slider)|
+|      - L3 专属 KitStateStore (高阶组件状态自包含，不向 L2 渗透)        |
+|      - 控件集 (Label/Image/Backdrop/Divider/ProgressBar/ProgressArc/   |
+|        Icon/ListItem/Button/SegmentedControl/Switch/Slider/Roller/     |
+|        NumberFlow)                                                     |
 +-----------------------------------------------------------------------+
                                     | 依赖
                                     v
@@ -57,7 +59,7 @@
 +-----------------------------------------------------------------------+
 ```
 
-## 3. 各层已验收核心能力（v1.6 基线）
+## 3. 各层已验收核心能力（v1.7 基线）
 
 ### 3.1 L1：`mcui::render`
 * **多格式缓冲、分层内存、顺序流与稳定 ID（`types.h`、`matrix.h`、`surface.h`、`stream.h`、`allocator.h`、`std_allocator.h`、`frame_arena.h`、`owned_surface.h`、`draw_id.h`）**：支持 `kRgb565`/`kRgb565Swapped`/`kArgb8888`（预乘 Alpha）/`kAlpha8` 四格式字节步长 `Surface` 与只读 `SurfaceView`（含 `ByteRange`/`ByteSpan` 重叠校验）、Core 通用蒙版描述符 `AlphaMaskDesc`、2D 仿射变换矩阵 `Matrix2D`、通用行跨度掩码 `IMaskSpanProvider`、零堆单遍顺序流 `ReadStream`/`MemoryReadStream`；提供分域抽象 `IAllocator`（默认堆实现 `StdHeapAllocator` 独立于核心库）、单块有界 `FrameArena`（平凡析构 + `Checkpoint`/`Rollback`）、自动版本号托管画布 `OwnedSurface` 与 L1 作用域稳定 ID 生成器 `DrawIdGen`/`DrawIdScopeGuard`。
@@ -74,8 +76,8 @@
 * **动效、快照转场与 Headless 行为（`animator.h`、`transition.h`、`state_store.h`、`behaviors.h`）**：数值稳定的 `SpringState`（含矩阵快速幂大步长收敛）与 `ScrollState`（惯性阻尼 + 越界回弹），`UiStateStore::HasActiveAnimations()` 驱动空闲休眠；零堆零拷贝 `SnapshotTransition` 基于调用方 `SurfaceView` 与 L1 `ClipGuard`/`BlitSurface`/`BlitTransform` 提供 7 种页面转场（`kNone`/`kFade`/`kSlide*`/`kScaleFade`）；`UpdateClickable`（区分 `PressSource`、失焦自动取消按键长按）、`UpdateToggleable`、`UpdateRange`（拖拽归属防串动）。
 
 ### 3.3 L3：`mcui::kit`
-* **设计系统、双主题与可选 TTF/九宫格皮肤（`theme.h`、`style.h`、`docs/DESIGN_SYSTEM.md`）**：Balanced Studio 中性设计体系（RGB565 无色偏 `DefaultDarkTheme` Studio Graphite 与 `DefaultLightTheme` Studio Paper、`on_accent`、`caption_font`、`card_background` 九宫格皮肤，以及 `#if MCUI_RENDER_TTF` 可选 `title_ttf`/`body_ttf`/`caption_ttf` 字体与字号，关开关零符号残留）+ `StyleHooks` 单控件绘制函数覆写钩子（覆盖基础控件、图标、图像、毛玻璃/遮罩背景、列表项、滚动条与分段控件）。
-* **声明式构建器、多行排版、图像、通用蒙版、模态桥接与可选毛玻璃（`builder.h`）**：单遍零堆分配 `PageBuilder`（`VStack`、`HStack`、`ZStack`、`Card`（含 `NineSliceSurface` 实例/主题皮肤与 `content_mask`）、`ScrollView`（含 `content_mask` 与独立滚动条裁剪隔离）、`Spacer`），内置 `Label`（多行折行、`\n`/`\r\n`、对齐、`max_lines`、省略号、自动算高与三路字体统一解除 24B 截断）/`Image`（`SurfaceView` 四种 `ImageFit` 模式、`src_rect`、不透明度、`content_version`、父变换感知的快慢分流）/`Backdrop`（`#if MCUI_RENDER_EFFECTS` 单位父变换单遍 `EffectsPassStackBlur` 毛玻璃，关开关或非单位变换自动退化为 `FillRect`，ALL OFF 零 Effects 符号残留）/`Divider`/`ProgressBar`/`ProgressArc`/`Icon`/`ListItem`/`Button`（`kPrimary`/`kSecondary` 全圆角胶囊）/`SegmentedControl`（灰槽浮起胶囊）/`Switch`/`Slider` 共 12 个精简控件；支持 `PageContext::min_z_layer` 对接 L2 `LayerStack` 模态阻断与按压/滚拖清理、栈上 RAII 作用域覆写（`WithTheme`、`WithStyles`、`WithAlphaMask`、`WithAccent`、`WithRadius`、`WithMotion`）、整页/局部/单控件三级可选弹簧动画（`Theme::animate_widgets`、`MotionMode`）、`PageDiagnostics` 零堆诊断、`ScrollView` 视口裁剪/离屏双剔除/触摸惯性拖滚/按键旋钮焦点自动滚入，以及基于 `ClipGuard` 隔离的 `CustomCanvas` 与一等公民自定义交互控件入口 `CustomInteractive`。
+* **设计系统、双主题与可选 TTF/九宫格皮肤（`theme.h`、`style.h`、`docs/DESIGN_SYSTEM.md`）**：Balanced Studio 中性设计体系（RGB565 无色偏 `DefaultDarkTheme` Studio Graphite 与 `DefaultLightTheme` Studio Paper、`on_accent`、`caption_font`、`card_background` 九宫格皮肤，`MotionMode`，以及 `#if MCUI_RENDER_TTF` 可选 `title_ttf`/`body_ttf`/`caption_ttf` 字体与字号，关开关零符号残留）+ `StyleHooks` 单控件绘制函数覆写钩子（覆盖全部基础与高阶控件）。
+* **声明式构建器与高阶组件扩展（`builder.h`、`state_store.h`、`roller.h`、`number_flow.h`）**：单遍 `PageBuilder`（`VStack`、`HStack`、`ZStack`、`Card`（含 `NineSliceSurface` 实例/主题皮肤与 `content_mask`）、`ScrollView`（含 `content_mask` 与独立滚动条裁剪隔离）、`Spacer`），内置 `Label`（多行折行、`\n`/`\r\n`、对齐、`max_lines`、省略号、自动算高与三路字体统一解除 24B 截断）/`Image`（`SurfaceView` 四种 `ImageFit` 模式、`src_rect`、不透明度、`content_version`、父变换感知的快慢分流）/`Backdrop`（`#if MCUI_RENDER_EFFECTS` 单位父变换单遍 `EffectsPassStackBlur` 毛玻璃，关开关或非单位变换自动退化为 `FillRect`，ALL OFF 零 Effects 符号残留）/`Divider`/`ProgressBar`/`ProgressArc`/`Icon`/`ListItem`/`Button`（`kPrimary`/`kSecondary` 全圆角胶囊）/`SegmentedControl`（灰槽浮起胶囊）/`Switch`/`Slider` 及独立翻译单元可按需裁剪的高阶组件 `Roller`（惯性拖滚、自动吸附、首尾循环、点按/按键/旋钮步进）与 `NumberFlow`（按位权逐位滚槽、错峰动画、等宽数字槽与三路字体支持）共 14 个控件；提供 L3 专属托管状态表 `KitStateStore`（默认堆 + 可选 `IAllocator`，支持 `props.state` 覆盖与无状态静态降级，零 L2 渗透）；支持 `PageContext::min_z_layer` 对接 L2 `LayerStack` 模态阻断与按压/滚拖清理、栈上 RAII 作用域覆写（`WithTheme`、`WithStyles`、`WithAlphaMask`、`WithAccent`、`WithRadius`、`WithMotion`）、整页/局部/单控件三级可选弹簧动画、`PageDiagnostics` 诊断、`ScrollView` 视口裁剪/离屏双剔除/触摸惯性拖滚/按键旋钮焦点自动滚入，以及基于 `ClipGuard` 隔离的 `CustomCanvas` 与一等公民自定义交互控件入口 `CustomInteractive`。
 
 ## 4. 生态打包与目录结构
 
@@ -97,9 +99,9 @@ mooncake-ui/
 │   ├── DEVELOPMENT.md            # 本机测试、WASM、OrbStack Docker 与烧录指南
 │   ├── SPEC_PROTOCOL.md          # 跨模型 Spec 协作协议
 │   └── specs/
-│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–29)
-├── include/mooncake_ui/          # render/ (23), core/ (11), kit/ (3)
-├── src/                          # render/ (22), core/ (10), kit/ (3)
+│       └── archive/              # 已 Accepted 的历史阶段 Spec (01–30)
+├── include/mooncake_ui/          # render/ (23), core/ (11), kit/ (6)
+├── src/                          # render/ (22), core/ (10), kit/ (6 + kit_internal.h)
 ├── third_party/                  # stb/ (MIT/PD), pngdec/ (Apache-2.0+Zlib), jpegdec/ & animatedgif/ (Apache-2.0) + 逐文件许可清单
 ├── backends/                     # m5gfx/, headless/, wasm/
 ├── docker/                       # 统一 ESP-IDF v5.4 + PlatformIO Docker 环境
@@ -108,6 +110,6 @@ mooncake-ui/
 ├── examples/                     # shared/, l1_basic_dial, l1_nineslice_demo, l1_vector_diagnostics,
 │                                 # l1_effects_showcase, l1_media_showcase, l1_showcase, l1_showcase_esp_idf,
 │                                 # tab5_ppa_benchmark, l1_wasm_dial, l2_headless_panel, l3_settings_demo,
-│                                 # esp_idf_m5unified, pio_m5unified
+│                                 # l3_widgets_showcase, esp_idf_m5unified, pio_m5unified
 └── tests/unit/                   # 17 组零依赖 C++ 单测（含 ergonomics、layer_transition 与可选 vector/effects/ttf/codecs）+ Python 资产烘焙单测
 ```

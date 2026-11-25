@@ -19,7 +19,7 @@
 | :--- | :--- | :--- | :--- |
 | **L1 渲染层** | `mcui::render` | `DisplayList`、帧间脏区 Diff/合并/对齐、双缓冲渲染模式、圆屏裁剪、资源缓存、`IDisplayBackend` | 严禁出现 `Widget`、事件、手势、`Observable` 等任何 UI 概念 |
 | **L2 骨架层** | `mcui::core` | `WidgetId`、节点/布局（可选 Clay）、输入与手势路由、零堆分配 `Observable<T>`、动画/滚动状态槽、图层栈与快照转场 | 严禁硬编码具体视觉皮肤或绑定特定应用架构（如强制 MVVM） |
-| **L3 UI 层** | `mcui::kit` | 基于 L1+L2 组合的可换肤控件、声明式页面构建器与 `CustomCanvas` 降层逃生舱 | 严禁绕过 L1/L2 公共接口访问下层私有实现 |
+| **L3 UI 层** | `mcui::kit` | 基于 L1+L2 组合的可换肤控件、声明式页面构建器、`CustomCanvas` 降层逃生舱及 L3 专属复杂组件状态/配置 | 严禁绕过 L1/L2 公共接口访问下层私有实现；严禁为单一 L3 组件向 L2 渗透或膨胀 `mcui::core` |
 | **后端层** | `backends/` | 仅保留通用生态后端（`m5gfx/`）与双轨仿真后端（`headless/`、`wasm/`） | 严禁在仓库内写入具体板卡/总线的 MCU 硬件驱动（如 `esp_lcd_qspi`） |
 
 ### 选层决策规则
@@ -53,7 +53,9 @@
 
 ## 4. 嵌入式内存与合规红线
 
-* **热路径零隐式堆分配**：每帧渲染循环（`DisplayList`、`DirtyTracker`、`Compositor`、`PrepareFrame`、光栅与解码播放热路径）、手势识别与 `Observable<T>` 通知链路严禁隐式 `new` / `malloc` / `std::function` 或动态扩容容器；核心静态库（`mcui_render`/`mcui_core`/`mcui_kit`）不直接链接默认堆分配符号。初始化、资产加载与可选托管便利层允许通过调用方显式注入的 `IAllocator` 分配缓冲（默认堆实现独立提供，由应用按需选用）。
+* **务实分层内存原则（与 `docs/L1_ARCHITECTURE.md` §1 对齐）**：本库目标是**好用且架构清晰**，而非以破坏分层与可维护性为代价盲目追求全库绝对零堆：
+  * **L1 / L2 热路径零隐式堆分配**：每帧渲染循环（`DisplayList`、`DirtyTracker`、`Compositor`、`PrepareFrame`、光栅与解码播放热路径）、手势识别与 `Observable<T>` 通知链路严禁隐式 `new` / `malloc` / `std::function` 或动态扩容容器；`libmcui_render.a` 与 `libmcui_core.a` 不直接链接默认堆分配符号。初始化、资产加载与托管便利层通过调用方显式注入的 `IAllocator`（或默认 `StdHeapAllocator`）按需分域分配。
+  * **L3 复杂组件效果优先、状态自包含**：`mcui::kit` 中的高阶/动效组件（如 `Roller`、`NumberFlow` 等）以交互与视觉效果和易用性为优先，允许在 L3 内部（如 `KitStateStore` 或独立组件模块）按需使用堆或可选 `IAllocator` 管理组件状态，严禁为规避堆分配而向 L2（`mcui::core`）塞入 L3 专属字段或破坏三层边界；资源受限平台按需不调用对应组件即可（独立 `.cc` 单元由链接器自动裁剪）。
 * **禁止全局隐式单例状态**：所有运行时上下文通过显式对象实例传入，确保多实例与单元测试隔离。
 * **开源协议红线**：本项目为 **MIT License**。库本体（`include/`、`src/`、`backends/`）及随库分发的依赖仅允许 MIT / Zlib / BSD / Apache-2.0 等宽松协议，**严禁在库本体引入或静态捆绑任何 GPL / LGPL / AGPL 代码**。作为外部独立进程调用的宿主机开发/烧录工具（如 `esptool`、`idf.py`、`pio`、`docker`）以及可选外部示例框架（如 `examples/pio_m5unified/` 引用的 Arduino-ESP32）不属于库本体分发范围。
 

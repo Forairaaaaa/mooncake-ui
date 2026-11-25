@@ -2,8 +2,10 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #if MCUI_RENDER_TTF
 #include "../../examples/shared/media_ttf.h"
@@ -11,10 +13,12 @@
 #include "mooncake_ui/core/layer_stack.h"
 #include "mooncake_ui/core/observable.h"
 #include "mooncake_ui/kit/builder.h"
+#include "mooncake_ui/kit/state_store.h"
 #include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/display_list.h"
 #include "mooncake_ui/render/draw_id.h"
 #include "mooncake_ui/render/software_rasterizer.h"
+#include "mooncake_ui/render/std_allocator.h"
 
 namespace {
 
@@ -3215,6 +3219,774 @@ bool SaturatedLabelUsesWideAlignment() {
 #endif
   return true;
 }
+
+class KitCountingAllocator final : public IAllocator {
+ public:
+  void* Allocate(const AllocRequest& request) override {
+    if (budget == 0) {
+      return nullptr;
+    }
+    if (budget > 0) {
+      --budget;
+    }
+    for (auto& record : live_) {
+      if (record.ptr == nullptr) {
+        record = {heap_.Allocate(request), request};
+        allocations += record.ptr != nullptr;
+        return record.ptr;
+      }
+    }
+    return nullptr;
+  }
+
+  void Deallocate(void* ptr, const AllocRequest& request) override {
+    for (auto& record : live_) {
+      if (record.ptr == ptr) {
+        valid &= request.bytes == record.request.bytes &&
+                 request.alignment == record.request.alignment &&
+                 request.domain == MemoryDomain::kDefault &&
+                 request.domain == record.request.domain;
+        heap_.Deallocate(ptr, record.request);
+        record = {};
+        ++releases;
+        return;
+      }
+    }
+    valid = false;
+  }
+
+  int budget = -1;
+  int allocations = 0;
+  int releases = 0;
+  bool valid = true;
+
+ private:
+  struct Record {
+    void* ptr = nullptr;
+    AllocRequest request{};
+  };
+  std::array<Record, 32> live_{};
+  StdHeapAllocator heap_;
+};
+
+bool KitStateStoreLifetimeAndFailure() {
+  KitCountingAllocator first, second;
+  {
+    KitStateStore source(&first), target(&second);
+    CHECK(source.GetOrCreateRoller(kInvalidWidgetId) == nullptr &&
+          source.GetOrCreateNumberFlow(kInvalidWidgetId) == nullptr);
+    source.BeginFrame(UINT32_MAX);
+    auto* roller = source.GetOrCreateRoller(5);
+    CHECK(roller != nullptr && source.Count() == 1 && source.FindRoller(5) == roller &&
+          !source.HasActiveAnimations());
+    roller->dragging = true;
+    CHECK(source.HasActiveAnimations());
+    first.budget = 0;
+    CHECK(source.GetOrCreateNumberFlow(5) == nullptr && source.Count() == 1 &&
+          source.FindRoller(5) == roller && roller->dragging);
+    first.budget = -1;
+    auto* flow = source.GetOrCreateNumberFlow(5);
+    CHECK(flow != nullptr && source.Count() == 1 && source.FindRoller(5) == nullptr &&
+          std::as_const(source).FindNumberFlow(5) == flow && !source.HasActiveAnimations());
+    flow->int_slots[0].present = true;
+    flow->int_slots[0].has_pending = true;
+    CHECK(source.HasActiveAnimations());
+    source.BeginFrame(0);
+    CHECK(source.FindRoller(5) == nullptr && source.FindNumberFlow(5) == flow);
+    source.PruneStale(1);
+    CHECK(source.Count() == 1);
+    CHECK(source.GetOrCreateRoller(8) != nullptr);
+    source.BeginFrame(1);
+    source.PruneStale(UINT32_MAX);
+    CHECK(source.Count() == 2);
+    source.PruneStale(1);
+    CHECK(source.Count() == 1 && source.FindNumberFlow(5) == nullptr &&
+          source.FindRoller(8) != nullptr);
+    for (WidgetId id = 20; id < 26; ++id) {
+      CHECK(source.GetOrCreateNumberFlow(id) != nullptr);
+    }
+    CHECK(source.Count() == 7);
+    auto* retained = source.FindRoller(8);
+    CHECK(target.GetOrCreateRoller(99) != nullptr);
+    target = std::move(source);
+    CHECK(target.Count() == 7 && target.FindRoller(8) == retained && source.Count() == 0 &&
+          second.valid && second.allocations == second.releases);
+    auto& alias = target;
+    target = std::move(alias);
+    CHECK(target.Count() == 7 && target.FindRoller(8) == retained);
+    KitStateStore moved(std::move(target));
+    CHECK(moved.FindRoller(8) == retained && target.Count() == 0);
+    moved.Clear();
+    CHECK(moved.Count() == 0);
+  }
+  CHECK(first.valid && first.allocations == first.releases && second.valid &&
+        second.allocations == second.releases);
+  KitCountingAllocator fails_on_table;
+  fails_on_table.budget = 1;
+  KitStateStore store(&fails_on_table);
+  CHECK(store.GetOrCreateRoller(4) == nullptr && store.Count() == 0 &&
+        fails_on_table.allocations == 1 && fails_on_table.releases == 1);
+  return true;
+}
+
+struct CountedSelection {
+  int value = 0;
+  int writes = 0;
+
+  Binding<int> Bind(bool writable = true) {
+    const auto get = [](const void* data) {
+      return static_cast<const CountedSelection*>(data)->value;
+    };
+    const auto set = [](void* data, const int& value) {
+      auto& self = *static_cast<CountedSelection*>(data);
+      self.value = value;
+      ++self.writes;
+    };
+    return Binding<int>::FromCallbacks(this, get, writable ? +set : nullptr);
+  }
+};
+
+constexpr WidgetId kRollerTestId = HashId("roller-test");
+constexpr WidgetId kFlowTestId = HashId("flow-test");
+constexpr const char* kTestOptions[]{"One", "Two", "Three", "Four", "Five", "Six", "Seven"};
+
+struct KitWidgetFixture {
+  FrameStorage frame;
+  FocusManager focus;
+
+  RollerResult Roller(const RollerProps& props, const GestureEvent* gesture = nullptr,
+                      const InputEvent* input = nullptr, uint32_t dt_ms = 0, uint8_t modal = 0,
+                      const StyleHooks* styles = nullptr) {
+    frame.list.Clear();
+    frame.hits.Clear();
+    PageBuilder page({.canvas = &frame.canvas,
+                      .viewport = kScreen,
+                      .next_hits = &frame.hits,
+                      .focus = &focus,
+                      .input = input,
+                      .gesture = gesture,
+                      .dt_ms = dt_ms,
+                      .styles = styles,
+                      .min_z_layer = modal});
+    return page.Roller(props);
+  }
+};
+
+bool RollerTapCoastAndDiscreteTargets() {
+  KitWidgetFixture fixture;
+  CountedSelection binding{2};
+  RollerState state;
+  RollerProps props{.id = kRollerTestId,
+                    .options = kTestOptions,
+                    .option_count = std::size(kTestOptions),
+                    .selected = binding.Bind(),
+                    .state = &state,
+                    .item_height = 20,
+                    .motion = MotionMode::kEnabled};
+  const GestureEvent tap_center{.type = GestureType::kTap, .pos = {80, 30}};
+  const GestureEvent tap_lower{.type = GestureType::kTap, .pos = {80, 49}};
+  CHECK(fixture.Roller(props, &tap_center).selected == 2 && binding.writes == 0 &&
+        !state.IsActive() && fixture.focus.SetFocus(props.id, fixture.frame.hits));
+  for (int i = 0; i < 10; ++i) {
+    CHECK(!fixture.Roller(props, nullptr, nullptr, 16).changed && !state.IsActive());
+  }
+  CHECK(binding.writes == 0);
+  const auto coast = [&] {
+    binding.value = 2;
+    state.SnapTo(2, 20);
+    state.visual_offset = 83.0;
+    state.velocity = 200.0f;
+    state.active = true;
+  };
+  coast();
+  const auto tapped = fixture.Roller(props, &tap_lower);
+  CHECK(tapped.changed && tapped.selected == 5 && binding.writes == 1 && state.target_row == 5 &&
+        state.has_target && state.velocity == 0.0f);
+  coast();
+  const InputEvent down{.type = InputEventType::kKeyDown, .key = KeyCode::kDown};
+  const InputEvent up{.type = InputEventType::kKeyDown, .key = KeyCode::kUp};
+  const InputEvent encoder{.type = InputEventType::kEncoderDelta, .encoder_delta = 2};
+  CHECK(fixture.Roller(props, nullptr, &down).selected == 3 && state.target_row == 3 &&
+        state.velocity == 0.0f);
+  CHECK(fixture.Roller(props, nullptr, &encoder).selected == 5 && state.target_row == 5);
+  coast();
+  CHECK(fixture.Roller(props, nullptr, &encoder).selected == 4 && state.target_row == 4);
+  CHECK(fixture.Roller(props, nullptr, &up).selected == 3);
+  coast();
+  state.visual_offset = 42.0;
+  const auto same = fixture.Roller(props, &tap_center);
+  CHECK(!same.changed && state.has_target && state.target_row == 2 && state.velocity == 0.0f);
+
+  const int writes = binding.writes;
+  binding.value = 20;
+  CHECK(fixture.Roller(props).selected == 6 && state.target_row == 6);
+  CHECK(!fixture.Roller(props, nullptr, &down).changed && binding.writes == writes);
+  binding.value = -8;
+  CHECK(fixture.Roller(props).selected == 0 && binding.writes == writes);
+  props.selected = binding.Bind(false);
+  CHECK(!fixture.Roller(props, &tap_lower).changed && state.target_row == 0);
+  props.selected = {};
+  CHECK(!fixture.Roller(props, nullptr, &down).changed && state.target_row == 0);
+  return true;
+}
+
+bool RollerDragPrecisionAndCancellation() {
+  KitWidgetFixture fixture;
+  CountedSelection binding{90000};
+  RollerState state;
+  std::vector<const char*> options(100001, "Row");
+  options[90001] = nullptr;
+  struct Seen {
+    double index = 0;
+    int calls = 0;
+  } seen;
+  StyleHooks hooks{.user_data = &seen,
+                   .draw_roller = [](Canvas&, WidgetId, const Rect&, const RollerProps&,
+                                     const RollerResult& result, const Theme&, void* data) {
+                     auto& seen = *static_cast<Seen*>(data);
+                     seen.index = result.visual_index;
+                     ++seen.calls;
+                   }};
+  RollerProps props{.id = kRollerTestId,
+                    .options = options.data(),
+                    .option_count = options.size(),
+                    .selected = binding.Bind(),
+                    .state = &state,
+                    .item_height = 256,
+                    .motion = MotionMode::kEnabled};
+  const GestureEvent drag{
+      .type = GestureType::kDragStart, .start_pos = {60, 100}, .pos = {60, 99}, .delta = {0, -1}};
+  auto move = drag;
+  move.type = GestureType::kDragMove;
+  const auto initial = fixture.Roller(props, nullptr, nullptr, 0, 0, &hooks);
+  CHECK(initial.visual_index == 90000.0 && state.last_option_count == 100000 && seen.calls == 1);
+  const auto started = fixture.Roller(props, &drag, nullptr, 0, 0, &hooks);
+  CHECK(started.dragging && seen.index - initial.visual_index == 1.0 / 256.0);
+  CHECK(fixture.Roller(props, &move).visual_index == started.visual_index);
+  CHECK(!fixture.Roller(props, nullptr, nullptr, 1, 1).dragging && !state.IsActive() &&
+        state.visual_offset == 90000.0 * 256.0);
+  auto release = move;
+  release.type = GestureType::kDragEnd;
+  CHECK(!fixture.Roller(props, &release, nullptr, 20).changed && binding.writes == 0);
+  fixture.Roller(props, &drag);
+  binding.value = 90002;
+  CHECK(!fixture.Roller(props, &move).dragging && state.target_row == 90002 && binding.writes == 0);
+  props.item_height = 30;
+  CHECK(fixture.Roller(props).visual_index == 90002 && !state.IsActive());
+  props.loop = true;
+  props.option_count = 6;
+  CHECK(fixture.Roller(props).visual_index == 2 && !state.IsActive() && state.last_loop);
+  props.enabled = false;
+  CHECK(!fixture.Roller(props, &drag).dragging && binding.writes == 0);
+  props.enabled = true;
+  props.options = nullptr;
+  CHECK(fixture.Roller(props).visual_index == 0 && fixture.frame.list.Count() == 0);
+  props.options = options.data();
+  props.option_count = 0;
+  CHECK(fixture.Roller(props).selected == 0 && fixture.frame.list.Count() == 0);
+  props.option_count = 1;
+  props.visible_rows = 1;
+  props.item_height = 8;
+  CHECK(fixture.Roller(props).selected == 0 &&
+        fixture.frame.hits.FindById(props.id)->bounds.height == 34);
+  props.visible_rows = 5;
+  props.item_height = 20;
+  fixture.Roller(props);
+  CHECK(fixture.frame.list.Count() >= 7);
+  return true;
+}
+
+bool RollerWrapsAndRebases() {
+  KitWidgetFixture fixture;
+  CountedSelection binding{6};
+  RollerState state;
+  std::vector<const char*> many(100000, "R");
+  RollerProps props{.id = kRollerTestId,
+                    .options = kTestOptions,
+                    .option_count = std::size(kTestOptions),
+                    .selected = binding.Bind(),
+                    .state = &state,
+                    .item_height = 20,
+                    .loop = true,
+                    .motion = MotionMode::kEnabled};
+  fixture.Roller(props);
+  CHECK(fixture.focus.SetFocus(props.id, fixture.frame.hits));
+  binding.value = 0;
+  CHECK(fixture.Roller(props).visual_index == 6 && state.target_row == 7 && binding.writes == 0);
+  const auto at_seam = fixture.Roller(props, nullptr, nullptr, 16);
+  CHECK(at_seam.visual_index > 6 && at_seam.visual_index < 7 && !at_seam.changed);
+  for (int i = 0; i < 200; ++i) {
+    fixture.Roller(props, nullptr, nullptr, 16);
+  }
+  CHECK(!state.IsActive() && state.visual_offset == 0 && state.target_row == 0);
+  props.options = many.data();
+  props.option_count = many.size();
+  fixture.Roller(props);
+  const InputEvent rotation{.type = InputEventType::kEncoderDelta, .encoder_delta = 32767};
+  for (int i = 1; i <= 65540; ++i) {
+    const auto result = fixture.Roller(props, nullptr, &rotation);
+    const int expected = static_cast<int>((i * int64_t{32767}) % 100000);
+    CHECK(result.selected == expected && state.target_row % 100000 == expected &&
+          state.visual_offset == state.drag_start_offset);
+  }
+  CHECK(state.target_row >= 0 && state.target_row <= 100000 && state.IsActive());
+  return true;
+}
+
+bool RollerScrollOwnershipAndClipping() {
+  constexpr auto kScrollId = HashId("roller-parent");
+  const GestureEvent move{
+      .type = GestureType::kDragStart, .start_pos = {20, 10}, .pos = {20, 3}, .delta = {0, -7}};
+  for (const auto axis : {Axis::kVertical, Axis::kHorizontal}) {
+    for (const bool parent_state : {false, true}) {
+      for (const bool clipped : {false, true}) {
+        FrameStorage frame;
+        RollerState state;
+        PageBuilder page({.canvas = &frame.canvas,
+                          .viewport = kScreen,
+                          .state_store = parent_state ? &frame.state : nullptr,
+                          .next_hits = &frame.hits,
+                          .gesture = &move});
+        RollerResult result;
+        page.ScrollView({.id = kScrollId, .axis = axis, .gap = 0, .width = 60, .height = 40}, [&] {
+          if (clipped) {
+            page.Spacer(80);
+          }
+          result = page.Roller({.id = kRollerTestId,
+                                .options = kTestOptions,
+                                .option_count = std::size(kTestOptions),
+                                .state = &state,
+                                .width = 50});
+        });
+        CHECK(result.dragging == (!clipped && (!parent_state || axis == Axis::kHorizontal)));
+      }
+    }
+  }
+  FrameStorage frame;
+  WidgetStateSlot slot{};
+  UiStateStore full(&slot, 1);
+  CHECK(full.GetOrCreate(HashId("occupied")) != nullptr);
+  KitStateStore kit;
+  PageBuilder page({.canvas = &frame.canvas,
+                    .viewport = kScreen,
+                    .state_store = &full,
+                    .gesture = &move,
+                    .kit_state = &kit});
+  page.ScrollView({.id = kScrollId, .width = 60, .height = 40}, [&] {
+    page.Roller({.id = kRollerTestId,
+                 .options = kTestOptions,
+                 .option_count = std::size(kTestOptions),
+                 .width = 50});
+  });
+  CHECK(kit.FindRoller(kRollerTestId) != nullptr && kit.FindRoller(kRollerTestId)->dragging &&
+        page.Diagnostics().dropped_slots == 1);
+  return true;
+}
+
+bool KitWidgetStatePriorityAndStyles() {
+  FrameStorage frame;
+  KitCountingAllocator allocator;
+  KitStateStore store(&allocator);
+  RollerState external_roller;
+  NumberFlowState external_flow;
+  struct Seen {
+    const NumberFlowState* flow = nullptr;
+    int number_calls = 0;
+    int roller_calls = 0;
+  } seen;
+  const StyleHooks hooks{
+      .user_data = &seen,
+      .draw_roller = [](Canvas&, WidgetId, const Rect&, const RollerProps&, const RollerResult&,
+                        const Theme&, void* data) { ++static_cast<Seen*>(data)->roller_calls; },
+      .draw_number_flow =
+          [](Canvas&, WidgetId, const Rect&, const NumberFlowProps&, const NumberFlowState* state,
+             const Theme&, void* data) {
+            auto& seen = *static_cast<Seen*>(data);
+            seen.flow = state;
+            ++seen.number_calls;
+          }};
+  RollerProps roller{
+      .id = kRollerTestId, .options = kTestOptions, .option_count = std::size(kTestOptions)};
+  NumberFlowProps flow{.id = kFlowTestId, .value = 10};
+  const auto draw = [&](KitStateStore* kit, RollerState* r, NumberFlowState* n) {
+    PageBuilder page(
+        {.canvas = &frame.canvas, .viewport = kScreen, .styles = &hooks, .kit_state = kit});
+    roller.state = r;
+    flow.state = n;
+    page.Roller(roller);
+    page.NumberFlow(flow);
+    return page.Diagnostics().dropped_slots;
+  };
+  allocator.budget = 0;
+  CHECK(draw(&store, &external_roller, &external_flow) == 0 && seen.flow == &external_flow &&
+        store.Count() == 0 && external_roller.initialized && external_flow.initialized);
+  CHECK(draw(&store, nullptr, nullptr) == 2 && seen.flow == nullptr && store.Count() == 0);
+  CHECK(draw(nullptr, nullptr, nullptr) == 0 && seen.flow == nullptr && seen.number_calls == 3 &&
+        seen.roller_calls == 3);
+  allocator.budget = -1;
+  CHECK(draw(&store, nullptr, nullptr) == 0 && seen.flow == store.FindNumberFlow(flow.id) &&
+        store.FindRoller(roller.id) != nullptr && store.Count() == 2);
+  return true;
+}
+
+NumberFlowResult DrawFlow(FrameStorage& frame, const NumberFlowProps& props, uint32_t dt_ms = 0) {
+  frame.list.Clear();
+  PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen, .dt_ms = dt_ms});
+  return page.NumberFlow(props);
+}
+
+bool NumberFlowFormattingAndNonFinite() {
+  const auto text_is = [](const DisplayList& list, uint32_t slot, std::string_view expected) {
+    const auto* cmd = list.FindById(SubDrawId(kFlowTestId, slot));
+    return cmd != nullptr && cmd->type == CmdType::kText && cmd->payload.text.text == expected;
+  };
+  FrameStorage frame;
+  NumberFlowState state;
+  NumberFlowProps props{.id = kFlowTestId,
+                        .value = -1234.56,
+                        .precision = 2,
+                        .min_integer_digits = 6,
+                        .show_plus_sign = true,
+                        .thousands_separator = true,
+                        .prefix = "P",
+                        .suffix = "S",
+                        .role = TextRole::kBody,
+                        .state = &state};
+  CHECK(!DrawFlow(frame, props).animating && text_is(frame.list, 0, "P") &&
+        text_is(frame.list, 1, "-") && text_is(frame.list, 2, ".") && text_is(frame.list, 3, "S") &&
+        text_is(frame.list, 10, ",") && text_is(frame.list, 110, "0") &&
+        text_is(frame.list, 106, "1") && text_is(frame.list, 100, "4") &&
+        text_is(frame.list, 200, "5") && text_is(frame.list, 202, "6"));
+  props.value = 9.1;
+  DrawFlow(frame, props);
+  CHECK(text_is(frame.list, 1, "+"));
+  props.value = -0.0;
+  DrawFlow(frame, props);
+  CHECK(frame.list.FindById(SubDrawId(kFlowTestId, 1)) == nullptr && !state.last_negative);
+  props.precision = 0;
+  props.min_integer_digits = 1;
+  props.value = 4503599627370497.0;
+  DrawFlow(frame, props);
+  CHECK(state.active_int_digits == 16 && text_is(frame.list, 100, "7"));
+  props.motion = MotionMode::kEnabled;
+  props.value = 95;
+  CHECK(DrawFlow(frame, props, 4).animating);
+  for (const double value :
+       {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+        -std::numeric_limits<double>::infinity()}) {
+    props.value = value;
+    CHECK(!DrawFlow(frame, props, 4).animating && !state.IsActive() && !state.last_valid &&
+          text_is(frame.list, 0, "P") && text_is(frame.list, 4, "--") &&
+          text_is(frame.list, 3, "S"));
+  }
+  props.value = 20;
+  CHECK(!DrawFlow(frame, props, 4).animating && state.last_valid);
+  props.precision = 9;
+  props.min_integer_digits = 255;
+  DrawFlow(frame, props);
+  CHECK(state.active_frac_digits == 6 && state.active_int_digits == 20);
+  return true;
+}
+
+bool NumberFlowStaggerAndDigitTransitions() {
+  FrameStorage frame;
+  NumberFlowState state;
+  NumberFlowProps props{.id = kFlowTestId,
+                        .value = 100,
+                        .prefix = "P",
+                        .role = TextRole::kBody,
+                        .state = &state,
+                        .motion = MotionMode::kEnabled};
+  DrawFlow(frame, props);
+  props.value = 200;
+  CHECK(DrawFlow(frame, props, 16).animating && !state.int_slots[2].has_pending &&
+        state.int_slots[2].roll.value > 1.0f && !state.int_slots[0].IsActive());
+  props.stagger_ms = 0;
+  props.value = 311;
+  CHECK(DrawFlow(frame, props, 16).animating && state.int_slots[0].roll.value > 0 &&
+        state.int_slots[1].roll.value > 0 && !state.int_slots[1].has_pending);
+  props.stagger_ms = 25;
+  props.value = 9;
+  state.SnapTo(9);
+  DrawFlow(frame, props);
+  props.value = 10;
+  CHECK(DrawFlow(frame, props, 12).animating && state.int_slots[1].present &&
+        state.int_slots[1].has_pending && state.int_slots[1].delay_remaining_ms == 13 &&
+        state.int_slots[0].roll.value > 9);
+  DrawFlow(frame, props, 250);
+  props.value = 9;
+  const auto retreat = DrawFlow(frame, props, 16);
+  CHECK(retreat.animating && state.int_slots[1].exiting && state.int_slots[1].present);
+  const auto* prefix = frame.list.FindById(SubDrawId(kFlowTestId, 0));
+  const auto* leaving = frame.list.FindById(SubDrawId(kFlowTestId, 102));
+  CHECK(prefix != nullptr && leaving != nullptr && prefix->bounds.x >= retreat.rect.x &&
+        prefix->clip.Right() <= leaving->clip.x);
+  const float opacity = state.int_slots[1].opacity.value;
+  props.value = 10;
+  CHECK(DrawFlow(frame, props).animating && !state.int_slots[1].exiting &&
+        state.int_slots[1].present && state.int_slots[1].opacity.value == opacity &&
+        state.int_slots[1].opacity.target == 1.0f);
+
+  props.value = 7;
+  state.SnapTo(7);
+  DrawFlow(frame, props);
+  props.min_integer_digits = 3;
+  CHECK(DrawFlow(frame, props, 16).animating && state.active_int_digits == 3 &&
+        state.int_slots[1].present && state.int_slots[2].present &&
+        state.content_width.target > state.content_width.value);
+  for (int i = 0; i < 100; ++i) {
+    DrawFlow(frame, props, 16);
+  }
+  props.min_integer_digits = 1;
+  CHECK(DrawFlow(frame, props, 16).animating && state.int_slots[1].exiting &&
+        state.int_slots[2].exiting);
+  for (int i = 0; i < 100; ++i) {
+    DrawFlow(frame, props, 16);
+  }
+  CHECK(!state.IsActive() && !state.int_slots[1].present && !state.int_slots[2].present);
+  return true;
+}
+
+bool NumberFlowRetargetKeepsSuffixAndFadeContinuous() {
+  FrameStorage frame;
+  NumberFlowState state;
+  NumberFlowProps props{.id = kFlowTestId,
+                        .value = 9,
+                        .suffix = " dB",
+                        .role = TextRole::kBody,
+                        .align = TextAlign::kRight,
+                        .state = &state,
+                        .width = 120,
+                        .motion = MotionMode::kEnabled};
+  const auto suffix = [&] { return frame.list.FindById(SubDrawId(kFlowTestId, 3)); };
+  DrawFlow(frame, props);
+  CHECK(suffix() != nullptr);
+  const auto suffix_bounds = suffix()->bounds;
+  const auto suffix_clip = suffix()->clip;
+  const auto anchored = [&] {
+    return suffix() != nullptr && SameRect(suffix()->bounds, suffix_bounds) &&
+           SameRect(suffix()->clip, suffix_clip);
+  };
+
+  auto& tens = state.int_slots[1];
+  props.value = 10;
+  CHECK(DrawFlow(frame, props, 16).animating && anchored());
+  CHECK(tens.has_pending && tens.opacity.value == 0.0f &&
+        frame.list.FindById(SubDrawId(kFlowTestId, 102)) == nullptr);
+  DrawFlow(frame, props, 9);
+  CHECK(!tens.has_pending && tens.opacity.value == 0.0f && anchored());
+  DrawFlow(frame, props, 45);
+  CHECK(tens.opacity.value > 0.0f && tens.opacity.velocity > 0.0f && anchored());
+
+  float previous = tens.opacity.value;
+  props.value = 9;
+  DrawFlow(frame, props, 16);
+  CHECK(tens.exiting && tens.opacity.value < previous && anchored());
+  previous = tens.opacity.value;
+  props.value = 10;
+  DrawFlow(frame, props, 16);
+  CHECK(!tens.exiting && tens.opacity.value > previous && anchored());
+  props.spring.damping = 1.0f;
+  props.value = 9;
+  for (int i = 0; i < 80; ++i) {
+    previous = tens.opacity.value;
+    DrawFlow(frame, props, 16);
+    CHECK(tens.opacity.value <= previous && anchored());
+  }
+  CHECK(!tens.present);
+  return true;
+}
+
+bool NumberFlowShrinkingKeepsTrailingTextAndMovesSignSmoothly() {
+  FrameStorage frame;
+  NumberFlowState state;
+  NumberFlowProps props{.id = kFlowTestId,
+                        .value = 10.0,
+                        .precision = 1,
+                        .show_plus_sign = true,
+                        .prefix = "G",
+                        .suffix = " dB",
+                        .align = TextAlign::kRight,
+                        .state = &state,
+                        .width = 120,
+                        .motion = MotionMode::kEnabled};
+  const auto command = [&](uint32_t slot) { return frame.list.FindById(SubDrawId(props.id, slot)); };
+  DrawFlow(frame, props);
+  CHECK(command(0) && command(1) && command(2) && command(3));
+  const int start_sign = command(1)->payload.text.origin.x;
+  const int prefix_to_sign = start_sign - command(0)->payload.text.origin.x;
+  const auto decimal = command(2)->bounds;
+  const auto suffix = command(3)->bounds;
+  int previous_sign = start_sign;
+  props.value = 9.9;
+  for (int i = 0; i < 180; ++i) {
+    DrawFlow(frame, props, 16);
+    CHECK(command(0) && command(1) && command(2) && command(3));
+    const int sign = command(1)->payload.text.origin.x;
+    CHECK(sign >= previous_sign && sign - previous_sign <= 2);
+    CHECK(sign - command(0)->payload.text.origin.x == prefix_to_sign);
+    CHECK(SameRect(command(2)->bounds, decimal) && SameRect(command(3)->bounds, suffix));
+    previous_sign = sign;
+  }
+  CHECK(previous_sign > start_sign && !state.IsActive());
+  return true;
+}
+
+bool NumberFlowMonotonicAndQuiescent() {
+  FrameStorage frame;
+  NumberFlowState state;
+  NumberFlowProps props{.id = kFlowTestId,
+                        .value = 8,
+                        .direction = NumberFlowDirection::kUp,
+                        .stagger_ms = 0,
+                        .state = &state,
+                        .motion = MotionMode::kEnabled};
+  DrawFlow(frame, props);
+  auto& roll = state.int_slots[0].roll;
+  roll.value = 9.4f;
+  roll.velocity = -3.0f;
+  props.value = 9;
+  CHECK(DrawFlow(frame, props, 1).animating && roll.target == 19 && roll.value >= 9.4f &&
+        roll.velocity >= 0);
+  for (int i = 0; i < 200 && state.IsActive(); ++i) {
+    const float previous = roll.value;
+    DrawFlow(frame, props, 16);
+    CHECK(!roll.active || (roll.value >= previous && roll.value <= 19));
+  }
+  CHECK(!state.IsActive() && roll.value == 9 && roll.target == 9);
+  props.spring.damping = 1;
+  props.value = 8;
+  props.direction = NumberFlowDirection::kDown;
+  DrawFlow(frame, props, 80);
+  const float previous = roll.value;
+  DrawFlow(frame, props, 261);
+  CHECK(roll.value <= previous && roll.value >= 8);
+  props.direction = NumberFlowDirection::kUp;
+  props.value = 9;
+  DrawFlow(frame, props, 80);
+  const float upward = roll.value;
+  DrawFlow(frame, props, 261);
+  CHECK(roll.value >= upward && roll.value <= 9);
+
+  props.spring.damping = 24;
+  props.role = TextRole::kBody;
+  std::string long_prefix(2728, 'A');
+  props.prefix = long_prefix.c_str();
+  props.value = 7;
+  props.show_plus_sign = true;
+  state.SnapTo(7);
+  DrawFlow(frame, props);
+  CHECK(state.content_width.target == 16377);
+  state.content_width.SnapTo(16367);
+  for (int i = 0; i < 5000 && (i == 0 || state.IsActive()); ++i) {
+    DrawFlow(frame, props, 1);
+  }
+  CHECK(!state.IsActive() && state.content_width.value == 16377);
+  props.prefix = nullptr;
+
+  class Backend final : public IDisplayBackend {
+   public:
+    DisplayCaps Caps() const override { return {.width = kScreen.width, .height = kScreen.height}; }
+    void Present(const Rect&, const Surface&) override {}
+  } backend;
+  SoftwareRasterizer rasterizer;
+  std::array<uint16_t, kScreen.Area()> pixels{};
+  std::array<DrawCmd, 96> history{};
+  Compositor compositor(
+      backend, rasterizer,
+      {.primary_surface = {pixels.data(), kScreen.width, kScreen.height, kScreen.width},
+       .prev_cmd_storage = history.data(),
+       .prev_cmd_capacity = history.size()});
+  state.SnapTo(7);
+  DrawFlow(frame, props);
+  CHECK(compositor.RenderFrame(frame.list).status == RenderStatus::kOk);
+  for (int i = 0; i < 4; ++i) {
+    CHECK(!DrawFlow(frame, props, 16).animating && !state.IsActive());
+    const auto stats = compositor.RenderFrame(frame.list);
+    CHECK(stats.status == RenderStatus::kIdle && stats.dirty_pixels == 0);
+  }
+  return true;
+}
+
+#if MCUI_RENDER_TTF
+bool KitWidgetsTtfReplayAfterBuild() {
+  TtfFont font;
+  const auto& bytes = mcui::examples::kMediaFont;
+  CHECK(font.Init(bytes, sizeof(bytes), 1));
+  static constexpr char kOption[] = "A";
+  static constexpr char kPrefix[] = "A";
+  static constexpr char kSuffix[] = "B";
+  static constexpr const char* kOptions[]{kOption};
+  FrameStorage frame;
+  const auto build = [&] {
+    Theme theme = DefaultDarkTheme();
+    theme.body_ttf = &font;
+    theme.title_ttf = &font;
+    NumberFlowState state;
+    PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen, .theme = &theme});
+    page.Roller({.id = kRollerTestId, .options = kOptions, .option_count = 1, .visible_rows = 1});
+    page.NumberFlow({.id = kFlowTestId,
+                     .value = 1234.5,
+                     .precision = 1,
+                     .show_plus_sign = true,
+                     .thousands_separator = true,
+                     .prefix = kPrefix,
+                     .suffix = kSuffix,
+                     .state = &state});
+    return page.Diagnostics().dropped_cmds;
+  };
+  CHECK(build() == 0);
+  const auto* roller = frame.list.FindById(SubDrawId(kRollerTestId, 4));
+  CHECK(roller != nullptr && roller->type == CmdType::kTtfText &&
+        roller->payload.ttf_text.utf8 == kOption);
+  const auto* prefix = frame.list.FindById(SubDrawId(kFlowTestId, 0));
+  const auto* suffix = frame.list.FindById(SubDrawId(kFlowTestId, 3));
+  CHECK(prefix != nullptr && suffix != nullptr && prefix->payload.ttf_text.utf8 == kPrefix &&
+        suffix->payload.ttf_text.utf8 == kSuffix);
+  const std::array<uint32_t, 8> slots{1, 2, 10, 100, 102, 104, 106, 200};
+  const std::array<std::string_view, 8> values{"+", ".", ",", "4", "3", "2", "1", "5"};
+  for (std::size_t i = 0; i < slots.size(); ++i) {
+    const auto* cmd = frame.list.FindById(SubDrawId(kFlowTestId, slots[i]));
+    CHECK(cmd != nullptr && cmd->type == CmdType::kTtfText &&
+          std::string_view(cmd->payload.ttf_text.utf8, cmd->payload.ttf_text.text_len) ==
+              values[i]);
+  }
+
+  std::array<TtfGlyphSlot, 64> glyphs{};
+  std::array<uint8_t, 64 * 32 * 32> atlas{};
+  std::array<uint8_t, 24 * 1024> scratch{};
+  TtfGlyphCache cache(glyphs.data(), glyphs.size(), atlas.data(), atlas.size(), 32, 32);
+  SoftwareRasterizer rasterizer;
+  rasterizer.SetTtfCache(&cache, {scratch.data(), scratch.size()});
+  std::array<uint16_t, kScreen.Area()> image{}, backgrounds{};
+  const Surface target{image.data(), kScreen.width, kScreen.height, kScreen.width};
+  const Surface base{backgrounds.data(), kScreen.width, kScreen.height, kScreen.width};
+  DrawCmd backing_commands[8]{};
+  DisplayList backing(backing_commands, std::size(backing_commands));
+  for (std::size_t i = 0; i < frame.list.Count(); ++i) {
+    const auto& cmd = frame.commands[i];
+    if (cmd.type != CmdType::kTtfText) {
+      CHECK(backing.Push(cmd));
+    }
+  }
+  CHECK(RenderToSurface(rasterizer, base, backing) == RenderStatus::kOk);
+  CHECK(RenderToSurface(rasterizer, target, frame.list) == RenderStatus::kOk);
+  for (const auto* cmd :
+       {roller, prefix, suffix, frame.list.FindById(SubDrawId(kFlowTestId, 100))}) {
+    const auto rect = cmd->bounds.Intersect(cmd->clip).Intersect(kScreen);
+    int changed = 0;
+    for (int y = rect.y; y < rect.Bottom(); ++y) {
+      for (int x = rect.x; x < rect.Right(); ++x) {
+        const int index = y * kScreen.width + x;
+        changed += image[index] != backgrounds[index];
+      }
+    }
+    CHECK(changed > 0);
+  }
+  return true;
+}
+#endif
+
 }
 
 bool RunTests() {
@@ -3225,13 +3997,21 @@ bool RunTests() {
   }
 #endif
 #if MCUI_RENDER_TTF
-  if (!TtfRolePriorityAndFallback() || !TtfLayoutAndPixelReplay()) {
+  if (!TtfRolePriorityAndFallback() || !TtfLayoutAndPixelReplay() ||
+      !KitWidgetsTtfReplayAfterBuild()) {
     return false;
   }
 #endif
   const Theme dark = DefaultDarkTheme();
   const Theme light = DefaultLightTheme();
-  return ScopedThemesRestoreAndSetContainerDefaults() &&
+  return KitStateStoreLifetimeAndFailure() && RollerTapCoastAndDiscreteTargets() &&
+         RollerDragPrecisionAndCancellation() && RollerWrapsAndRebases() &&
+         RollerScrollOwnershipAndClipping() && KitWidgetStatePriorityAndStyles() &&
+         NumberFlowFormattingAndNonFinite() && NumberFlowStaggerAndDigitTransitions() &&
+         NumberFlowRetargetKeepsSuffixAndFadeContinuous() &&
+         NumberFlowShrinkingKeepsTrailingTextAndMovesSignSmoothly() &&
+         NumberFlowMonotonicAndQuiescent() &&
+         ScopedThemesRestoreAndSetContainerDefaults() &&
          ScopedAccentAndRadiusAffectOnlyLocalDraws() && ScopedStylesReplaceAndRestoreHooks() &&
          StackPositionsAndClipping() && FontAndProgressDefaults() && ButtonsAndHitRegistration() &&
          SwitchAndSliderBindings() && OcclusionAndPointerRelease() &&

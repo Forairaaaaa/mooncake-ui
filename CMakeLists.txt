@@ -100,6 +100,9 @@ if(ESP_PLATFORM)
       src/kit/theme.cc
       src/kit/default_styles.cc
       src/kit/builder.cc
+      src/kit/state_store.cc
+      src/kit/roller.cc
+      src/kit/number_flow.cc
     )
   endif()
   mcui_media_sources(CONFIG_ mcui_media_srcs)
@@ -187,6 +190,9 @@ add_library(mcui_kit STATIC
   src/kit/theme.cc
   src/kit/default_styles.cc
   src/kit/builder.cc
+  src/kit/state_store.cc
+  src/kit/roller.cc
+  src/kit/number_flow.cc
 )
 add_library(mcui::kit ALIAS mcui_kit)
 target_include_directories(mcui_kit PUBLIC include)
@@ -215,6 +221,9 @@ if(MCUI_BUILD_HEADLESS)
   add_executable(l3_settings_demo examples/l3_settings_demo/main.cc)
   target_link_libraries(l3_settings_demo PRIVATE mcui::kit mcui_headless)
   mcui_compile_settings(l3_settings_demo)
+  add_executable(l3_widgets_showcase examples/l3_widgets_showcase/main.cc)
+  target_link_libraries(l3_widgets_showcase PRIVATE mcui::kit mcui_headless)
+  mcui_compile_settings(l3_widgets_showcase)
   if(MCUI_RENDER_VECTOR)
     add_executable(l1_vector_diagnostics examples/l1_vector_diagnostics/main.cc)
     target_link_libraries(l1_vector_diagnostics PRIVATE mcui_headless)
@@ -267,6 +276,15 @@ if(MCUI_BUILD_WASM)
   foreach(component IN ITEMS mcui-screen mcui-devtools)
     configure_file(backends/wasm/web/${component}.js web/${component}.js COPYONLY)
   endforeach()
+  add_executable(l3_widgets_showcase_wasm examples/l3_widgets_showcase/main_wasm.cc)
+  target_link_libraries(l3_widgets_showcase_wasm PRIVATE mcui::kit mcui_wasm)
+  mcui_compile_settings(l3_widgets_showcase_wasm)
+  target_link_options(l3_widgets_showcase_wasm PRIVATE
+    --no-entry -sMODULARIZE=1 -sEXPORT_ES6=1 -sALLOW_MEMORY_GROWTH=1
+    -sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8)
+  set_target_properties(l3_widgets_showcase_wasm PROPERTIES
+    SUFFIX ".js" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/l3_widgets_showcase")
+  configure_file(examples/l3_widgets_showcase/index.html l3_widgets_showcase/index.html COPYONLY)
   if(mcui_showcase_enabled)
     add_executable(l1_showcase_wasm examples/l1_showcase/main_wasm.cc)
     target_link_libraries(l1_showcase_wasm PRIVATE mcui::render)
