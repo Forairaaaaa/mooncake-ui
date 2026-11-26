@@ -1,6 +1,6 @@
 ---
 name: mooncake-ui
-description: Design, architect, build, simulate, and optimize embedded C++20 graphics and UI applications with MooncakeUI (mcui::render, mcui::core, mcui::kit). Use when building interfaces for color MCU displays (smart home panels, industrial HMIs, instruments, audio gear, handhelds, desktop robots, wearables) on ESP32, STM32, RP2350, or custom MCUs; integrating LovyanGFX/M5GFX/esp_lcd/SDL; migrating from LVGL; optimizing SRAM/PSRAM/DMA performance; setting up Headless/WASM simulation; or designing intentional, non-slop embedded UI and motion.
+description: Design, architect, build, simulate, and optimize embedded C++20 graphics and UI applications with MooncakeUI (mcui::render, mcui::core, mcui::kit). Use when building interfaces for embedded color displays (smart home panels, industrial HMIs, instruments, audio gear, handhelds, desktop robots, wearables) on MCUs (ESP32, STM32, RP2350) or Embedded Linux / SBCs (such as Raspberry Pi); integrating LovyanGFX/M5GFX/esp_lcd or Linux fbdev/DRM/SDL backends; migrating from LVGL; optimizing SRAM/PSRAM/DMA performance; setting up Headless/WASM simulation; or designing intentional, non-slop embedded UI and motion.
 license: MIT
 ---
 
