@@ -1,6 +1,27 @@
-[English](README.md) | 中文
+<h1 align="center">
+  Mooncake UI
+</h1>
 
-# MooncakeUI
+<!--LOGO--->
+
+<div align="center" style="margin: 20px 0; display: flex; justify-content: center; flex-wrap: wrap; gap: 12px;">
+  <!--Native PC Platforms--->
+  <img src="https://img.shields.io/badge/Windows-0078D6.svg?style=for-the-badge&logo=windows&logoColor=white" alt="Windows">
+  <img src="https://img.shields.io/badge/Linux-FCC624.svg?style=for-the-badge&logo=linux&logoColor=black" alt="Linux">
+  <img src="https://img.shields.io/badge/macOS-000000.svg?style=for-the-badge&logo=apple&logoColor=white" alt="macOS">
+  <img src="https://img.shields.io/badge/Web%20(Chrome)-4285F4.svg?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Web (Chrome)">
+  <!--ESPRESSIF Badge-->
+  <img src="https://img.shields.io/badge/espressif-E7352C.svg?style=for-the-badge&logo=espressif&logoColor=white">
+  <!---Zephyr RTOS Badge-->
+  <img src="https://img.shields.io/badge/Zephyr%20RTOS-005A9C.svg?style=for-the-badge&logo=zephyr&logoColor=white" alt="Zephyr RTOS">
+  <!---Platform IO Badge-->
+  <img src="https://img.shields.io/badge/PlatformIO-F5822A.svg?style=for-the-badge&logo=PlatformIO&logoColor=white">  
+  
+</div>
+
+<p align="center">
+  <a href="README.md">English</a> | 简体中文
+</p>
 
 面向嵌入式的 AI-native、Agent-ready C++20 图形与 UI 工具集。
 
