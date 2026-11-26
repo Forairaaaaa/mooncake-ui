@@ -20,6 +20,7 @@
         "CMAKE_BUILD_TYPE": "Release",
         "MCUI_BUILD_WASM": "ON",
         "MCUI_BUILD_HEADLESS": "OFF",
+        "MCUI_RENDER_TTF": "ON",
         "BUILD_TESTING": "OFF"
       }
     }

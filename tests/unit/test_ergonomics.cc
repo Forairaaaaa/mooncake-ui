@@ -15,7 +15,7 @@
 #include "mooncake_ui/render/std_allocator.h"
 
 #if MCUI_RENDER_TTF
-#include "../../examples/shared/media_ttf.h"
+#include "fixtures/media_ttf.h"
 #endif
 
 namespace {

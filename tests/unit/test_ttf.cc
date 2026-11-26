@@ -5,7 +5,7 @@
 #include <limits>
 #include <memory>
 
-#include "../../examples/shared/media_ttf.h"
+#include "fixtures/media_ttf.h"
 #include "mooncake_ui/render/canvas.h"
 #include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/software_rasterizer.h"

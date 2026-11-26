@@ -3,7 +3,11 @@
 #include <algorithm>
 #include <cstring>
 #include <locale>
+#include <new>
 #include <sstream>
+#include <utility>
+
+#include "mooncake_ui/render/allocator.h"
 
 namespace mcui::backend {
 namespace {
@@ -14,8 +18,6 @@ using render::PixelFormat;
 using render::Rect;
 using render::Span;
 using render::Surface;
-
-constexpr std::size_t kMaxRecordedDirtyRects = 64;
 
 template <std::size_t Size>
 void CopyString(char (&to)[Size], const char* from) {
@@ -102,17 +104,33 @@ bool ChannelBus::PopOutbound(ChannelMessage& out) {
 
 std::size_t ChannelBus::OutboundCount() const { return outbound_count_; }
 
-WasmBackend::WasmBackend(DisplayCaps caps)
-    : caps_(caps), rgba_(static_cast<std::size_t>(Rect{0, 0, caps.width, caps.height}.Area()) * 4) {
-  dirty_rects_.reserve(kMaxRecordedDirtyRects);
+WasmBackend::WasmBackend(DisplayCaps caps) : caps_(caps) { Resize(caps); }
+
+bool WasmBackend::Resize(DisplayCaps caps) {
+  std::size_t pixels = 0;
+  std::size_t bytes = 0;
+  if (caps.width <= 0 || caps.height <= 0 ||
+      !render::CheckedMulSize(static_cast<std::size_t>(caps.width), caps.height, pixels) ||
+      !render::CheckedMulSize(pixels, 4, bytes)) {
+    return false;
+  }
+  std::unique_ptr<uint8_t[]> next(new (std::nothrow) uint8_t[bytes]());
+  if (next == nullptr) {
+    return false;
+  }
+  caps_ = caps;
+  rgba_ = std::move(next);
+  rgba_bytes_ = bytes;
+  dirty_rect_count_ = 0;
+  return true;
 }
 
 DisplayCaps WasmBackend::Caps() const { return caps_; }
 
-void WasmBackend::BeginFrame(const Rect&) { dirty_rects_.clear(); }
+void WasmBackend::BeginFrame(const Rect&) { dirty_rect_count_ = 0; }
 
 void WasmBackend::Present(const Rect& area, const Surface& src) {
-  if (!src.Valid() || area.Empty() || rgba_.empty()) {
+  if (!src.Valid() || area.Empty() || rgba_ == nullptr) {
     return;
   }
   const Rect screen{0, 0, caps_.width, caps_.height};
@@ -123,8 +141,8 @@ void WasmBackend::Present(const Rect& area, const Surface& src) {
     return;
   }
 
-  if (dirty_rects_.size() < kMaxRecordedDirtyRects) {
-    dirty_rects_.push_back(visible);
+  if (dirty_rect_count_ < dirty_rects_.size()) {
+    dirty_rects_[dirty_rect_count_++] = visible;
   } else {
     dirty_rects_.back() = dirty_rects_.back().Union(visible);
   }
@@ -138,7 +156,7 @@ void WasmBackend::Present(const Rect& area, const Surface& src) {
       continue;
     }
     const uint16_t* from = src.RowPtr(static_cast<int16_t>(y - area.y)) + (first - area.x);
-    uint8_t* to = rgba_.data() + (static_cast<std::size_t>(y) * caps_.width + first) * 4;
+    uint8_t* to = rgba_.get() + (static_cast<std::size_t>(y) * caps_.width + first) * 4;
     for (int x = first; x < last; ++x, ++from, to += 4) {
       WriteRgba(to, *from, swapped);
     }
@@ -147,20 +165,18 @@ void WasmBackend::Present(const Rect& area, const Surface& src) {
 
 void WasmBackend::EndFrame() {}
 
-const uint8_t* WasmBackend::RgbaFramebuffer() const {
-  return rgba_.empty() ? nullptr : rgba_.data();
-}
+const uint8_t* WasmBackend::RgbaFramebuffer() const { return rgba_.get(); }
 
-std::size_t WasmBackend::RgbaByteCount() const { return rgba_.size(); }
+std::size_t WasmBackend::RgbaByteCount() const { return rgba_bytes_; }
 
-std::size_t WasmBackend::LastFrameDirtyRectCount() const { return dirty_rects_.size(); }
+std::size_t WasmBackend::LastFrameDirtyRectCount() const { return dirty_rect_count_; }
 
 const Rect* WasmBackend::LastFrameDirtyRects() const { return dirty_rects_.data(); }
 
 std::string WasmBackend::ExportStatsJson(const FrameStats& stats) const {
   std::ostringstream json;
   json.imbue(std::locale::classic());
-  const std::size_t pixel_count = rgba_.size() / 4;
+  const std::size_t pixel_count = rgba_bytes_ / 4;
   const double ratio =
       pixel_count == 0 ? 0.0 : static_cast<double>(stats.dirty_pixels) / pixel_count;
   json << "{\"width\":" << caps_.width << ",\"height\":" << caps_.height
@@ -168,7 +184,7 @@ std::string WasmBackend::ExportStatsJson(const FrameStats& stats) const {
        << ",\"dirty_pixels\":" << stats.dirty_pixels << ",\"dirty_pixel_ratio\":" << ratio
        << ",\"culled_cmds\":" << stats.culled_cmds << ",\"full_frame\":" << std::boolalpha
        << stats.full_frame << ",\"dirty_rects\":[";
-  for (std::size_t i = 0; i < dirty_rects_.size(); ++i) {
+  for (std::size_t i = 0; i < dirty_rect_count_; ++i) {
     const Rect& rect = dirty_rects_[i];
     if (i != 0) {
       json << ',';

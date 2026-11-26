@@ -3,10 +3,21 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <new>
 #include <string>
 #include <string_view>
 
 #include "wasm_backend.h"
+
+namespace {
+
+std::size_t rejected_array_bytes = 0;
+
+}
+
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
+  return size == rejected_array_bytes ? nullptr : ::operator new[](size);
+}
 
 namespace {
 
@@ -104,6 +115,56 @@ bool IgnoresInvalidFrames() {
   return true;
 }
 
+bool ResizesWithoutLosingChannelsOrFailedFrame() {
+  WasmBackend backend({.width = 2, .height = 2, .align_x = 2, .align_y = 2});
+  auto& bus = backend.Channels();
+  std::array<char, ChannelMessage::kMaxPayloadLen> received{};
+  CHECK(bus.RegisterHandler("input", CopyPayload, &received));
+  CHECK(bus.EmitOutbound("first", "1") && bus.EmitOutbound("second", "2"));
+  uint16_t pixel = 0xffff;
+  backend.BeginFrame({0, 0, 1, 1});
+  backend.Present({0, 0, 1, 1}, {&pixel, 1, 1, 1});
+  backend.EndFrame();
+  const uint8_t* old_frame = backend.RgbaFramebuffer();
+  const auto old_json = backend.ExportStatsJson({});
+  Mask mask;
+  CHECK(!backend.Resize({.width = 0, .height = 4, .mask = &mask}));
+  CHECK(!backend.Resize({.width = 4, .height = -1}));
+  rejected_array_bytes = 4 * 3 * 4;
+  const bool allocated = backend.Resize({.width = 4, .height = 3, .mask = &mask});
+  rejected_array_bytes = 0;
+  CHECK(!allocated);
+  CHECK(backend.Caps().width == 2 && backend.Caps().height == 2);
+  CHECK(backend.Caps().align_x == 2 && backend.Caps().align_y == 2 && !backend.Caps().mask);
+  CHECK(backend.RgbaFramebuffer() == old_frame && backend.RgbaByteCount() == 16);
+  CHECK(Pixel(backend, 0, 0) == Rgba{255, 255, 255, 255});
+  CHECK(backend.LastFrameDirtyRectCount() == 1 && backend.ExportStatsJson({}) == old_json);
+  CHECK(bus.OutboundCount() == 2 && bus.DispatchInbound("input", "failed"));
+  CHECK(std::string_view(received.data()) == "failed");
+
+  CHECK(backend.Resize({.width = 4, .height = 3, .mask = &mask}));
+  CHECK(backend.Caps().width == 4 && backend.Caps().height == 3 && backend.Caps().mask == &mask);
+  CHECK(backend.RgbaByteCount() == 48 && backend.LastFrameDirtyRectCount() == 0);
+  const uint8_t* new_frame = backend.RgbaFramebuffer();
+  CHECK(std::all_of(new_frame, new_frame + backend.RgbaByteCount(),
+                    [](uint8_t p) { return p == 0; }));
+  uint16_t row[]{pixel, pixel, pixel, pixel};
+  backend.BeginFrame({0, 0, 4, 1});
+  backend.Present({0, 0, 4, 1}, {row, 4, 1, 4});
+  backend.EndFrame();
+  CHECK(Pixel(backend, 0, 0) == Rgba{} && Pixel(backend, 3, 0) == Rgba{});
+  CHECK(Pixel(backend, 1, 0) == Rgba{255, 255, 255, 255});
+  CHECK(Pixel(backend, 2, 0) == Rgba{255, 255, 255, 255});
+  CHECK(backend.Resize({.width = 801, .height = 1}));
+  CHECK(backend.RgbaByteCount() == 801 * 4 && backend.LastFrameDirtyRectCount() == 0);
+  CHECK(bus.DispatchInbound("input", "resized") && std::string_view(received.data()) == "resized");
+  ChannelMessage message;
+  CHECK(bus.PopOutbound(message) && std::string_view(message.name) == "first");
+  CHECK(bus.PopOutbound(message) && std::string_view(message.name) == "second");
+  CHECK(bus.OutboundCount() == 0);
+  return true;
+}
+
 bool RegistersAndDispatchesChannels() {
   WasmBackend backend({});
   ChannelBus& bus = backend.Channels();
@@ -172,5 +233,6 @@ bool QueuesOutboundMessagesInOrder() {
 
 bool RunTests() {
   return ConvertsBothFormatsWithMaskAndStride() && IgnoresInvalidFrames() &&
+         ResizesWithoutLosingChannelsOrFailedFrame() &&
          RegistersAndDispatchesChannels() && QueuesOutboundMessagesInOrder();
 }

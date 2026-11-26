@@ -3,8 +3,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
-#include <vector>
 
 #include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/display_backend.h"
@@ -50,6 +50,7 @@ class ChannelBus {
 class WasmBackend : public render::IDisplayBackend {
  public:
   explicit WasmBackend(render::DisplayCaps caps);
+  bool Resize(render::DisplayCaps caps);
 
   render::DisplayCaps Caps() const override;
   void BeginFrame(const render::Rect& union_dirty) override;
@@ -66,9 +67,13 @@ class WasmBackend : public render::IDisplayBackend {
   const ChannelBus& Channels() const;
 
  private:
+  static constexpr std::size_t kMaxRecordedDirtyRects = 64;
+
   render::DisplayCaps caps_;
-  std::vector<uint8_t> rgba_;
-  std::vector<render::Rect> dirty_rects_;
+  std::unique_ptr<uint8_t[]> rgba_;
+  std::size_t rgba_bytes_ = 0;
+  std::array<render::Rect, kMaxRecordedDirtyRects> dirty_rects_{};
+  std::size_t dirty_rect_count_ = 0;
   ChannelBus channels_;
 };
 

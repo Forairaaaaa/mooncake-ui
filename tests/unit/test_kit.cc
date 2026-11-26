@@ -8,7 +8,7 @@
 #include <vector>
 
 #if MCUI_RENDER_TTF
-#include "../../examples/shared/media_ttf.h"
+#include "fixtures/media_ttf.h"
 #endif
 #include "mooncake_ui/core/layer_stack.h"
 #include "mooncake_ui/core/observable.h"
