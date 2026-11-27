@@ -31,7 +31,7 @@ The core library has no OS or bus dependencies and outputs standard pixel format
 ### Pragmatic layered memory model
 
 * L1 and L2 hot paths perform zero implicit heap allocation. Per-frame recording, dirty-rect diffing, rasterization, codec playback, gesture recognition, and `Observable<T>` notification chains never call `malloc` or `operator new`, and `libmcui_render.a` and `libmcui_core.a` do not link default heap allocation symbols. Initialization and managed convenience types allocate by memory domain through a caller-supplied `IAllocator`.
-* L3 complex widgets keep their own state self-contained. Animated L3 widgets such as `Roller` and `NumberFlow` store state in the L3-only `KitStateStore` (using the default heap or an optional `IAllocator`) without pushing L3 fields into L2. Constrained targets that do not call those widgets exclude them at link time.
+* L3 complex widgets keep their own state self-contained. Animated L3 widgets (such as `Roller`, `NumberFlow`, or user-defined custom widgets via `KitStateOps`) store state in the type-erased L3-only `KitStateStore` (using the default heap or an optional `IAllocator`) without pushing L3 fields into L2. `state_store.cc` has zero symbol dependencies on concrete widgets, so constrained targets that do not call those widgets exclude them at link time.
 
 ### Permissive licensing and physical module stripping
 
@@ -52,7 +52,7 @@ Dependencies are strictly one-way: **`mcui::kit` -> `mcui::core` -> `mcui::rende
 |      - Single-pass PageBuilder (VStack / HStack / ZStack / Card /     |
 |        ScrollView / Spacer) + scoped overrides (WithTheme/WithStyles) |
 |      - 14 widgets + StyleHooks + CustomCanvas / CustomInteractive     |
-|      - L3-only KitStateStore (self-contained state, zero L2 leakage)  |
+|      - L3-only KitStateStore (type-erased, O(log N), zero L2 leakage) |
 +-----------------------------------------------------------------------+
                                     | depends on
                                     v
@@ -115,8 +115,8 @@ See [`docs/L1_ARCHITECTURE.md`](L1_ARCHITECTURE.md) for the full 6D pipeline, tr
 
 `mcui::kit` composes L1 and L2 into a themeable declarative UI layer without bypassing lower public APIs or pushing L3 state into L2:
 
-* Declarative layout and scopes (`builder.h`): single-pass `PageBuilder` (`VStack`, `HStack`, `ZStack`, `Card`, `ScrollView`, `Spacer`), `min_z_layer` modal isolation, RAII scoped overrides (`WithTheme`, `WithStyles`, `WithAlphaMask`, `WithAccent`, `WithRadius`, `WithMotion`), `PageContext::frame_arena` RAII forwarding to `Canvas`, zero-heap `PageDiagnostics`, and `CustomCanvas` / `CustomInteractive` escape hatches.
-* Widgets and state (`roller.h`, `number_flow.h`, `state_store.h`): 14 built-in widgets (`Label`, `Image`, `Backdrop`, `Divider`, `ProgressBar`, `ProgressArc`, `Icon`, `ListItem`, `Button`, `SegmentedControl`, `Switch`, `Slider`, `Roller`, `NumberFlow`). `Roller` and `NumberFlow` live in dedicated translation units for link-time stripping and store their state in `KitStateStore`.
+* Declarative layout and scopes (`builder.h`): single-pass `PageBuilder` (`VStack`, `HStack`, `ZStack`, `Card`, `ScrollView` with opt-in `ScrollViewProps::immediate_focus_reveal` zero-side-effect measurement pre-pass to eliminate 1-frame focus reveal lag, `Spacer`), `min_z_layer` modal isolation, RAII scoped overrides (`WithTheme`, `WithStyles`, `WithAlphaMask`, `WithAccent`, `WithRadius`, `WithMotion`), `PageContext::frame_arena` RAII forwarding to `Canvas`, zero-heap `PageDiagnostics`, and `CustomCanvas` / `CustomInteractive` escape hatches.
+* Widgets and state (`roller.h`, `number_flow.h`, `state_store.h`): 14 built-in widgets (`Label`, `Image`, `Backdrop`, `Divider`, `ProgressBar`, `ProgressArc`, `Icon`, `ListItem`, `Button`, `SegmentedControl`, `Switch`, `Slider`, `Roller`, `NumberFlow`). `KitStateStore` uses `KitStateOps` type erasure with a `WidgetId`-sorted array (O(log N) binary search, order-preserving `PruneStale`, failure rollback, and reentrancy guards) for both built-in and custom widget states, while `Roller` and `NumberFlow` live in dedicated translation units with their `KitStateStore` wrappers for link-time stripping.
 * Replaceable default themes (`theme.h`, `style.h`): built-in neutral dark and light themes plus per-widget `StyleHooks` draw overrides, optional TTF typography, and nine-slice card backgrounds. See [`docs/L3_DEFAULT_THEME.md`](L3_DEFAULT_THEME.md) for default visual tokens and widget geometry.
 
 ## 4. Packaging and repository layout
