@@ -97,7 +97,12 @@ static_assert(!LgfxSwapBytesCapable<DmaDevice> && LgfxSwapBytesCapable<SwapDevic
 bool UsesDmaAndWaitsBeforeTheNextTransfer() {
   DmaDevice device;
   Mask mask;
-  M5GfxBackend backend(device, {.align_x = 2, .align_y = 4, .mask = &mask});
+  uint16_t alternate[4]{};
+  M5GfxBackend backend(device, {.align_x = 2,
+                               .align_y = 4,
+                               .mask = &mask,
+                               .dma_staging_capacity_px = std::size(alternate),
+                               .dma_staging_pixels_alt = alternate});
   const auto caps = backend.Caps();
   CHECK(caps.width == 10 && caps.height == 8 && caps.align_x == 2 && caps.align_y == 4);
   CHECK(caps.format == PixelFormat::kRgb565Swapped && caps.mask == &mask);
@@ -131,7 +136,10 @@ bool UsesDmaAndWaitsBeforeTheNextTransfer() {
 
 bool SupportsSynchronousDevicesAndDmaOptOut() {
   Device device;
-  M5GfxBackend backend(device, {.byte_swap_565 = false});
+  uint16_t staging[4]{};
+  M5GfxBackend backend(device, {.byte_swap_565 = false,
+                               .dma_staging_pixels = staging,
+                               .dma_staging_capacity_px = std::size(staging)});
   CHECK(backend.Caps().format == PixelFormat::kRgb565);
   uint16_t strided[]{3, 4, 99, 5, 6, 99};
   uint16_t contiguous[]{7, 8};
@@ -146,12 +154,15 @@ bool SupportsSynchronousDevicesAndDmaOptOut() {
   CHECK(device.Pixel(4, 2) == 7 && device.Pixel(5, 2) == 8);
 
   DmaDevice dma;
-  M5GfxBackend synchronous(dma, {.use_dma = false});
+  M5GfxBackend synchronous(dma, {.use_dma = false,
+                                  .dma_staging_pixels = staging,
+                                  .dma_staging_capacity_px = std::size(staging)});
   synchronous.BeginFrame({});
+  synchronous.Present({2, 2, 2, 2}, {strided, 2, 2, 3});
   synchronous.Present({4, 2, 2, 1}, {contiguous, 2, 1, 2});
   synchronous.EndFrame();
-  CHECK(dma.Log() == "bpe");
-  CHECK(dma.Pixel(5, 2) == 8);
+  CHECK(dma.Log() == "bpppe");
+  CHECK(dma.Pixel(2, 3) == 5 && dma.Pixel(3, 3) == 6 && dma.Pixel(5, 2) == 8);
   return true;
 }
 
@@ -302,6 +313,94 @@ bool SendsNarrowDirtyStripInOneDmaTransfer() {
         device.last_pixel == kFill.ToRgb565Swapped());
   return true;
 }
+
+struct StagingDevice : DmaDevice {
+  void waitDMA() {
+    if (observed_staging != nullptr && pending != observed_staging) {
+      observed_overlap = observed_staging[0] == expected_staging_pixel;
+      observed_staging = nullptr;
+    }
+    DmaDevice::waitDMA();
+  }
+
+  const uint16_t* observed_staging = nullptr;
+  uint16_t expected_staging_pixel = 0;
+  bool observed_overlap = false;
+};
+
+bool PacksNarrowDirectBufferDirtyRects(bool double_buffered, bool aliased, std::size_t capacity) {
+  constexpr Rect kScreen{0, 0, Device::kWidth, Device::kHeight};
+  constexpr Rect kDirty{2, 1, 3, 5};
+  constexpr Color kColor = Color::FromHex(0x3ac56d);
+  uint16_t primary[7]{};
+  uint16_t alternate[7]{};
+  uint16_t framebuffer[kScreen.Area()]{};
+  DrawCmd commands[1]{};
+  DrawCmd history[1]{};
+  StagingDevice device;
+  device.expected_staging_pixel = kColor.ToRgb565();
+  M5GfxBackend backend(device, {.byte_swap_565 = false,
+                               .dma_staging_pixels = primary,
+                               .dma_staging_capacity_px = capacity,
+                               .dma_staging_pixels_alt = aliased ? primary :
+                                                         double_buffered ? alternate : nullptr});
+  SoftwareRasterizer rasterizer;
+  Compositor compositor(backend, rasterizer,
+                        {.mode = RenderMode::kDirectBuffer,
+                         .primary_surface = {framebuffer, kScreen.width, kScreen.height,
+                                             kScreen.width},
+                         .prev_cmd_storage = history,
+                         .prev_cmd_capacity = std::size(history)});
+  DisplayList list(commands, std::size(commands));
+  Canvas canvas(list, kScreen);
+  CHECK(compositor.RenderFrame(list).full_frame && device.Log() == "bdwe");
+  device.call_count = 0;
+  device.observed_staging = alternate;
+  CHECK(canvas.FillRect(1, kDirty, kColor));
+  const auto stats = compositor.RenderFrame(list);
+  CHECK(stats.status == RenderStatus::kOk && stats.dirty_rect_count == 1 &&
+        stats.dirty_pixels == kDirty.Area());
+  CHECK(device.Log() == (capacity < kDirty.width ? "bpppppe" : "bdwdwdwe"));
+  CHECK(device.pending == nullptr && device.observed_overlap == double_buffered);
+  for (int y = 0; y < kScreen.height; ++y) {
+    for (int x = 0; x < kScreen.width; ++x) {
+      const bool dirty =
+          x >= kDirty.x && x < kDirty.Right() && y >= kDirty.y && y < kDirty.Bottom();
+      CHECK(device.Pixel(x, y) == (dirty ? kColor.ToRgb565() : 0));
+    }
+  }
+  return true;
+}
+
+bool KeepsStagedDmaInFlightAcrossPresents(bool double_buffered) {
+  StagingDevice device;
+  uint16_t primary[2]{};
+  uint16_t alternate[2]{};
+  uint16_t first[]{1, 2, 99};
+  uint16_t second[]{3, 4, 99};
+  M5GfxBackend backend(device, {.dma_staging_pixels = primary,
+                               .dma_staging_capacity_px = std::size(primary),
+                               .dma_staging_pixels_alt = double_buffered ? alternate : nullptr});
+  const Surface first_view{first, 2, 1, 3};
+  backend.BeginFrame({});
+  backend.Present({0, 0, 2, 1}, first_view);
+  CHECK(device.Log() == "bd" && device.pending == primary);
+  backend.WaitSurfaceReady(first_view);
+  CHECK(device.Log() == "bd" && device.pending == primary);
+  device.observed_staging = alternate;
+  device.expected_staging_pixel = 3;
+  backend.Present({4, 1, 2, 1}, {second, 2, 1, 3});
+  const Surface last{double_buffered ? alternate : primary, 2, 1, 2};
+  CHECK(device.Log() == "bdwd" && device.pending == last.pixels);
+  CHECK(device.Pixel(0, 0) == 1 && device.Pixel(1, 0) == 2);
+  CHECK(device.observed_overlap == double_buffered);
+  backend.WaitSurfaceReady(last);
+  CHECK(device.Log() == "bdwdw" && device.pending == nullptr);
+  CHECK(device.Pixel(4, 1) == 3 && device.Pixel(5, 1) == 4);
+  backend.EndFrame();
+  CHECK(device.Log() == "bdwdwe");
+  return true;
+}
 }
 
 bool RunTests() {
@@ -309,5 +408,11 @@ bool RunTests() {
          MatchesPixelByteOrder(true, false) && MatchesPixelByteOrder(false, false) &&
          MatchesPixelByteOrder(true, true) && MatchesPixelByteOrder(false, true) &&
          DelayedDmaKeepsStripPixels(false) && DelayedDmaKeepsStripPixels(true) &&
-         SendsNarrowDirtyStripInOneDmaTransfer();
+         SendsNarrowDirtyStripInOneDmaTransfer() &&
+         PacksNarrowDirectBufferDirtyRects(false, false, 7) &&
+         PacksNarrowDirectBufferDirtyRects(true, false, 7) &&
+         PacksNarrowDirectBufferDirtyRects(false, true, 7) &&
+         PacksNarrowDirectBufferDirtyRects(false, false, 2) &&
+         PacksNarrowDirectBufferDirtyRects(false, false, 0) &&
+         KeepsStagedDmaInFlightAcrossPresents(false) && KeepsStagedDmaInFlightAcrossPresents(true);
 }

@@ -1,10 +1,14 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -18,6 +22,7 @@
 #include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/display_list.h"
 #include "mooncake_ui/render/draw_id.h"
+#include "mooncake_ui/render/frame_arena.h"
 #include "mooncake_ui/render/software_rasterizer.h"
 #include "mooncake_ui/render/std_allocator.h"
 
@@ -37,6 +42,11 @@ using namespace mcui::render;
 
 constexpr Rect kScreen{0, 0, 160, 160};
 
+static_assert(!std::is_copy_constructible_v<PageBuilder> &&
+              !std::is_copy_assignable_v<PageBuilder> &&
+              !std::is_move_constructible_v<PageBuilder> &&
+              !std::is_move_assignable_v<PageBuilder>);
+
 bool SameRect(const Rect& a, const Rect& b) {
   return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
 }
@@ -52,6 +62,26 @@ struct FrameStorage {
   std::array<WidgetStateSlot, 12> slots{};
   UiStateStore state{slots.data(), slots.size()};
 };
+
+bool PageArenaScopesRestoreTheCanvas() {
+  FrameStorage frame;
+  FrameArena first, second;
+  CHECK(frame.canvas.GetFrameArena() == nullptr);
+  {
+    PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen, .frame_arena = &first});
+    CHECK(frame.canvas.GetFrameArena() == &first);
+    {
+      PageBuilder inherited({.canvas = &frame.canvas, .viewport = kScreen});
+      CHECK(frame.canvas.GetFrameArena() == &first);
+      PageBuilder nested({.canvas = &frame.canvas, .viewport = kScreen, .frame_arena = &second});
+      CHECK(frame.canvas.GetFrameArena() == &second);
+    }
+    CHECK(frame.canvas.GetFrameArena() == &first);
+  }
+  CHECK(frame.canvas.GetFrameArena() == nullptr);
+  PageBuilder no_canvas({.viewport = kScreen, .frame_arena = &first});
+  return true;
+}
 
 bool ScopedThemesRestoreAndSetContainerDefaults() {
   const Theme base = DefaultDarkTheme();
@@ -2921,6 +2951,53 @@ bool CardNineSlicePriorityAndFailures() {
 }
 
 #if MCUI_RENDER_TTF
+bool PageArenaOwnsLabelText() {
+  const auto& data = mcui::examples::kMediaFont;
+  TtfFont font;
+  CHECK(font.Init(data, sizeof(data), 1));
+  const Theme theme{.body_ttf = &font};
+  constexpr char kLabel[] = "Safe label";
+  FrameStorage owned, reference;
+  char page_storage[sizeof(kLabel)]{};
+  FrameArena previous, page_arena(page_storage, sizeof(page_storage));
+  owned.canvas.SetFrameArena(&previous);
+  {
+    PageBuilder page({.canvas = &owned.canvas,
+                      .viewport = kScreen,
+                      .theme = &theme,
+                      .frame_arena = &page_arena});
+    char label[64];
+    CHECK(std::snprintf(label, sizeof(label), "%s", kLabel) == sizeof(kLabel) - 1);
+    page.Label({.id = 1, .text = label});
+    CHECK(page.Diagnostics().dropped_cmds == 0);
+    std::memset(label, 'X', sizeof(label));
+  }
+  CHECK(owned.canvas.GetFrameArena() == &previous && owned.list.Count() == 1);
+  const auto& stored = owned.commands[0];
+  CHECK(stored.type == CmdType::kTtfText && stored.payload.ttf_text.utf8 == page_storage);
+  CHECK(std::string_view(page_storage) == kLabel && page_arena.RemainingBytes() == 0);
+
+  PageBuilder page({.canvas = &reference.canvas, .viewport = kScreen, .theme = &theme});
+  page.Label({.id = 1, .text = kLabel});
+  CHECK(reference.list.Count() == 1);
+  TtfGlyphSlot slots[16]{};
+  uint8_t atlas[16 * 32 * 32]{};
+  uint8_t scratch[24 * 1024]{};
+  TtfGlyphCache cache(slots, std::size(slots), atlas, sizeof(atlas), 32, 32);
+  SoftwareRasterizer rasterizer;
+  rasterizer.SetTtfCache(&cache, {scratch, sizeof(scratch)});
+  const Color clear = Color::FromHex(0);
+  uint16_t pixels[kScreen.Area()]{};
+  uint16_t expected[kScreen.Area()]{};
+  CHECK(RenderToSurface(rasterizer, {pixels, kScreen.width, kScreen.height, kScreen.width},
+                        owned.list, clear) == RenderStatus::kOk);
+  CHECK(RenderToSurface(rasterizer, {expected, kScreen.width, kScreen.height, kScreen.width},
+                        reference.list, clear) == RenderStatus::kOk);
+  CHECK(std::memcmp(pixels, expected, sizeof(pixels)) == 0);
+  CHECK(std::any_of(std::begin(pixels), std::end(pixels), [](auto p) { return p != 0; }));
+  return true;
+}
+
 bool TtfRolePriorityAndFallback() {
   const auto& data = mcui::examples::kMediaFont;
   TtfFont title, body, caption, invalid;
@@ -4137,14 +4214,15 @@ bool RunTests() {
   }
 #endif
 #if MCUI_RENDER_TTF
-  if (!TtfRolePriorityAndFallback() || !TtfLayoutAndPixelReplay() ||
+  if (!PageArenaOwnsLabelText() || !TtfRolePriorityAndFallback() || !TtfLayoutAndPixelReplay() ||
       !KitWidgetsTtfReplayAfterBuild()) {
     return false;
   }
 #endif
   const Theme dark = DefaultDarkTheme();
   const Theme light = DefaultLightTheme();
-  return KitStateStoreLifetimeAndFailure() && RollerTapCoastAndDiscreteTargets() &&
+  return PageArenaScopesRestoreTheCanvas() && KitStateStoreLifetimeAndFailure() &&
+         RollerTapCoastAndDiscreteTargets() &&
          RollerDragPrecisionAndCancellation() && RollerWrapsAndRebases() &&
          RollerScrollOwnershipAndClipping() && KitWidgetStatePriorityAndStyles() &&
          NumberFlowFormattingAndNonFinite() && NumberFlowStaggerAndDigitTransitions() &&

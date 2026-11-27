@@ -11,6 +11,8 @@
 
 namespace mcui::render {
 
+class FrameArena;
+
 struct AlphaMaskAsset {
   const uint8_t* data = nullptr;
   int16_t width = 0;
@@ -37,7 +39,11 @@ class Canvas {
   static constexpr std::size_t kMaxClipStackDepth = 8;
   static constexpr std::size_t kMaxTransformStackDepth = 8;
 
-  Canvas(DisplayList& list, const Rect& viewport);
+  Canvas(DisplayList& list, const Rect& viewport, FrameArena* arena = nullptr);
+
+  void SetFrameArena(FrameArena* arena);
+  FrameArena* GetFrameArena() const;
+  uint32_t TruncatedTextCount() const;
 
   void SetLayer(uint8_t z_layer);
   uint8_t Layer() const;
@@ -135,7 +141,7 @@ class Canvas {
                       const Rect& dirty_hint) const;
   void BindAlphaMask(DrawCmd& cmd) const;
   bool PushCommand(DrawCmd cmd);
-  Rect GeometryBounds(int left, int top, int right, int bottom) const;
+  Rect GeometryBounds(int64_t left, int64_t top, int64_t right, int64_t bottom) const;
   bool PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src, const Matrix2D& local_transform,
                           SampleMode sample, uint8_t opacity, EdgeMode edge_mode);
   void SetSurfaceGeometry(DrawCmd& cmd, const SurfaceView& src, const Matrix2D& combined,
@@ -160,6 +166,8 @@ class Canvas {
   std::size_t min_transform_depth_ = 0;
   QualityHint quality_ = QualityHint::kSmooth;
   const AlphaMaskDesc* alpha_mask_ = nullptr;
+  FrameArena* arena_ = nullptr;
+  uint32_t truncated_text_count_ = 0;
 };
 
 }

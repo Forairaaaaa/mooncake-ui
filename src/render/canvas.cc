@@ -7,8 +7,10 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <string_view>
 #include <utility>
 
+#include "mooncake_ui/render/frame_arena.h"
 #include "ttf_internal.h"
 
 namespace mcui::render {
@@ -41,20 +43,57 @@ std::array<int32_t, 4> SliceEdges(int32_t origin, int32_t size, int32_t first, i
   return {origin, origin + first, origin + size - last, origin + size};
 }
 
-auto CopyText(Point origin, const char* str, uint8_t scale, const BitmapFont* font) {
-  decltype(DrawCmd{}.payload.text) text{
-      .origin = origin, .scale = scale, .text_len = 0, .text = {}, .font = font};
-  while (text.text_len < sizeof(text.text) && str[text.text_len] != '\0') {
-    text.text[text.text_len] = str[text.text_len];
-    ++text.text_len;
+uint64_t Fnv1a64(const char* bytes, std::size_t length) {
+  uint64_t hash = 14695981039346656037ull;
+  for (std::size_t i = 0; i < length; ++i) {
+    hash = (hash ^ static_cast<uint8_t>(bytes[i])) * 1099511628211ull;
   }
-  return text;
+  return hash;
+}
+
+std::string_view CopyText(decltype(DrawCmd{}.payload.text)& text, const char* str,
+                          FrameArena* arena, uint32_t& truncated_count) {
+  std::size_t length = std::strlen(str);
+  constexpr std::size_t kInlineCapacity = sizeof(text.text);
+  if (length > kInlineCapacity && arena != nullptr) {
+    if (length > std::numeric_limits<uint32_t>::max()) {
+      return {};
+    }
+    const char* copied = arena->CopyString(str, length);
+    if (copied == nullptr) {
+      return {};
+    }
+    const uint64_t h = Fnv1a64(copied, length);
+    text.is_external = true;
+    text.external = {copied, static_cast<uint32_t>(length), static_cast<uint32_t>(h),
+                     static_cast<uint32_t>(h >> 32)};
+    return {copied, length};
+  }
+  if (length > kInlineCapacity) {
+    std::size_t prefix = 0;
+    for (std::size_t cursor = 0; cursor < kInlineCapacity;) {
+      DecodeUtf8Next(str, length, cursor);
+      if (cursor > kInlineCapacity) {
+        break;
+      }
+      prefix = cursor;
+    }
+    length = prefix;
+    ++truncated_count;
+  }
+  text.text_len = static_cast<uint8_t>(length);
+  std::memcpy(text.text, str, length);
+  return {text.text, length};
 }
 
 }
 
-Canvas::Canvas(DisplayList& list, const Rect& viewport)
-    : list_(list), viewport_(viewport), clip_(viewport) {}
+Canvas::Canvas(DisplayList& list, const Rect& viewport, FrameArena* arena)
+    : list_(list), viewport_(viewport), clip_(viewport), arena_(arena) {}
+
+void Canvas::SetFrameArena(FrameArena* arena) { arena_ = arena; }
+FrameArena* Canvas::GetFrameArena() const { return arena_; }
+uint32_t Canvas::TruncatedTextCount() const { return truncated_text_count_; }
 
 void Canvas::SetLayer(uint8_t z_layer) { z_layer_ = z_layer; }
 uint8_t Canvas::Layer() const { return z_layer_; }
@@ -199,14 +238,14 @@ bool Canvas::PushCommand(DrawCmd cmd) {
   return list_.Push(cmd);
 }
 
-Rect Canvas::GeometryBounds(int left, int top, int right, int bottom) const {
+Rect Canvas::GeometryBounds(int64_t left, int64_t top, int64_t right, int64_t bottom) const {
   constexpr int kMin = std::numeric_limits<int16_t>::min();
   constexpr int kMax = std::numeric_limits<int16_t>::max();
   if (left < kMin || top < kMin || right - left > kMax || bottom - top > kMax) {
-    left = std::max<int>(left, viewport_.x);
-    top = std::max<int>(top, viewport_.y);
-    right = std::min(right, static_cast<int>(viewport_.x) + viewport_.width);
-    bottom = std::min(bottom, static_cast<int>(viewport_.y) + viewport_.height);
+    left = std::max<int64_t>(left, viewport_.x);
+    top = std::max<int64_t>(top, viewport_.y);
+    right = std::min<int64_t>(right, static_cast<int>(viewport_.x) + viewport_.width);
+    bottom = std::min<int64_t>(bottom, static_cast<int>(viewport_.y) + viewport_.height);
   }
   if (left >= right || top >= bottom || left > kMax || top > kMax) {
     return {};
@@ -311,12 +350,14 @@ bool Canvas::Text(uint32_t id, Point origin, const char* str, uint8_t scale, Col
   if (str == nullptr || scale == 0) {
     return false;
   }
-  const auto text = CopyText(origin, str, scale, nullptr);
-  if (text.text_len == 0) {
+  decltype(DrawCmd{}.payload.text) text{
+      .origin = origin, .scale = scale, .text_len = 0, .is_external = false, .text = {}};
+  const std::size_t length = CopyText(text, str, arena_, truncated_text_count_).size();
+  if (length == 0) {
     return false;
   }
-  const Rect bounds = GeometryBounds(origin.x, origin.y, origin.x + (text.text_len * 6 - 1) * scale,
-                                     origin.y + 7 * scale);
+  const int64_t width = (static_cast<int64_t>(length) * 6 - 1) * scale;
+  const Rect bounds = GeometryBounds(origin.x, origin.y, origin.x + width, origin.y + 7 * scale);
   DrawCmd cmd = MakeCommand(id, CmdType::kText, bounds, color, dirty_hint);
   std::construct_at(&cmd.payload.text, text);
   return !bounds.Empty() && PushCommand(cmd);
@@ -327,23 +368,28 @@ bool Canvas::Text(uint32_t id, Point origin, const char* str, const BitmapFont& 
   if (str == nullptr) {
     return false;
   }
-  const auto text = CopyText(origin, str, 1, &font);
+  decltype(DrawCmd{}.payload.text) text{
+      .origin = origin, .scale = 1, .text_len = 0, .is_external = false, .font = &font, .text = {}};
+  const std::string_view bytes = CopyText(text, str, arena_, truncated_text_count_);
 
-  int pen_x = origin.x;
+  int64_t pen_x = origin.x;
   const int baseline_y = origin.y + font.baseline;
-  int left = std::numeric_limits<int>::max();
-  int top = left;
-  int right = std::numeric_limits<int>::min();
-  int bottom = right;
-  for (std::size_t cursor = 0; cursor < text.text_len;) {
-    const auto placement =
-        font.PlaceGlyph(DecodeUtf8Next(text.text, text.text_len, cursor), pen_x, baseline_y);
+  int64_t left = std::numeric_limits<int64_t>::max();
+  int64_t right = std::numeric_limits<int64_t>::min();
+  int top = std::numeric_limits<int>::max();
+  int bottom = std::numeric_limits<int>::min();
+  for (std::size_t cursor = 0; cursor < bytes.size();) {
+    int advance = 0;
+    const auto placement = font.PlaceGlyph(DecodeUtf8Next(bytes.data(), bytes.size(), cursor),
+                                           advance, baseline_y);
     if (placement.glyph != nullptr) {
-      left = std::min(left, placement.x);
+      const int64_t x = pen_x + placement.x;
+      left = std::min(left, x);
       top = std::min(top, placement.y);
-      right = std::max(right, placement.x + placement.glyph->width);
+      right = std::max(right, x + placement.glyph->width);
       bottom = std::max(bottom, placement.y + placement.glyph->height);
     }
+    pen_x += advance;
   }
   if (left >= right) {
     return false;
@@ -379,6 +425,12 @@ bool Canvas::TextTtfN(uint32_t id, Point origin, const char* utf8, std::size_t l
   if (!font.Valid() || !std::isfinite(size_px) || size_px <= 0 || !ValidBlend(blend)) {
     return false;
   }
+  if (length != 0 && arena_ != nullptr) {
+    utf8 = arena_->CopyString(utf8, length);
+    if (utf8 == nullptr) {
+      return false;
+    }
+  }
   const uint16_t quantized = detail::QuantizeTtfSize(size_px);
   detail::TtfGlyphRun run(font, utf8, length, quantized * 0.25f, origin, trailing_ellipsis_dots);
   detail::TtfPlacement glyph;
@@ -401,11 +453,7 @@ bool Canvas::TextTtfN(uint32_t id, Point origin, const char* utf8, std::size_t l
   if (bounds.Empty()) {
     return true;
   }
-  uint64_t hash = 14695981039346656037ull;
-  for (std::size_t i = 0; i < length; ++i) {
-    hash = (hash ^ static_cast<uint8_t>(utf8[i])) * 1099511628211ull;
-  }
-  hash = (hash ^ trailing_ellipsis_dots) * 1099511628211ull;
+  const uint64_t hash = (Fnv1a64(utf8, length) ^ trailing_ellipsis_dots) * 1099511628211ull;
   DrawCmd cmd = MakeCommand(id, CmdType::kTtfText, bounds, color, dirty_hint);
   cmd.content_version = content_version;
   cmd.blend_mode = blend;

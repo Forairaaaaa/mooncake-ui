@@ -79,6 +79,7 @@ struct PageContext {
   const StyleHooks* styles = nullptr;
   uint8_t min_z_layer = 0;            // Bind from L2 LayerStack::MinInteractiveZLayer()
   KitStateStore* kit_state = nullptr; // Managed state store for Roller / NumberFlow
+  render::FrameArena* frame_arena = nullptr;
 };
 
 struct PageDiagnostics {
@@ -95,6 +96,7 @@ class PageBuilder {
   static constexpr std::size_t kMaxLayoutDepth = 16;
 
   explicit PageBuilder(const PageContext& context);
+  ~PageBuilder();
   const PageDiagnostics& Diagnostics() const;
   const Theme& CurrentTheme() const;
   const StyleHooks& CurrentStyles() const;
@@ -128,6 +130,8 @@ class PageBuilder {
   render::Rect CustomInteractive(const CustomInteractiveProps& props, Fn&& fn);  // fn(Canvas*, const CustomInteraction&)
 };
 ```
+
+`PageContext::frame_arena` temporarily binds the supplied arena to the canvas during the `PageBuilder` lifetime. The destructor restores the previous binding. A null `frame_arena` inherits the current canvas binding. `PageBuilder` is neither copyable nor movable. Keep the arena storage valid through the frame's final replay, including after the builder is destroyed.
 
 ---
 

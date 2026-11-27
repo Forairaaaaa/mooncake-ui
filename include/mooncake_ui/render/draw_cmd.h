@@ -74,8 +74,17 @@ struct DrawCmd {
       Point origin;
       uint8_t scale;
       uint8_t text_len;
-      char text[24];
+      bool is_external;
       const BitmapFont* font = nullptr;
+      union {
+        char text[24];
+        struct {
+          const char* ptr;
+          uint32_t len;
+          uint32_t hash_lo;
+          uint32_t hash_hi;
+        } external;
+      };
     } text;
 #if MCUI_RENDER_TTF
     struct {

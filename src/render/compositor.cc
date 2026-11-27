@@ -229,6 +229,12 @@ bool SourceOverlaps(const DrawCmd& cmd, ByteRange bytes) {
        bytes.Overlaps(cmd.alpha_mask->mask.ByteSpan()))) {
     return true;
   }
+  if (cmd.type == CmdType::kText && cmd.payload.text.is_external) {
+    const auto& text = cmd.payload.text.external;
+    if (bytes.Overlaps(RawBytes(text.ptr, text.len))) {
+      return true;
+    }
+  }
 #if MCUI_RENDER_VECTOR
   if (cmd.type == CmdType::kFillPath || cmd.type == CmdType::kStrokePath) {
     const auto& vector = cmd.payload.vector_path;

@@ -66,6 +66,7 @@ struct PageContext {
   const StyleHooks* styles = nullptr;
   uint8_t min_z_layer = 0;
   KitStateStore* kit_state = nullptr;
+  render::FrameArena* frame_arena = nullptr;
 };
 
 struct PageDiagnostics {
@@ -100,6 +101,12 @@ class PageBuilder {
   static constexpr std::size_t kMaxLayoutDepth = 16;
 
   explicit PageBuilder(const PageContext& context);
+  ~PageBuilder();
+
+  PageBuilder(const PageBuilder&) = delete;
+  PageBuilder& operator=(const PageBuilder&) = delete;
+  PageBuilder(PageBuilder&&) = delete;
+  PageBuilder& operator=(PageBuilder&&) = delete;
 
   const PageDiagnostics& Diagnostics() const;
   const Theme& CurrentTheme() const;
@@ -270,6 +277,8 @@ class PageBuilder {
                                  bool needs_slot = true, bool focusable = true);
 
   PageContext context_;
+  render::FrameArena* previous_arena_ = nullptr;
+  bool restore_arena_ = false;
   Theme theme_;
   StyleHooks styles_;
   PageDiagnostics diagnostics_{};

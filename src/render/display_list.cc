@@ -102,9 +102,17 @@ bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
     case CmdType::kText: {
       const auto& left = a.payload.text;
       const auto& right = b.payload.text;
+      if (!Equal(left.origin, right.origin) || left.scale != right.scale ||
+          left.font != right.font || left.is_external != right.is_external) {
+        return false;
+      }
+      if (left.is_external) {
+        return left.external.len == right.external.len &&
+               left.external.hash_lo == right.external.hash_lo &&
+               left.external.hash_hi == right.external.hash_hi;
+      }
       const auto length = std::min<std::size_t>(left.text_len, sizeof(left.text));
-      return Equal(left.origin, right.origin) && left.scale == right.scale &&
-             left.text_len == right.text_len && left.font == right.font &&
+      return left.text_len == right.text_len &&
              std::memcmp(left.text, right.text, length) == 0;
     }
 #if MCUI_RENDER_TTF

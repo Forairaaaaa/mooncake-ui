@@ -15,6 +15,9 @@ struct M5GfxBackendConfig {
   bool use_dma = true;
   bool byte_swap_565 = true;  // true selects PixelFormat::kRgb565Swapped
   const render::IMaskSpanProvider* mask = nullptr;
+  uint16_t* dma_staging_pixels = nullptr;
+  std::size_t dma_staging_capacity_px = 0;
+  uint16_t* dma_staging_pixels_alt = nullptr;
 };
 
 template <LgfxDisplayLike Device>
@@ -31,7 +34,9 @@ class M5GfxBackend : public render::IDisplayBackend {
 ```
 
 > **Performance & Integration Notes**:
-> * `M5GfxBackend` is a safe generic adapter: it waits for DMA at the start of `Present()` and at `EndFrame()`, and does not wire hardware TE sync.
+> * Contiguous RGB565 input is sent directly. For strided input, a DMA-capable device with `use_dma` enabled packs up to `dma_staging_capacity_px / width` rows per transfer when the primary staging buffer fits at least one row. Otherwise it sends rows synchronously.
+> * Supply DMA-accessible staging storage with `dma_staging_capacity_px` pixels in each buffer. Keep it separate from render surfaces and available through `EndFrame()`. An optional, separate alternate buffer lets CPU packing overlap the previous DMA transfer. A null alternate or an alternate equal to the primary uses a single buffer.
+> * Each DMA dispatch waits for the previous transfer. The backend also waits before overwriting staging storage used by an in-flight transfer. `WaitSurfaceReady()` waits when the given surface starts at the active DMA buffer, and `EndFrame()` always finishes pending DMA.
 > * For high-FPS QSPI/AMOLED panels, implement a host-side `IDisplayBackend` that disables the panel PSRAM framebuffer, uses dual internal-SRAM DMA strips, waits in `WaitSurfaceReady()` only when reusing an in-flight slot, and optionally integrates TE sync and trailing-DMA deferral (verifying slot reuse, idle poll, next-frame start, and teardown flush paths).
 > * Keep panel bus, render target strips, and static opaque assets aligned on `PixelFormat::kRgb565Swapped`.
 

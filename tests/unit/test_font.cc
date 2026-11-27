@@ -1,10 +1,14 @@
 #include <array>
 #include <cstddef>
+#include <cstring>
 #include <iostream>
+#include <string_view>
 #include <type_traits>
 
 #include "mooncake_ui/render/canvas.h"
+#include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/font.h"
+#include "mooncake_ui/render/frame_arena.h"
 #include "mooncake_ui/render/software_rasterizer.h"
 
 namespace {
@@ -20,6 +24,10 @@ using namespace mcui::render;
   } while (false)
 
 static_assert(std::is_trivially_copyable_v<DrawCmd>);
+static_assert(sizeof(DrawCmd{}.payload.text.text) == 24);
+#if !MCUI_RENDER_VECTOR && !MCUI_RENDER_EFFECTS && !MCUI_RENDER_TTF
+static_assert(sizeof(DrawCmd) == (sizeof(void*) == 8 ? 120 : 104));
+#endif
 
 constexpr Rect kScreen{0, 0, 16, 12};
 constexpr Color kWhite = Color::FromHex(0xffffff);
@@ -145,9 +153,146 @@ bool PreservesBuiltInGlyph() {
   return true;
 }
 
+bool TruncatesAtUtf8Boundaries() {
+  struct Case {
+    const char* text;
+    std::size_t retained;
+  };
+  constexpr Case kCases[]{
+      {"123456789012345678901234", 24},
+      {"12345678901234567890123\xc2\xa2!", 23},
+      {"1234567890123456789012\xe7\x95\x8c!", 22},
+      {"123456789012345678901\xf0\x9f\x8c\x99!", 21},
+      {"123456789012345678901\xe7\x95\x8c!", 24},
+      {"12345678901234567890123\xed\xa0\x80!", 24},
+      {"12345678901234567890123\x80!", 24},
+  };
+  DrawCmd command[1]{};
+  DisplayList list(command, std::size(command));
+  Canvas canvas(list, {0, 0, 160, 12});
+  uint32_t truncated = 0;
+  for (const auto& test : kCases) {
+    const bool shortened = std::strlen(test.text) > 24;
+    for (bool bitmap : {false, true}) {
+      list.Clear();
+      CHECK(bitmap ? canvas.Text(1, {}, test.text, kFont, kWhite)
+                   : canvas.Text(1, {}, test.text, 1, kWhite));
+      const auto& stored = command[0].payload.text;
+      CHECK(!stored.is_external && stored.text_len == test.retained);
+      CHECK(std::memcmp(stored.text, test.text, test.retained) == 0);
+      truncated += shortened;
+      CHECK(canvas.TruncatedTextCount() == truncated);
+    }
+  }
+  return true;
+}
+
+class TextBackend final : public IDisplayBackend {
+ public:
+  static constexpr Rect kView{0, 0, 160, 12};
+
+  DisplayCaps Caps() const override { return {.width = kView.width, .height = kView.height}; }
+  void Present(const Rect&, const Surface&) override { ++presents; }
+
+  int presents = 0;
+};
+
+bool OwnsLongTextAcrossFrames(bool bitmap) {
+  constexpr Rect kView = TextBackend::kView;
+  constexpr char kText[] = "                        A";
+  constexpr std::size_t kLength = sizeof(kText) - 1;
+  constexpr Point kOrigin{0, 1};
+  DrawCmd commands[1]{};
+  DrawCmd history[1]{};
+  uint16_t pixels[kView.Area()]{};
+  uint16_t storage[64]{};
+  FrameArena arena(storage, sizeof(storage));
+  DisplayList list(commands, std::size(commands));
+  Canvas canvas(list, kView, &arena);
+  SoftwareRasterizer rasterizer;
+  TextBackend backend;
+  Compositor compositor(backend, rasterizer,
+                        {.primary_surface = {pixels, kView.width, kView.height, kView.width},
+                         .prev_cmd_storage = history,
+                         .prev_cmd_capacity = std::size(history)});
+  const auto record = [&](const char* text) {
+    return bitmap ? canvas.Text(1, kOrigin, text, kFont, kWhite)
+                  : canvas.Text(1, kOrigin, text, 1, kWhite);
+  };
+
+  CHECK(canvas.GetFrameArena() == &arena && record("123456789012345678901234"));
+  CHECK(!commands[0].payload.text.is_external && arena.UsedBytes() == 0);
+  list.Clear();
+  {
+    auto buffer = std::to_array(kText);
+    CHECK(record(buffer.data()));
+    CHECK(commands[0].payload.text.external.ptr != buffer.data());
+    buffer.fill('X');
+  }
+  const auto& text = commands[0].payload.text;
+  CHECK(text.is_external && text.text_len == 0 && text.external.len == kLength);
+  CHECK(text.external.ptr == reinterpret_cast<const char*>(storage));
+  CHECK(std::string_view(text.external.ptr) == kText && arena.UsedBytes() == sizeof(kText));
+  CHECK(commands[0].bounds.width == (bitmap ? 49 : 149) && canvas.TruncatedTextCount() == 0);
+  CHECK(RenderToSurface(rasterizer, {storage, 13, 1, 13}, list, {}) ==
+        RenderStatus::kInvalidConfig);
+  CHECK(std::string_view(text.external.ptr) == kText);
+  CHECK(compositor.RenderFrame(list).status == RenderStatus::kOk && backend.presents == 1);
+  CHECK(pixels[bitmap ? 5 * kView.width + 48 : kView.width + 145] == kWhite.ToRgb565());
+
+  constexpr uint32_t kHashLo = 0xe7bbd30c;
+  constexpr uint32_t kHashHi = 0x605f59d2;
+  CHECK(text.external.hash_lo == kHashLo && text.external.hash_hi == kHashHi);
+  DrawCmd candidate = commands[0];
+  candidate.payload.text.external.ptr = nullptr;
+  CHECK(DrawCmdContentEquals(commands[0], candidate));
+  candidate.payload.text.external.hash_lo ^= 1;
+  CHECK(!DrawCmdContentEquals(commands[0], candidate));
+  candidate.payload.text.external.hash_lo = kHashLo;
+  candidate.payload.text.external.hash_hi ^= 1;
+  CHECK(!DrawCmdContentEquals(commands[0], candidate));
+  candidate.payload.text.external.hash_hi = kHashHi;
+  ++candidate.payload.text.external.len;
+  CHECK(!DrawCmdContentEquals(commands[0], candidate));
+
+  arena.Reset();
+  list.Clear();
+  auto overwrite = std::to_array(kText);
+  overwrite.fill('X');
+  CHECK(arena.CopyString(overwrite.data(), kLength) == history[0].payload.text.external.ptr);
+  CHECK(record(kText));
+  CHECK(text.external.ptr != history[0].payload.text.external.ptr);
+  CHECK(text.external.hash_lo == kHashLo && text.external.hash_hi == kHashHi);
+  const auto idle = compositor.RenderFrame(list);
+  CHECK(idle.status == RenderStatus::kIdle && idle.dirty_rect_count == 0 &&
+        idle.dirty_pixels == 0 && backend.presents == 1);
+
+  arena.Reset();
+  list.Clear();
+  auto changed = std::to_array(kText);
+  changed[kLength - 1] = 'B';
+  CHECK(record(changed.data()));
+  CHECK(text.external.hash_lo != kHashLo &&
+        compositor.RenderFrame(list).status == RenderStatus::kOk);
+  CHECK(backend.presents == 2);
+
+  FrameArena invalid;
+  char too_small[kLength]{};
+  FrameArena exhausted(too_small, sizeof(too_small));
+  list.Clear();
+  for (auto* selected : {&invalid, &exhausted}) {
+    canvas.SetFrameArena(selected);
+    CHECK(!record(kText) && list.Count() == 0 && selected->UsedBytes() == 0);
+  }
+  canvas.SetFrameArena(nullptr);
+  CHECK(record(kText) && !text.is_external && canvas.TruncatedTextCount() == 1);
+  return true;
+}
+
 }
 
 bool RunTests() {
   return DecodesUtf8() && MeasuresAndDrawsOneBit() && BlendsFourBitAndSkipsMalformedBitmaps() &&
-         PreservesBuiltInGlyph();
+         PreservesBuiltInGlyph() && TruncatesAtUtf8Boundaries() &&
+         OwnsLongTextAcrossFrames(false) && OwnsLongTextAcrossFrames(true);
 }

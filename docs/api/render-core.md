@@ -241,7 +241,10 @@ class Canvas {
   static constexpr std::size_t kMaxClipStackDepth = 8;
   static constexpr std::size_t kMaxTransformStackDepth = 8;
 
-  Canvas(DisplayList& list, const Rect& viewport);
+  Canvas(DisplayList& list, const Rect& viewport, FrameArena* arena = nullptr);
+  void SetFrameArena(FrameArena* arena);
+  FrameArena* GetFrameArena() const;
+  uint32_t TruncatedTextCount() const;
 
   // Layer, clip, transform, quality, and alpha-mask state
   void SetLayer(uint8_t z_layer);
@@ -312,9 +315,13 @@ class Canvas {
 > 2. **`Canvas::PushTransform` Scope Matrix**:
 >    * **Transform-aware**: `BlitSurface`, `BlitSubSurface`, `BlitTransform`, `BlitNineSlice`, `AlphaMaskTransform`, `FillPath`/`StrokePath`, and `CustomPixelPass` bounds.
 >    * **Screen-space (not transformed)**: `Clear`, `FillRect`, `RoundRect`, `Line`, `Arc`, `Text`, `TextTtf`/`TextTtfN`, `Blit`, `AlphaMask`, clip rects, and `AlphaMaskDesc::origin`.
-> 3. **24-Byte Inline Limit on `Canvas::Text`**: Single `Canvas::Text` commands store up to 24 UTF-8 bytes inline. Use `DrawBitmapTextLayout` for longer strings, wrapping, alignment, or ellipsis.
+> 3. **Text recording**. `Canvas::Text` stores up to 24 bytes inline. Without an arena, longer text is truncated at a UTF-8 code point boundary and increments the canvas's cumulative `TruncatedTextCount()`. With an arena, longer text is copied in full. `DrawBitmapTextLayout` handles wrapping, alignment, and ellipsis.
 > 4. **In-Place Buffer Updates**: Increment `content_version` whenever mutating a `SurfaceView` in place so `DirtyTracker` invalidates the command.
 > 5. **Paired `ClipGuard`**: Always pair `EnterClipScope` with `ExitClipScope` to restore clip, transform, layer, quality, and alpha-mask state.
+
+With an arena bound, `TextTtf` and `TextTtfN` copy all input bytes for non-empty runs, so the caller can reuse the input buffer immediately after recording. Without an arena, those methods borrow the input through the last replay. A zero-length `TextTtfN` run can draw its trailing ellipsis without allocating arena storage.
+
+Recording returns `false` when a required arena copy fails. Keep copied strings alive until the final replay of the frame, then reset the arena before recording the next frame. The dirty tracker compares the length and recorded hash of external strings, so resetting the arena between frames preserves idle detection for unchanged text.
 
 When the absolute start-to-end angle difference is less than one turn, `Canvas::Arc` intersects the swept sector bounds, padded by two pixels for antialiasing, with the full-circle bounds. Full turns and empty intersections retain the full-circle bounds. The tighter bounds preserve the pixels of the recorded `kSrcOver` command, including when an `AlphaMaskDesc` or `IMaskSpanProvider` is active. If you use `DisplayList::MutableData()` to switch an arc with an `AlphaMaskDesc` to `kSrc`, `kDstIn`, or `kSrcIn`, set `DrawCmd::bounds` to the intended clearing region as part of that edit.
 

@@ -675,7 +675,10 @@ void DrawText(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
   if (text.scale == 0) {
     return;
   }
-  const int length = std::min<int>(text.text_len, sizeof(text.text));
+  const char* bytes = text.is_external ? text.external.ptr : text.text;
+  const std::size_t length = text.is_external
+                                 ? text.external.len
+                                 : std::min<std::size_t>(text.text_len, sizeof(text.text));
   DrawShape(area, cmd.color, [&](int x, int y) {
     const int dx = x - text.origin.x;
     const int dy = y - text.origin.y;
@@ -686,10 +689,10 @@ void DrawText(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
     const int column = dx / text.scale;
     const int letter = column / kGlyphAdvance;
     const int bit = column % kGlyphAdvance;
-    if (row >= kGlyphHeight || letter >= length || bit >= kGlyphWidth) {
+    if (row >= kGlyphHeight || static_cast<std::size_t>(letter) >= length || bit >= kGlyphWidth) {
       return false;
     }
-    const unsigned char ch = static_cast<unsigned char>(text.text[letter]);
+    const unsigned char ch = static_cast<unsigned char>(bytes[letter]);
     const uint8_t glyph_row = kGlyphs[(ch >= ' ' && ch <= '~' ? ch : '?') - ' '][row];
     return (glyph_row & (1 << (kGlyphWidth - 1 - bit))) != 0;
   });
@@ -1715,12 +1718,16 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
         }
         const BitmapFont& font = *text.font;
         const auto bpp = static_cast<uint8_t>(font.bpp);
-        const std::size_t length = std::min<std::size_t>(text.text_len, sizeof(text.text));
+        const char* bytes = text.is_external ? text.external.ptr : text.text;
+        const std::size_t length = text.is_external
+                                       ? text.external.len
+                                       : std::min<std::size_t>(text.text_len, sizeof(text.text));
         const int baseline_y = text.origin.y + font.baseline;
         int pen_x = text.origin.x;
-        for (std::size_t cursor = 0; cursor < length;) {
+        for (std::size_t cursor = 0;
+             cursor < length && pen_x + std::numeric_limits<int8_t>::min() < clip.Right();) {
           const auto placement =
-              font.PlaceGlyph(DecodeUtf8Next(text.text, length, cursor), pen_x, baseline_y);
+              font.PlaceGlyph(DecodeUtf8Next(bytes, length, cursor), pen_x, baseline_y);
           if (placement.glyph == nullptr) {
             continue;
           }

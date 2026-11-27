@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -8,6 +9,7 @@
 #include "fixtures/media_ttf.h"
 #include "mooncake_ui/render/canvas.h"
 #include "mooncake_ui/render/compositor.h"
+#include "mooncake_ui/render/frame_arena.h"
 #include "mooncake_ui/render/software_rasterizer.h"
 #include "mooncake_ui/render/text_layout.h"
 #include "mooncake_ui/render/ttf.h"
@@ -297,6 +299,59 @@ bool LayoutUsesSizedRunsAndPinsEllipsis() {
   return true;
 }
 
+bool ArenaOwnsTtfStackText() {
+  TtfFont font;
+  CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 19));
+  char storage[6]{};
+  FrameArena arena(storage, sizeof(storage));
+  Fixture<8> owned, reference;
+  owned.canvas.SetFrameArena(&arena);
+  {
+    char text[64];
+    CHECK(std::snprintf(text, sizeof(text), "%s", "AB") == 2);
+    CHECK(owned.canvas.TextTtf(1, {0, 0}, text, font, 20, kInk));
+    CHECK(std::snprintf(text, sizeof(text), "%s", "CDXX") == 4);
+    CHECK(owned.canvas.TextTtfN(2, {0, 24}, text, 2, font, 20, kInk, 0, BlendMode::kSrcOver,
+                                false, {}, 3));
+    std::memset(text, 'X', sizeof(text));
+  }
+  CHECK(owned.commands[0].payload.ttf_text.utf8 == storage);
+  CHECK(owned.commands[1].payload.ttf_text.utf8 == storage + 3);
+  CHECK(std::memcmp(storage, "AB\0CD\0", sizeof(storage)) == 0 && arena.RemainingBytes() == 0);
+  CHECK(!owned.canvas.TextTtf(3, {0, 48}, "A", font, 20, kInk));
+  CHECK(!owned.canvas.TextTtfN(3, {0, 48}, "A", 1, font, 20, kInk));
+  CHECK(owned.list.Count() == 2);
+  CHECK(owned.canvas.TextTtfN(3, {0, 48}, nullptr, 0, font, 20, kInk, 0, BlendMode::kSrcOver,
+                              false, {}, 3));
+  CHECK(owned.list.Count() == 3 && arena.RemainingBytes() == 0);
+
+  CHECK(reference.canvas.TextTtf(1, {0, 0}, "AB", font, 20, kInk));
+  CHECK(reference.canvas.TextTtf(2, {0, 24}, "CD...", font, 20, kInk));
+  CHECK(reference.canvas.TextTtf(3, {0, 48}, "...", font, 20, kInk));
+  uint16_t owned_pixels[kScreen.Area()]{};
+  uint16_t reference_pixels[kScreen.Area()]{};
+  const Surface target{owned_pixels, kScreen.width, kScreen.height, kScreen.width};
+  const Surface expected{reference_pixels, kScreen.width, kScreen.height, kScreen.width};
+  Backend backend(PixelFormat::kRgb565);
+  Compositor compositor(backend, owned.rasterizer,
+                        {.primary_surface = target,
+                         .prev_cmd_storage = owned.history,
+                         .prev_cmd_capacity = std::size(owned.history)});
+  CHECK(compositor.RenderFrame(owned.list).status == RenderStatus::kOk);
+  CHECK(RenderToSurface(reference.rasterizer, expected, reference.list, kTransparent) ==
+        RenderStatus::kOk);
+  CHECK(std::memcmp(owned_pixels, reference_pixels, sizeof(owned_pixels)) == 0);
+  CHECK(std::any_of(std::begin(owned_pixels), std::end(owned_pixels),
+                    [](auto pixel) { return pixel != 0; }));
+
+  FrameArena invalid;
+  owned.canvas.SetFrameArena(&invalid);
+  owned.list.Clear();
+  CHECK(!owned.canvas.TextTtf(1, {}, "A", font, 20, kInk));
+  CHECK(!owned.canvas.TextTtfN(1, {}, "A", 1, font, 20, kInk) && owned.list.Count() == 0);
+  return true;
+}
+
 bool MovingMaskMatchesTtfCompositors() {
   TtfFont font;
   CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 32));
@@ -375,7 +430,8 @@ bool ExportsGlyphPath() {
 bool RunTests() {
   return LoadsAndMeasuresFonts() && MatchesDirectAndStrip() && SrcLeavesUncoveredPixels() &&
          PreflightFailureAndRetry() && LruAndHistoricalViews() &&
-         LayoutUsesSizedRunsAndPinsEllipsis() && MovingMaskMatchesTtfCompositors()
+         LayoutUsesSizedRunsAndPinsEllipsis() && ArenaOwnsTtfStackText() &&
+         MovingMaskMatchesTtfCompositors()
 #if MCUI_RENDER_VECTOR
          && ExportsGlyphPath()
 #endif

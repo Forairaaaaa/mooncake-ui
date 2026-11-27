@@ -153,8 +153,19 @@ PageBuilder::PageBuilder(const PageContext& context)
     : context_(context),
       theme_(context.theme == nullptr ? DefaultDarkTheme() : *context.theme),
       styles_(context.styles == nullptr ? StyleHooks{} : *context.styles) {
+  if (context_.canvas != nullptr && context_.frame_arena != nullptr) {
+    previous_arena_ = context_.canvas->GetFrameArena();
+    context_.canvas->SetFrameArena(context_.frame_arena);
+    restore_arena_ = true;
+  }
   const Rect& view = context.viewport;
   PushLayout(Layout::kVertical, {view.x, view.y, view.width, view.height}, theme_.gap, 0);
+}
+
+PageBuilder::~PageBuilder() {
+  if (restore_arena_) {
+    context_.canvas->SetFrameArena(previous_arena_);
+  }
 }
 
 const PageDiagnostics& PageBuilder::Diagnostics() const { return diagnostics_; }
