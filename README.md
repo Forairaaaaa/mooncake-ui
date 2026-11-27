@@ -4,6 +4,32 @@ English | [中文](README.zh-CN.md)
 
 An AI-native, agent-ready C++20 graphics and UI toolkit for embedded systems.
 
+## Explore with an AI agent
+
+**TL;DR**
+
+```text
+Read [https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md](https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md).
+In under 200 words, explain what MooncakeUI is, how its three layers (L1 render, L2 core, L3 kit) differ, and when to use each layer. Use only what the document says, and say so when something is not covered.
+```
+
+*Paste into any AI agent that can read URLs.*
+
+**Evaluate on your project**
+
+```text
+Read [https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md](https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md) and [https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md](https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md).
+Then inspect this project's display driver, memory budget, and UI screens. Identify the top 3 places where MooncakeUI would simplify the code or reduce overhead, specify which layer (L1 only, L2+L1, or L3) fits each, and sketch the smallest screen using only documented APIs. Do not edit any files.
+```
+
+*Paste into a coding agent open in your repo.*
+
+Install the bundled [`mooncake-ui`](skills/mooncake-ui/SKILL.md) skill:
+
+```sh
+npx skills add Forairaaaaa/mooncake-ui --skill mooncake-ui
+```
+
 ## Highlights
 
 * **Three independent layers**: Use the rendering layer, interaction core, or declarative widget kit independently without locking into a host app architecture; zero implicit heap allocation on hot paths avoids both raw GFX boilerplate and heavy framework overhead.
@@ -14,14 +40,6 @@ An AI-native, agent-ready C++20 graphics and UI toolkit for embedded systems.
 * **Host simulation and diagnostics**: Zero-dependency headless simulator exporting rendered PNGs, dirty-rect overlays, and JSON diagnostics alongside a browser WASM workbench for off-device verification and tuning.
 * **Agent-ready skills**: Ships with the cross-agent [`mooncake-ui`](skills/mooncake-ui/SKILL.md) skill covering hardware/accelerator integration, layer selection, performance tuning, rendering techniques, simulation, and visual review workflows with third-party skills like `$impeccable`.
 * **Multi-ecosystem and permissive licensing**: Supports CMake, ESP-IDF, and PlatformIO under permissive open-source licenses across the library and bundled dependencies.
-
-## Quick Start with AI Agents
-
-Install the bundled [`mooncake-ui`](skills/mooncake-ui/SKILL.md) skill:
-
-```sh
-npx skills add Forairaaaaa/mooncake-ui --skill mooncake-ui
-```
 
 ## Documentation
 
