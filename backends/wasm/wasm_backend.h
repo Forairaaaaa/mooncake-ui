@@ -61,7 +61,8 @@ class WasmBackend : public render::IDisplayBackend {
   std::size_t RgbaByteCount() const;
   std::size_t LastFrameDirtyRectCount() const;
   const render::Rect* LastFrameDirtyRects() const;
-  std::string ExportStatsJson(const render::FrameStats& stats) const;
+  std::string ExportStatsJson(const render::FrameStats& stats,
+                              uint32_t ignored_transform_cmds = 0) const;
 
   ChannelBus& Channels();
   const ChannelBus& Channels() const;

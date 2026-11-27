@@ -173,7 +173,8 @@ std::size_t WasmBackend::LastFrameDirtyRectCount() const { return dirty_rect_cou
 
 const Rect* WasmBackend::LastFrameDirtyRects() const { return dirty_rects_.data(); }
 
-std::string WasmBackend::ExportStatsJson(const FrameStats& stats) const {
+std::string WasmBackend::ExportStatsJson(const FrameStats& stats,
+                                        uint32_t ignored_transform_cmds) const {
   std::ostringstream json;
   json.imbue(std::locale::classic());
   const std::size_t pixel_count = rgba_bytes_ / 4;
@@ -183,7 +184,8 @@ std::string WasmBackend::ExportStatsJson(const FrameStats& stats) const {
        << ",\"cmd_count\":" << stats.cmd_count << ",\"dirty_rect_count\":" << stats.dirty_rect_count
        << ",\"dirty_pixels\":" << stats.dirty_pixels << ",\"dirty_pixel_ratio\":" << ratio
        << ",\"culled_cmds\":" << stats.culled_cmds << ",\"full_frame\":" << std::boolalpha
-       << stats.full_frame << ",\"dirty_rects\":[";
+       << stats.full_frame << ",\"ignored_transform_cmds\":" << ignored_transform_cmds
+       << ",\"dirty_rects\":[";
   for (std::size_t i = 0; i < dirty_rect_count_; ++i) {
     const Rect& rect = dirty_rects_[i];
     if (i != 0) {

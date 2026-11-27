@@ -87,8 +87,12 @@ bool ConvertsBothFormatsWithMaskAndStride() {
 
     const auto json = backend.ExportStatsJson({7, 1, 5, 2, false});
     CHECK(json == R"({"width":4,"height":2,"cmd_count":7,"dirty_rect_count":1,"dirty_pixels":5,)"
-                  R"("dirty_pixel_ratio":0.625,"culled_cmds":2,"full_frame":false,"dirty_rects":[)"
+                  R"("dirty_pixel_ratio":0.625,"culled_cmds":2,"full_frame":false,)"
+                  R"("ignored_transform_cmds":0,"dirty_rects":[)"
                   R"({"x":0,"y":0,"width":3,"height":2}]})");
+    CHECK(backend.ExportStatsJson({7, 1, 5, 2, true}, 12).find(
+              R"("full_frame":true,"ignored_transform_cmds":12,"dirty_rects":[)") !=
+          std::string::npos);
     backend.BeginFrame({});
     CHECK(backend.LastFrameDirtyRectCount() == 0);
     CHECK(Pixel(backend, 2, 0) == Rgba{0, 0, 255, 255});

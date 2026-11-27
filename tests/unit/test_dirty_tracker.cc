@@ -1,6 +1,9 @@
 #include <array>
 #include <iostream>
+#include <limits>
+#include <utility>
 
+#include "mooncake_ui/render/canvas.h"
 #include "mooncake_ui/render/dirty_tracker.h"
 #include "mooncake_ui/render/surface.h"
 
@@ -73,6 +76,281 @@ bool DisplayListRejectsInvalidPushes() {
   CHECK(list.Count() == 0 && list.Push(cmd));
   DisplayList missing(nullptr, 4);
   CHECK(!missing.Push(cmd));
+  return true;
+}
+
+bool IndexedDisplayListProbesAndFallsBack() {
+  static_assert(DisplayList::RecommendedIndexCapacity(0) == 0);
+  static_assert(DisplayList::RecommendedIndexCapacity(1) == 4);
+  static_assert(DisplayList::RecommendedIndexCapacity(256) == 512);
+  static_assert(DisplayList::RecommendedIndexCapacity(std::numeric_limits<std::size_t>::max()) ==
+                std::numeric_limits<std::size_t>::max() / 2 + 1);
+  static_assert(StaticDisplayList<5>::kIndexCapacity == 16);
+  DrawCmd indexed_commands[4]{}, linear_commands[4]{};
+  std::array<int32_t, 8> slots;
+  slots.fill(17);
+  DisplayList indexed(indexed_commands, 4, slots.data(), slots.size());
+  DisplayList linear(linear_commands, 4);
+  CHECK(indexed.HasIndex() && !linear.HasIndex());
+  CHECK((slots == std::array<int32_t, 8>{-1, -1, -1, -1, -1, -1, -1, -1}));
+  for (uint32_t id : {0u, 1u, 4u, 1u, UINT32_MAX, 5u}) {
+    CHECK(indexed.TryPush(Fill(id, {1, 2, 3, 4})) == linear.TryPush(Fill(id, {1, 2, 3, 4})));
+    for (uint32_t key : {0u, 1u, 4u, 5u, UINT32_MAX}) {
+      CHECK(indexed.FindIndexById(key) == linear.FindIndexById(key));
+      const DrawCmd* found = indexed.FindById(key);
+      CHECK(found == nullptr ? linear.FindById(key) == nullptr : found->id == key);
+    }
+  }
+  CHECK(slots[0] == 0 && slots[1] == 1 && slots[2] == 2);
+  indexed.Clear();
+  CHECK((slots == std::array<int32_t, 8>{-1, -1, -1, -1, -1, -1, -1, -1}));
+  CHECK(indexed.FindIndexById(1) == -1 && indexed.Push(Fill(1, {})));
+  indexed.Clear();
+
+  slots.fill(99);
+  for (const std::size_t invalid_capacity : {0u, 1u, 2u, 4u, 6u}) {
+    DisplayList fallback(indexed_commands, 4, slots.data(), invalid_capacity);
+    CHECK(!fallback.HasIndex() && fallback.Push(Fill(3, {})) &&
+          fallback.FindIndexById(3) == 0 && fallback.FindIndexById(7) == -1);
+    fallback.Clear();
+  }
+  CHECK((slots == std::array<int32_t, 8>{99, 99, 99, 99, 99, 99, 99, 99}));
+  CHECK(!DisplayList(nullptr, 4, slots.data(), slots.size()).HasIndex());
+  CHECK(!DisplayList(indexed_commands, 0, slots.data(), slots.size()).HasIndex());
+  CHECK(!DisplayList(indexed_commands, 4, nullptr, slots.size()).HasIndex());
+  StaticDisplayList<0> empty;
+  CHECK(!empty.List().HasIndex() && !empty.List().Push(Fill(3, {})));
+  return true;
+}
+
+bool IndexedDisplayListTransfersBorrow() {
+  DrawCmd source_storage[4]{}, other_storage[2]{};
+  int32_t source_slots[8]{}, other_slots[4]{};
+  DisplayList source(source_storage, 4, source_slots, 8);
+  DrawCmd command = Fill(21, {});
+  CHECK(source.Push(command));
+
+  DisplayList copy(source);
+  CHECK(!copy.HasIndex() && copy.Data() == source.Data() && copy.Capacity() == 4 &&
+        copy.Count() == 1 && copy.FindIndexById(21) == 0);
+  copy.Clear();
+  CHECK(source.FindIndexById(21) == 0);
+  DisplayList assigned(other_storage, 2, other_slots, 4);
+  assigned = source;
+  CHECK(!assigned.HasIndex() && assigned.FindIndexById(21) == 0);
+  assigned.Clear();
+  DisplayList& same = source;
+  source = same;
+  CHECK(source.HasIndex() && source.FindIndexById(21) == 0);
+
+  DisplayList moved(std::move(source));
+  CHECK(moved.HasIndex() && moved.FindIndexById(21) == 0 && moved.Data() == source_storage);
+  CHECK(!source.HasIndex() && source.Data() == nullptr && source.Count() == 0 &&
+        source.Capacity() == 0);
+  DisplayList next(other_storage, 2, other_slots, 4);
+  CHECK(next.Push(Fill(17, {})));
+  next = std::move(moved);
+  CHECK(next.HasIndex() && next.FindIndexById(21) == 0 && next.FindById(17) == nullptr);
+  CHECK(!moved.HasIndex() && moved.Data() == nullptr && moved.Count() == 0 &&
+        moved.Capacity() == 0);
+  DisplayList& same_next = next;
+  next = std::move(same_next);
+  CHECK(next.HasIndex() && next.FindIndexById(21) == 0 && next.Data() == source_storage);
+
+  DisplayList other(other_storage, 2, other_slots, 4);
+  CHECK(other.Push(Fill(17, {})));
+  next.Swap(other);
+  CHECK(next.HasIndex() && next.Data() == other_storage && next.Capacity() == 2 &&
+        next.FindIndexById(17) == 0 && next.FindById(21) == nullptr);
+  CHECK(other.HasIndex() && other.Data() == source_storage && other.Capacity() == 4 &&
+        other.FindIndexById(21) == 0 && other.FindById(17) == nullptr);
+  next.Clear();
+  CHECK(other.FindIndexById(21) == 0);
+  other.Swap(copy);
+  CHECK(!other.HasIndex() && other.Count() == 0 && copy.HasIndex() &&
+        copy.FindIndexById(21) == 0);
+  return true;
+}
+
+bool NineSliceAppendKeepsIndexAndRejectsDuplicates() {
+  StaticDisplayList<12> indexed;
+  DrawCmd linear_storage[12]{};
+  DisplayList linear(linear_storage, 12);
+  const uint16_t image[9]{};
+  const SurfaceView src = SurfaceView::FromRgb565(image, 3, 3, 3);
+  constexpr Rect kDst{10, 12, 12, 9};
+  for (DisplayList* list : {&indexed.List(), &linear}) {
+    Canvas canvas(*list, {0, 0, 100, 80});
+    CHECK(canvas.FillRect(15, {0, 0, 2, 2}, {}));
+    CHECK(!canvas.BlitNineSlice(10, src, {0, 0, 3, 3}, {1, 1, 1, 1}, kDst));
+    CHECK(list->Count() == 1 && list->FindIndexById(10) == -1);
+    CHECK(canvas.BlitNineSlice(20, src, {0, 0, 3, 3}, {1, 1, 1, 1}, kDst));
+    CHECK(list->Count() == 10 && list->TryPush(Fill(26, {})) == PushStatus::kDuplicateId);
+    CHECK(!canvas.BlitNineSlice(40, src, {0, 0, 3, 3}, {1, 1, 1, 1}, kDst));
+    CHECK(list->Count() == 10 && list->FindIndexById(40) == -1);
+  }
+  for (uint32_t id = 10; id < 32; ++id) {
+    CHECK(indexed.List().FindIndexById(id) == linear.FindIndexById(id));
+  }
+  indexed.List().Swap(linear);
+  CHECK(!indexed.List().HasIndex() && linear.HasIndex());
+  for (std::size_t i = 0; i < linear.Count(); ++i) {
+    CHECK(linear.FindById(linear.Data()[i].id) == linear.Data() + i);
+  }
+  return true;
+}
+
+DirtyResult BruteChanges(const DisplayList& prev, const DisplayList& curr, DisplayCaps caps) {
+  const auto lookup = [](const DisplayList& list, uint32_t id) {
+    for (std::size_t i = 0; i < list.Count(); ++i) {
+      if (list.Data()[i].id == id) {
+        return i;
+      }
+    }
+    return list.Count();
+  };
+  DirtyTracker reference(kSeparate);
+  for (std::size_t i = 0; i < curr.Count(); ++i) {
+    const DrawCmd& cmd = curr.Data()[i];
+    const auto old = lookup(prev, cmd.id);
+    if (old == prev.Count()) {
+      reference.Invalidate(cmd.bounds);
+    } else if (prev.Data()[old].z_layer != cmd.z_layer) {
+      reference.Invalidate(prev.Data()[old].bounds);
+      reference.Invalidate(cmd.bounds);
+    }
+  }
+  for (std::size_t i = 0; i < prev.Count(); ++i) {
+    const DrawCmd& cmd = prev.Data()[i];
+    if (lookup(curr, cmd.id) == curr.Count()) {
+      reference.Invalidate(cmd.bounds);
+    }
+  }
+  for (std::size_t i = 0; i < curr.Count(); ++i) {
+    const DrawCmd& a = curr.Data()[i];
+    const auto old_i = lookup(prev, a.id);
+    if (old_i == prev.Count()) {
+      continue;
+    }
+    for (std::size_t j = i + 1; j < curr.Count(); ++j) {
+      const DrawCmd& b = curr.Data()[j];
+      const auto old_j = lookup(prev, b.id);
+      if (old_j == prev.Count()) {
+        continue;
+      }
+      const DrawCmd& old_a = prev.Data()[old_i];
+      const DrawCmd& old_b = prev.Data()[old_j];
+      const bool curr_before = a.z_layer <= b.z_layer;
+      const bool prev_before = old_a.z_layer < old_b.z_layer ||
+                               (old_a.z_layer == old_b.z_layer && old_i < old_j);
+      if (curr_before == prev_before) {
+        continue;
+      }
+      Rect area = a.bounds.Intersect(b.bounds);
+#if MCUI_RENDER_EFFECTS
+      const auto affected = [](const DrawCmd& pass, Rect changed) {
+        if (pass.type != CmdType::kCustomPass) {
+          return Rect{};
+        }
+        const auto r = pass.payload.custom_pass.read_radius;
+        return pass.bounds.Intersect({static_cast<int16_t>(changed.x - r),
+                                      static_cast<int16_t>(changed.y - r),
+                                      static_cast<int16_t>(changed.width + 2 * r),
+                                      static_cast<int16_t>(changed.height + 2 * r)});
+      };
+      area = area.Union(affected(a, b.bounds)).Union(affected(b, a.bounds));
+#endif
+      reference.Invalidate(area);
+    }
+  }
+  return reference.Compute(curr, curr, caps);
+}
+
+bool LargeEditsMatchBruteOrderDiff() {
+  constexpr std::size_t kCount = 256;
+  constexpr DisplayCaps kLargeCaps{.width = 320, .height = 240};
+  constexpr Rect kLargeScreen{0, 0, 320, 240};
+  enum class Edit { kHead, kMiddle, kTail, kSameLayer, kCrossLayer, kInterleaveLayers };
+  for (const bool with_pass : {false, true}) {
+#if !MCUI_RENDER_EFFECTS
+    if (with_pass) {
+      continue;
+    }
+#endif
+    StaticDisplayList<kCount + 1> baseline;
+    DisplayList& prev = baseline.List();
+    for (std::size_t i = 0; i < kCount; ++i) {
+      DrawCmd cmd = Fill(static_cast<uint32_t>(i + 1),
+                         {static_cast<int16_t>((i % 16) * 17 + 10),
+                          static_cast<int16_t>((i / 16) * 12 + 10), 6, 6});
+      cmd.clip = kLargeScreen;
+      cmd.z_layer = i % 4 == 3 ? 255 : static_cast<uint8_t>(i % 4);
+      if (i == 60) {
+        cmd.bounds = {75, 80, 6, 6};
+      } else if (i == 64) {
+        cmd.bounds = {80, 81, 6, 6};
+#if MCUI_RENDER_EFFECTS
+        if (with_pass) {
+          cmd.type = CmdType::kCustomPass;
+          cmd.bounds = {87, 80, 6, 6};
+          cmd.payload.custom_pass = {
+              [](const PixelPassContext&) { return RenderStatus::kOk; }, nullptr, 8};
+        }
+#endif
+      }
+      CHECK(prev.Push(cmd));
+    }
+    for (const Edit edit : {Edit::kHead, Edit::kMiddle, Edit::kTail, Edit::kSameLayer,
+                           Edit::kCrossLayer, Edit::kInterleaveLayers}) {
+      StaticDisplayList<kCount + 1> recorded;
+      DisplayList& curr = recorded.List();
+      const std::size_t insert = edit == Edit::kHead     ? 0
+                                 : edit == Edit::kMiddle ? kCount / 2
+                                                        : kCount;
+      const bool inserts = edit == Edit::kHead || edit == Edit::kMiddle || edit == Edit::kTail;
+      for (std::size_t i = 0; i <= kCount; ++i) {
+        if (inserts && i == insert) {
+          CHECK(curr.Push(Fill(10001, {294, 207, 9, 8})));
+        }
+        if (i == kCount || (edit == Edit::kMiddle && i == 130)) {
+          continue;
+        }
+        std::size_t source = i;
+        if (edit == Edit::kSameLayer) {
+          source = i == 60 ? 64 : i == 64 ? 60 : i;
+        } else if (edit == Edit::kInterleaveLayers) {
+          source = i == 60 ? 61 : i == 61 ? 60 : i;
+        }
+        DrawCmd cmd = prev.Data()[source];
+        if (edit == Edit::kCrossLayer && i == 60) {
+          cmd.z_layer = 255;
+        }
+        CHECK(curr.Push(cmd));
+      }
+      const auto matches = [&](const DisplayList& before, const DisplayList& after) {
+        const DirtyResult expect = BruteChanges(before, after, kLargeCaps);
+        DirtyTracker tracker(kSeparate);
+        const DisplayList linear_copy(after);
+        for (const DisplayList* input : {&after, &linear_copy}) {
+          const DirtyResult actual = tracker.Compute(before, *input, kLargeCaps);
+          CHECK(actual.count == expect.count && actual.full_frame == expect.full_frame &&
+                IsRect(actual.union_rect, expect.union_rect.x, expect.union_rect.y,
+                       expect.union_rect.width, expect.union_rect.height));
+          for (std::size_t i = 0; i < expect.count; ++i) {
+            const Rect& rect = expect.rects[i];
+            CHECK(IsRect(actual.rects[i], rect.x, rect.y, rect.width, rect.height));
+          }
+        }
+        if (edit == Edit::kInterleaveLayers) {
+          CHECK(expect.count == 0);
+        } else {
+          CHECK(expect.count != 0);
+        }
+        return true;
+      };
+      CHECK(matches(prev, curr) && matches(curr, prev));
+    }
+  }
   return true;
 }
 
@@ -194,7 +472,10 @@ bool MergesByOverheadAndCapacity() {
 }
 
 bool RunTests() {
-  return GeometryAndSurface() && DisplayListRejectsInvalidPushes() && DetectsMovesAndUsesHints() &&
+  return GeometryAndSurface() && DisplayListRejectsInvalidPushes() &&
+         IndexedDisplayListProbesAndFallsBack() && IndexedDisplayListTransfersBorrow() &&
+         NineSliceAppendKeepsIndexAndRejectsDuplicates() && LargeEditsMatchBruteOrderDiff() &&
+         DetectsMovesAndUsesHints() &&
          DetectsOnlyReversedDrawOrder() && AlignsAndRechecksOverlapBeforeThreshold() &&
          MergesByOverheadAndCapacity();
 }

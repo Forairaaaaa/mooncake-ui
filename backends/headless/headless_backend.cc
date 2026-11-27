@@ -230,7 +230,8 @@ bool HeadlessBackend::SaveDirtyOverlayPng(const char* path) const {
   return WritePng(path, caps_, overlay.data());
 }
 
-std::string HeadlessBackend::ExportStatsJson(const render::FrameStats& stats) const {
+std::string HeadlessBackend::ExportStatsJson(const render::FrameStats& stats,
+                                            uint32_t ignored_transform_cmds) const {
   std::ostringstream json;
   json.imbue(std::locale::classic());
   const double ratio =
@@ -239,7 +240,8 @@ std::string HeadlessBackend::ExportStatsJson(const render::FrameStats& stats) co
        << ",\"cmd_count\":" << stats.cmd_count << ",\"dirty_rect_count\":" << stats.dirty_rect_count
        << ",\"dirty_pixels\":" << stats.dirty_pixels << ",\"dirty_pixel_ratio\":" << ratio
        << ",\"culled_cmds\":" << stats.culled_cmds << ",\"full_frame\":" << std::boolalpha
-       << stats.full_frame << ",\"dirty_rects\":[";
+       << stats.full_frame << ",\"ignored_transform_cmds\":" << ignored_transform_cmds
+       << ",\"dirty_rects\":[";
   for (std::size_t i = 0; i < dirty_rects_.size(); ++i) {
     const Rect& rect = dirty_rects_[i];
     if (i != 0) {

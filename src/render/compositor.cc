@@ -784,7 +784,8 @@ Compositor::Compositor(IDisplayBackend& backend, IRasterizer& rasterizer,
       rasterizer_(rasterizer),
       config_(config),
       dirty_tracker_(config.dirty_config),
-      prev_(config.prev_cmd_storage, config.prev_cmd_capacity) {
+      prev_(config.prev_cmd_storage, config.prev_cmd_capacity, config.prev_cmd_index_slots,
+            config.prev_cmd_index_capacity) {
   InvalidateAll();
 }
 
@@ -798,10 +799,26 @@ std::size_t Compositor::LastEffectsScratchPeakBytes() const {
 #endif
 
 FrameStats Compositor::RenderFrame(const DisplayList& curr) {
+  return RenderFrameImpl(curr, nullptr);
+}
+
+FrameStats Compositor::RenderFrameSwap(DisplayList& curr) {
+  return RenderFrameImpl(curr, &curr);
+}
+
+FrameStats Compositor::RenderFrameImpl(const DisplayList& curr, DisplayList* swap_list) {
+  const bool aliases_history = prev_.Data() != nullptr && prev_.Data() == curr.Data();
+  if (aliases_history) {
+    dirty_tracker_.InvalidateAll();
+  }
+  const auto normalize_failure = [swap_list](RenderStatus status) {
+    return swap_list != nullptr && status == RenderStatus::kIdle ? RenderStatus::kInvalidConfig
+                                                               : status;
+  };
 #if MCUI_RENDER_EFFECTS
   last_effects_scratch_peak_bytes_ = 0;
 #endif
-  if (config_.prev_cmd_storage != nullptr && curr.Count() > config_.prev_cmd_capacity) {
+  if (prev_.Data() != nullptr && curr.Count() > prev_.Capacity()) {
     return {.status = RenderStatus::kScratchExhausted};
   }
   const DisplayCaps caps = backend_.Caps();
@@ -816,7 +833,7 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
   if (dirty.count != 0) {
     const RenderStatus status = rasterizer_.PrepareFrame(curr, screen);
     if (status != RenderStatus::kOk) {
-      return {.status = status};
+      return {.status = normalize_failure(status)};
     }
   }
 #if MCUI_RENDER_EFFECTS
@@ -828,12 +845,15 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
       effects.Prepare(limit, alignment, config_.effects_scratch, false, primary.ByteSpan(),
                       config_.secondary_surface.ByteSpan());
   if (effect_status != RenderStatus::kOk) {
-    return {.status = effect_status};
+    return {.status = normalize_failure(effect_status)};
   }
   last_effects_scratch_peak_bytes_ = effects.peak();
 #endif
   dirty_tracker_ = pending_dirty;
   if (dirty.count == 0 && SameCommands(prev_, curr)) {
+    if (swap_list != nullptr) {
+      swap_list->Clear();
+    }
     return {.status = RenderStatus::kIdle};
   }
 
@@ -855,6 +875,7 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
       backend_.EndFrame();
       if (stats.status != RenderStatus::kOk) {
         InvalidateAll();
+        stats.status = normalize_failure(stats.status);
         return stats;
       }
     } else
@@ -881,8 +902,14 @@ FrameStats Compositor::RenderFrame(const DisplayList& curr) {
     }
   }
 
-  if (!prev_.CopyFrom(curr)) {
+  if (swap_list != nullptr && prev_.Data() != nullptr && curr.Data() != nullptr &&
+      !aliases_history && curr.Capacity() == prev_.Capacity()) {
+    prev_.Swap(*swap_list);
+  } else if ((swap_list != nullptr && aliases_history) || !prev_.CopyFrom(curr)) {
     InvalidateAll();
+  }
+  if (swap_list != nullptr) {
+    swap_list->Clear();
   }
   return stats;
 }

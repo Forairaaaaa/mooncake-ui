@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -11,6 +12,10 @@
 #include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/software_rasterizer.h"
 #include "mooncake_ui/render/text_layout.h"
+#if MCUI_RENDER_TTF
+#include "fixtures/media_ttf.h"
+#include "mooncake_ui/render/ttf.h"
+#endif
 
 namespace {
 
@@ -628,6 +633,233 @@ class DeferredRasterizer : public IRasterizer {
 
 constexpr Rect kDeferredScreen{0, 0, 7, 5};
 constexpr Rect kDeferredUpdate{3, 1, 2, 2};
+
+bool RenderFrameSwapAlternatesIndexedBuffers() {
+  constexpr Rect kArea{0, 0, 8, 8};
+  uint16_t pixels[kArea.Area()]{};
+  DrawCmd first[4]{}, second[4]{};
+  int32_t first_slots[8]{}, second_slots[16]{};
+  HeadlessBackend backend({.width = 8, .height = 8});
+  SoftwareRasterizer rasterizer;
+  Compositor compositor(backend, rasterizer,
+                        {.primary_surface = {pixels, 8, 8, 8},
+                         .prev_cmd_storage = second,
+                         .prev_cmd_capacity = 4,
+                         .prev_cmd_index_slots = second_slots,
+                         .prev_cmd_index_capacity = std::size(second_slots)});
+  DisplayList curr(first, 4, first_slots, std::size(first_slots));
+  Canvas canvas(curr, kArea);
+  for (int16_t x = 1; x <= 4; ++x) {
+    DrawCmd* draw_buffer = x % 2 == 1 ? first : second;
+    CHECK(curr.Data() == draw_buffer && curr.HasIndex() && curr.Count() == 0);
+    CHECK(canvas.FillRect(1, {x, 1, 2, 2}, kRed));
+    const FrameStats stats = compositor.RenderFrameSwap(curr);
+    CHECK(stats.status == RenderStatus::kOk && stats.dirty_rect_count == 1 &&
+          stats.full_frame == (x == 1));
+    CHECK(stats.dirty_pixels == (x == 1 ? 64u : 6u));
+    CHECK(curr.Data() != draw_buffer && curr.Capacity() == 4 && curr.HasIndex() &&
+          curr.Count() == 0 && curr.FindIndexById(1) == -1);
+    CHECK(Pixel(backend, x, 1) == kRed.ToRgb565() && Pixel(backend, x - 1, 1) == 0);
+  }
+  CHECK(canvas.FillRect(1, {4, 1, 2, 2}, kRed));
+  CHECK(compositor.RenderFrameSwap(curr).status == RenderStatus::kIdle);
+  CHECK(curr.Data() == first && curr.HasIndex() && curr.Count() == 0 &&
+        curr.FindIndexById(1) == -1 && backend.BeginFrameCount() == 4);
+
+  CHECK(canvas.FillRect(1, {15, 15, 2, 2}, kRed));
+  CHECK(compositor.RenderFrameSwap(curr).status == RenderStatus::kOk);
+  CHECK(curr.Data() == second && curr.Count() == 0 && Pixel(backend, 4, 1) == 0);
+  CHECK(canvas.FillRect(2, {15, 15, 2, 2}, kRed));
+  CHECK(compositor.RenderFrameSwap(curr).status == RenderStatus::kIdle);
+  CHECK(curr.Data() == first && curr.Count() == 0 && backend.BeginFrameCount() == 5);
+  return true;
+}
+
+bool RenderFrameSwapFailuresPreserveInput() {
+  constexpr Rect kArea{0, 0, 8, 8};
+  uint16_t pixels[kArea.Area()]{};
+  DrawCmd history[2]{};
+  int32_t history_slots[4]{};
+  StaticDisplayList<2> recording;
+  DisplayList& curr = recording.List();
+  const DrawCmd* initial = curr.Data();
+  Canvas canvas(curr, kArea);
+  CHECK(canvas.FillRect(1, {2, 2, 2, 2}, kRed));
+  HeadlessBackend backend({.width = 8, .height = 8});
+  SoftwareRasterizer software;
+  DeferredRasterizer rasterizer(software);
+  const CompositorConfig config{.primary_surface = {pixels, 8, 8, 8},
+                                .prev_cmd_storage = history,
+                                .prev_cmd_capacity = 2,
+                                .prev_cmd_index_slots = history_slots,
+                                .prev_cmd_index_capacity = std::size(history_slots)};
+  Compositor invalid(backend, rasterizer, {});
+  CHECK(invalid.RenderFrameSwap(curr).status == RenderStatus::kInvalidConfig);
+  CHECK(curr.Data() == initial && curr.HasIndex() && curr.FindIndexById(1) == 0);
+
+  Compositor compositor(backend, rasterizer, config);
+  rasterizer.rejection = RenderStatus::kScratchExhausted;
+  CHECK(compositor.RenderFrameSwap(curr).status == RenderStatus::kScratchExhausted);
+  CHECK(curr.Data() == initial && curr.HasIndex() && curr.FindIndexById(1) == 0 &&
+        backend.BeginFrameCount() == 0);
+  rasterizer.rejection = RenderStatus::kIdle;
+  CHECK(compositor.RenderFrame(curr).status == RenderStatus::kIdle);
+  CHECK(compositor.RenderFrameSwap(curr).status == RenderStatus::kInvalidConfig);
+  CHECK(curr.Data() == initial && curr.HasIndex() && curr.Count() == 1 &&
+        curr.FindIndexById(1) == 0 && backend.BeginFrameCount() == 0);
+  rasterizer.rejection = RenderStatus::kOk;
+  CHECK(compositor.RenderFrameSwap(curr).full_frame && curr.Data() == history &&
+        curr.Count() == 0 && Pixel(backend, 2, 2) == kRed.ToRgb565());
+  return true;
+}
+
+bool RenderFrameSwapInvalidatesAliasedHistoryAfterPreflightFailure() {
+  constexpr Rect kArea{0, 0, 8, 8};
+  constexpr Rect kBlock{2, 2, 2, 2};
+  uint16_t pixels[kArea.Area()]{};
+  DrawCmd first[2]{}, second[2]{};
+  DisplayList curr(first, std::size(first));
+  Canvas canvas(curr, kArea);
+  HeadlessBackend backend({.width = kArea.width, .height = kArea.height});
+  SoftwareRasterizer software;
+  DeferredRasterizer rasterizer(software);
+  Compositor compositor(backend, rasterizer,
+                        {.primary_surface = {pixels, kArea.width, kArea.height, kArea.width},
+                         .prev_cmd_storage = second,
+                         .prev_cmd_capacity = std::size(second)});
+  CHECK(canvas.FillRect(1, kBlock, kRed));
+  CHECK(compositor.RenderFrameSwap(curr).status == RenderStatus::kOk && curr.Data() == second);
+  CHECK(Pixel(backend, kBlock.x, kBlock.y) == kRed.ToRgb565());
+
+  DisplayList alias(first, std::size(first));
+  Canvas alias_canvas(alias, kArea);
+  CHECK(alias_canvas.FillRect(1, kBlock, kBlue));
+  rasterizer.rejection = RenderStatus::kScratchExhausted;
+  CHECK(compositor.RenderFrameSwap(alias).status == RenderStatus::kScratchExhausted);
+  CHECK(alias.Data() == first && !alias.HasIndex() && alias.Count() == 1 &&
+        alias.FindIndexById(1) == 0 && alias.Data()[0].color.ToRgb565() == kBlue.ToRgb565());
+  CHECK(backend.BeginFrameCount() == 1 && Pixel(backend, kBlock.x, kBlock.y) == kRed.ToRgb565());
+
+  rasterizer.rejection = RenderStatus::kOk;
+  CHECK(canvas.FillRect(1, kBlock, kBlue));
+  const FrameStats recovered = compositor.RenderFrameSwap(curr);
+  CHECK(recovered.status == RenderStatus::kOk && recovered.full_frame && curr.Count() == 0);
+  CHECK(backend.BeginFrameCount() == 2 && Pixel(backend, kBlock.x, kBlock.y) == kBlue.ToRgb565());
+  return true;
+}
+
+bool RenderFrameSwapFallbacksRefreshHistory() {
+  constexpr Rect kArea{0, 0, 8, 8};
+  uint16_t pixels[kArea.Area()]{};
+  DrawCmd history[2]{};
+  int32_t history_slots[4]{};
+  StaticDisplayList<4> recording;
+  DisplayList& curr = recording.List();
+  const DrawCmd* initial = curr.Data();
+  Canvas canvas(curr, kArea);
+  HeadlessBackend backend({.width = 8, .height = 8});
+  SoftwareRasterizer rasterizer;
+  const Surface target{pixels, 8, 8, 8};
+  Compositor compositor(backend, rasterizer,
+                        {.primary_surface = target,
+                         .prev_cmd_storage = history,
+                         .prev_cmd_capacity = 2,
+                         .prev_cmd_index_slots = history_slots,
+                         .prev_cmd_index_capacity = std::size(history_slots)});
+  CHECK(canvas.FillRect(0, {1, 1, 2, 2}, kWhite) &&
+        canvas.FillRect(1, {5, 5, 2, 2}, kRed) &&
+        canvas.FillRect(3, {0, 0, 1, 1}, kBlue));
+  CHECK(compositor.RenderFrameSwap(curr).status == RenderStatus::kScratchExhausted);
+  CHECK(curr.Data() == initial && curr.Count() == 3 && curr.FindIndexById(3) == 2);
+  curr.Clear();
+  const auto record = [&] {
+    return canvas.FillRect(0, {1, 1, 2, 2}, kWhite) &&
+           canvas.FillRect(1, {5, 5, 2, 2}, kRed);
+  };
+  CHECK(record() && compositor.RenderFrameSwap(curr).full_frame);
+  CHECK(curr.Data() == initial && curr.HasIndex() && curr.Capacity() == 4 && curr.Count() == 0);
+  CHECK(history[0].id == 0 && history[1].id == 1 && history_slots[0] == 0 && history_slots[1] == 1);
+  CHECK(record() && compositor.RenderFrame(curr).status == RenderStatus::kIdle);
+  CHECK(curr.Count() == 2 && curr.FindIndexById(0) == 0 && curr.FindIndexById(1) == 1);
+  curr.Clear();
+  CHECK(canvas.FillRect(1, {5, 5, 2, 2}, kRed));
+  CHECK(compositor.RenderFrameSwap(curr).dirty_pixels == 4 && history_slots[0] == 0 &&
+        history_slots[1] == -1 && history[0].id == 1 && curr.Count() == 0);
+
+  DrawCmd alias_storage[2]{};
+  Compositor aliased_history(backend, rasterizer,
+                             {.primary_surface = target,
+                              .prev_cmd_storage = alias_storage,
+                              .prev_cmd_capacity = 2});
+  CHECK(record() && aliased_history.RenderFrame(curr).full_frame);
+  curr.Clear();
+  DisplayList alias(alias_storage, 2);
+  Canvas alias_canvas(alias, kArea);
+  CHECK(alias_canvas.FillRect(1, {5, 5, 2, 2}, kBlue));
+  CHECK(aliased_history.RenderFrameSwap(alias).full_frame && alias.Data() == alias_storage &&
+        alias.Count() == 0 && Pixel(backend, 5, 5) == kBlue.ToRgb565());
+  CHECK(record() && aliased_history.RenderFrameSwap(curr).full_frame && curr.Count() == 0);
+
+  Compositor no_history(backend, rasterizer, {.primary_surface = target});
+  for (int frame = 0; frame < 2; ++frame) {
+    CHECK(record() && no_history.RenderFrameSwap(curr).full_frame);
+    CHECK(curr.Data() == initial && curr.HasIndex() && curr.Count() == 0);
+  }
+  return true;
+}
+
+#if MCUI_RENDER_EFFECTS
+bool RenderFrameSwapPreservesInputAfterCallbackError(RenderStatus rejection, bool validate_only,
+                                                     bool swap) {
+  constexpr Rect kArea{0, 0, 8, 8};
+  constexpr Rect kBlock{2, 2, 2, 2};
+  uint16_t pixels[kArea.Area()]{};
+  uint16_t scratch[2 * kArea.Area()]{};
+  DrawCmd history[2]{};
+  int32_t history_slots[DisplayList::RecommendedIndexCapacity(std::size(history))]{};
+  StaticDisplayList<2> recording;
+  DisplayList& curr = recording.List();
+  Canvas canvas(curr, kArea);
+  HeadlessBackend backend({.width = 8, .height = 8});
+  SoftwareRasterizer rasterizer;
+  Compositor compositor(backend, rasterizer,
+                        {.primary_surface = {pixels, 8, 8, 8},
+                         .prev_cmd_storage = history,
+                         .prev_cmd_capacity = std::size(history),
+                         .effects_scratch = {scratch, sizeof(scratch)},
+                         .prev_cmd_index_slots = history_slots,
+                         .prev_cmd_index_capacity = std::size(history_slots)});
+  const DrawCmd* first = curr.Data();
+  CHECK(canvas.FillRect(1, kBlock, kRed));
+  CHECK(compositor.RenderFrameSwap(curr).status == RenderStatus::kOk && curr.Data() == history);
+  CHECK(Pixel(backend, kBlock.x, kBlock.y) == kRed.ToRgb565());
+
+  struct PassState {
+    RenderStatus rejection;
+    bool validate_only;
+  } state{rejection, validate_only};
+  const auto callback = [](const PixelPassContext& ctx) {
+    const auto& pass = *static_cast<const PassState*>(ctx.user_data);
+    return ctx.validate_only == pass.validate_only ? pass.rejection : RenderStatus::kOk;
+  };
+  CHECK(canvas.FillRect(1, kBlock, kBlue) && canvas.CustomPixelPass(2, kBlock, callback, &state));
+  const FrameStats failed =
+      swap ? compositor.RenderFrameSwap(curr) : compositor.RenderFrame(curr);
+  CHECK(failed.status == (swap ? RenderStatus::kInvalidConfig : rejection));
+  CHECK(curr.Data() == history && curr.HasIndex() && curr.Count() == 2 &&
+        curr.FindIndexById(1) == 0 && curr.FindIndexById(2) == 1);
+  const uint32_t frame_calls = validate_only ? 1 : 2;
+  CHECK(backend.BeginFrameCount() == frame_calls && backend.EndFrameCount() == frame_calls &&
+        backend.PresentCallCount() == 1 && Pixel(backend, kBlock.x, kBlock.y) == kRed.ToRgb565());
+
+  state.rejection = RenderStatus::kOk;
+  const FrameStats recovered = compositor.RenderFrameSwap(curr);
+  CHECK(recovered.status == RenderStatus::kOk && recovered.full_frame == !validate_only);
+  CHECK(curr.Data() == first && curr.HasIndex() && curr.Count() == 0 &&
+        backend.PresentCallCount() == 2 && Pixel(backend, kBlock.x, kBlock.y) == kBlue.ToRgb565());
+  return true;
+}
+#endif
 
 class SamplingDmaBackend : public IDisplayBackend {
  public:
@@ -1351,15 +1583,155 @@ bool RejectsInvalidSurfaceEnums() {
   return true;
 }
 
+bool CanvasTransformsCorePrimitivesAndExportsDiagnostics() {
+  constexpr uint16_t sprite[]{0xffff, 0, 0xffff, 0};
+  constexpr uint8_t mask[]{0, 0xff, 0, 0xff};
+  constexpr uint8_t glyph_bits[]{0x80};
+  constexpr Glyph glyph{'A', 1, 1, 0, 0, 2, 0};
+  const BitmapFont bitmap{5, 0, FontBpp::k1Bit, &glyph, 1, glyph_bits, std::size(glyph_bits)};
+  const AlphaMaskAsset asset{mask, 2, 2, 2, 8};
+#if MCUI_RENDER_TTF
+  TtfFont font;
+  const auto& bytes = mcui::examples::kMediaFont;
+  CHECK(font.Init(bytes, sizeof(bytes), 1));
+#endif
+  StaticDisplayList<12> reference_storage, actual_storage;
+  DisplayList& expected = reference_storage.List();
+  DisplayList& actual = actual_storage.List();
+  Canvas reference(expected, kScreen);
+  Canvas canvas(actual, kScreen);
+  const auto submit = [&](Canvas& dst, int16_t dx, int16_t dy) {
+    const auto point = [&](int16_t x, int16_t y) -> Point {
+      return {static_cast<int16_t>(x + dx), static_cast<int16_t>(y + dy)};
+    };
+    const auto rect = [&](int16_t x, int16_t y, int16_t w, int16_t h) -> Rect {
+      const Point p = point(x, y);
+      return {p.x, p.y, w, h};
+    };
+    const Rect hint = rect(8, 9, 2, 3);
+    const bool core = dst.Clear(1, kBlack) &&
+                      dst.FillRect(2, rect(7, 8, 5, 4), kWhite, hint) &&
+                      dst.RoundRect(3, rect(7, 8, 6, 6), 2, kWhite, 1, kRed, hint) &&
+                      dst.Line(4, point(8, 9), point(12, 15), 2, kRed, hint) &&
+                      dst.Arc(5, point(16, 19), 6, 2, 0, 900, kBlue, hint) &&
+                      dst.Text(6, point(7, 6), "A", 1, kWhite, hint) &&
+                      dst.Text(7, point(7, 6), "A", bitmap, kWhite, hint) &&
+                      dst.Blit(8, point(9, 11), sprite, 2, 2, 2, true, hint) &&
+                      dst.AlphaMask(9, point(9, 11), mask, 2, 2, 2, 8, kBlue, hint) &&
+                      dst.AlphaMask(10, point(9, 11), asset, kBlue, hint);
+#if MCUI_RENDER_TTF
+    return core &&
+           dst.TextTtf(11, point(10, 20), "A", font, 12, kWhite, 0, BlendMode::kSrcOver,
+                       false, hint) &&
+           dst.TextTtfN(12, point(10, 20), "AA", 1, font, 12, kWhite, 0, BlendMode::kSrcOver,
+                        false, hint);
+#else
+    return core;
+#endif
+  };
+  const auto matches_reference = [&] {
+    CHECK(expected.Count() == actual.Count());
+    for (std::size_t i = 0; i < expected.Count(); ++i) {
+      const DrawCmd& a = actual.Data()[i];
+      const DrawCmd& b = expected.Data()[i];
+      CHECK(a.id == b.id && DrawCmdContentEquals(a, b));
+      const Rect& hint = a.dirty_hint;
+      CHECK(hint.x == b.dirty_hint.x && hint.y == b.dirty_hint.y &&
+            hint.width == b.dirty_hint.width && hint.height == b.dirty_hint.height);
+    }
+    return true;
+  };
+  CHECK(canvas.PushTransform(Matrix2D::Translate(6, -5)));
+  CHECK(submit(reference, 6, -5) && submit(canvas, 0, 0) && matches_reference());
+  CHECK(canvas.PopTransform() && canvas.IgnoredTransformCount() == 0);
+  expected.Clear();
+  CHECK(submit(reference, 0, 0));
+  for (const Matrix2D transform : {Matrix2D::Scale(2, 3), Matrix2D::Translate(0.5f, 0),
+                                   Matrix2D::Rotate(0.5f)}) {
+    actual.Clear();
+    const uint32_t count = canvas.IgnoredTransformCount();
+    CHECK(canvas.PushTransform(transform));
+    CHECK(submit(canvas, 0, 0) && matches_reference() && canvas.PopTransform());
+    CHECK(canvas.IgnoredTransformCount() == count + actual.Count() - 1);
+  }
+  HeadlessBackend backend({.width = kScreen.width, .height = kScreen.height});
+  const uint32_t ignored = canvas.IgnoredTransformCount();
+  CHECK(backend.ExportStatsJson({}).find(
+            R"("full_frame":false,"ignored_transform_cmds":0,"dirty_rects":[)") !=
+        std::string::npos);
+  const std::string field =
+      "\"full_frame\":true,\"ignored_transform_cmds\":" + std::to_string(ignored) +
+      ",\"dirty_rects\":[";
+  CHECK(backend.ExportStatsJson({.full_frame = true}, ignored).find(field) != std::string::npos);
+  return true;
+}
+
+bool CanvasRejectsOverflowingTranslationsAndClearsHints() {
+  StaticDisplayList<8> storage;
+  DisplayList& list = storage.List();
+  Canvas canvas(list, kScreen);
+  constexpr uint16_t sprite[]{0xffff};
+  constexpr uint8_t mask[]{0xff};
+  for (float shift : {1e10f, -1e10f, 0x1.fffffep62f, -0x1.fffffep62f, 0x1p63f, -0x1p63f,
+                      std::numeric_limits<float>::max()}) {
+    CHECK(canvas.PushTransform(Matrix2D::Translate(shift, -shift)));
+    CHECK(!canvas.FillRect(2, {1, 0, 2, 2}, kWhite) &&
+          !canvas.RoundRect(3, {1, 0, 2, 2}, 1, kWhite) &&
+          !canvas.Line(4, {1, 0}, {2, 2}, 1, kWhite) &&
+          !canvas.Arc(5, {1, 0}, 2, 1, 0, 900, kWhite) &&
+          !canvas.Text(6, {1, 0}, "A", 1, kWhite) &&
+          !canvas.Blit(7, {1, 0}, sprite, 1, 1, 1) &&
+          !canvas.AlphaMask(8, {1, 0}, mask, 1, 1, 1, 8, kWhite));
+    CHECK(list.Count() == 0 && canvas.IgnoredTransformCount() == 0);
+    CHECK(canvas.Clear(1, kBlack) && list.Count() == 1 && canvas.PopTransform());
+    list.Clear();
+  }
+
+  CHECK(canvas.PushTransform(Matrix2D::Translate(6, 5)));
+  const ClipGuard guard = canvas.EnterClipScope({0, 0, 20, 20});
+  CHECK(canvas.PushTransform(Matrix2D::Translate(1, 2)));
+  CHECK(canvas.FillRect(2, {1, 1, 5, 5}, kWhite, {32760, 1, 3, 1}));
+  CHECK(list.Data()[0].bounds.x == 8 && list.Data()[0].bounds.y == 8 &&
+        list.Data()[0].dirty_hint.Empty());
+  canvas.ExitClipScope(guard);
+  CHECK(canvas.RoundRect(3, {1, 1, 5, 5}, 1, kWhite, 0, {}, {32766, 1, 1, 1}));
+  CHECK(list.Data()[1].bounds.x == 7 && list.Data()[1].bounds.y == 6 &&
+        list.Data()[1].dirty_hint.Empty());
+  CHECK(!canvas.FillRect(4, {80, 58, 2, 2}, kWhite));
+  CHECK(!canvas.Line(5, {1, 1}, {32765, 1}, 1, kWhite));
+  CHECK(canvas.PopTransform() && canvas.IgnoredTransformCount() == 0);
+
+  Canvas edge(list, {-32768, 0, 40, 30});
+  CHECK(edge.PushTransform(Matrix2D::Translate(-10, 0)));
+  CHECK(edge.FillRect(6, {-32765, 1, 14, 8}, kWhite));
+  const DrawCmd& clipped = *list.FindById(6);
+  CHECK(clipped.bounds.x == -32768 && clipped.bounds.y == 1 && clipped.bounds.width == 7 &&
+        clipped.bounds.height == 8);
+  CHECK(!edge.RoundRect(7, {-32765, 1, 14, 8}, 1, kWhite));
+  return true;
+}
+
 }
 
 bool RunTests() {
+#if MCUI_RENDER_EFFECTS
+  if (!RenderFrameSwapPreservesInputAfterCallbackError(RenderStatus::kInvalidConfig, false, true) ||
+      !RenderFrameSwapPreservesInputAfterCallbackError(RenderStatus::kIdle, true, true) ||
+      !RenderFrameSwapPreservesInputAfterCallbackError(RenderStatus::kIdle, false, true) ||
+      !RenderFrameSwapPreservesInputAfterCallbackError(RenderStatus::kIdle, true, false) ||
+      !RenderFrameSwapPreservesInputAfterCallbackError(RenderStatus::kIdle, false, false)) {
+    return false;
+  }
+#endif
   return BuffersMatchWithEmptyDeleteAndAlpha(PixelFormat::kRgb565) &&
          BuffersMatchWithEmptyDeleteAndAlpha(PixelFormat::kRgb565Swapped) &&
          RespectsMaskAndTargetClipping() && CullsByDrawOrderWithoutClearing() &&
          HandlesHistoryOverflowAndInvalidSurfaces() && RejectsInvalidHardwareConfiguration() &&
          SkipsHistoryCopyOnlyForEquivalentCommands() && UpdatesOnlyReorderedOverlap() &&
          ClipsAndTruncatesPrimitiveInput() && WaitsBeforeWritingEachStrip() &&
+         RenderFrameSwapAlternatesIndexedBuffers() && RenderFrameSwapFailuresPreserveInput() &&
+         RenderFrameSwapInvalidatesAliasedHistoryAfterPreflightFailure() &&
+         RenderFrameSwapFallbacksRefreshHistory() &&
          DeferredDirectPresentAndSilentFrames() && DeferredStripsPresentAndReuse() &&
          DeferredOffscreenOutputFeedsNextRender() && DeferredWorkFinishesBeforeSoftwareFallback() &&
          ByteSpansRespectWideStridesAndFinalRowPadding() &&
@@ -1370,5 +1742,6 @@ bool RunTests() {
          MaskedRoundRectMatchesIndependentlyMaskedPixels() && AlphaMaskBlendAndAliases() &&
          AlphaMaskHistoryAndOcclusion() &&
          MovingMaskMatchesIndependentReference() && BitmapLayoutWrapsAndSplitsUtf8() &&
-         RejectsInvalidSurfaceEnums();
+         RejectsInvalidSurfaceEnums() && CanvasTransformsCorePrimitivesAndExportsDiagnostics() &&
+         CanvasRejectsOverflowingTranslationsAndClearsHints();
 }

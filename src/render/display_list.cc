@@ -1,9 +1,11 @@
 #include "mooncake_ui/render/display_list.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <limits>
 #include <type_traits>
+#include <utility>
 
 namespace mcui::render {
 namespace {
@@ -166,10 +168,58 @@ bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
 }
 
 DisplayList::DisplayList(DrawCmd* storage, std::size_t capacity)
-    : storage_(storage),
-      capacity_(std::min<std::size_t>(capacity, std::numeric_limits<int32_t>::max())) {}
+    : DisplayList(storage, capacity, nullptr, 0) {}
 
-void DisplayList::Clear() { count_ = 0; }
+DisplayList::DisplayList(DrawCmd* storage, std::size_t capacity, int32_t* index_slots,
+                         std::size_t index_slot_capacity)
+    : storage_(storage),
+      capacity_(std::min<std::size_t>(capacity, std::numeric_limits<int32_t>::max())) {
+  if (storage_ != nullptr && capacity_ > 0 && index_slots != nullptr &&
+      index_slot_capacity >= 2 && std::has_single_bit(index_slot_capacity) &&
+      index_slot_capacity > capacity_) {
+    index_slots_ = index_slots;
+    index_slot_capacity_ = index_slot_capacity;
+    Clear();
+  }
+}
+
+DisplayList::DisplayList(const DisplayList& other) noexcept
+    : storage_(other.storage_), capacity_(other.capacity_), count_(other.count_) {}
+
+DisplayList& DisplayList::operator=(const DisplayList& other) noexcept {
+  if (this != &other) {
+    DisplayList copy(other);
+    Swap(copy);
+  }
+  return *this;
+}
+
+DisplayList::DisplayList(DisplayList&& other) noexcept { Swap(other); }
+
+DisplayList& DisplayList::operator=(DisplayList&& other) noexcept {
+  if (this != &other) {
+    DisplayList moved(std::move(other));
+    Swap(moved);
+  }
+  return *this;
+}
+
+void DisplayList::Swap(DisplayList& other) noexcept {
+  std::swap(storage_, other.storage_);
+  std::swap(capacity_, other.capacity_);
+  std::swap(count_, other.count_);
+  std::swap(index_slots_, other.index_slots_);
+  std::swap(index_slot_capacity_, other.index_slot_capacity_);
+}
+
+bool DisplayList::HasIndex() const { return index_slots_ != nullptr; }
+
+void DisplayList::Clear() {
+  count_ = 0;
+  if (HasIndex()) {
+    std::fill_n(index_slots_, index_slot_capacity_, -1);
+  }
+}
 
 bool DisplayList::Push(const DrawCmd& cmd) {
   return TryPush(cmd) == PushStatus::kOk;
@@ -179,7 +229,13 @@ PushStatus DisplayList::TryPush(const DrawCmd& cmd) {
   if (storage_ == nullptr || count_ == capacity_) {
     return PushStatus::kFull;
   }
-  if (FindById(cmd.id) != nullptr) {
+  if (HasIndex()) {
+    const std::size_t slot = FindIndexSlot(cmd.id);
+    if (index_slots_[slot] >= 0) {
+      return PushStatus::kDuplicateId;
+    }
+    index_slots_[slot] = static_cast<int32_t>(count_);
+  } else if (FindIndexById(cmd.id) >= 0) {
     return PushStatus::kDuplicateId;
   }
   storage_[count_++] = cmd;
@@ -188,8 +244,10 @@ PushStatus DisplayList::TryPush(const DrawCmd& cmd) {
 
 void DisplayList::Append(const DrawCmd* commands, std::size_t count) {
   if (count != 0) {
+    const std::size_t first = count_;
     std::copy_n(commands, count, storage_ + count_);
     count_ += count;
+    IndexCommands(first);
   }
 }
 
@@ -204,6 +262,9 @@ const DrawCmd* DisplayList::FindById(uint32_t id) const {
 }
 
 int32_t DisplayList::FindIndexById(uint32_t id) const {
+  if (HasIndex()) {
+    return index_slots_[FindIndexSlot(id)];
+  }
   for (std::size_t i = 0; i < count_; ++i) {
     if (storage_[i].id == id) {
       return static_cast<int32_t>(i);
@@ -212,16 +273,45 @@ int32_t DisplayList::FindIndexById(uint32_t id) const {
   return -1;
 }
 
+std::size_t DisplayList::FindIndexSlot(uint32_t id) const {
+  uint32_t hash = id;
+  hash ^= hash >> 16;
+  hash *= 0x7feb352du;
+  hash ^= hash >> 15;
+  hash *= 0x846ca68bu;
+  hash ^= hash >> 16;
+  const std::size_t mask = index_slot_capacity_ - 1;
+  std::size_t slot = hash & mask;
+  while (index_slots_[slot] >= 0 && storage_[index_slots_[slot]].id != id) {
+    slot = (slot + 1) & mask;
+  }
+  return slot;
+}
+
+void DisplayList::IndexCommands(std::size_t first) {
+  if (HasIndex()) {
+    for (std::size_t i = first; i < count_; ++i) {
+      int32_t& slot = index_slots_[FindIndexSlot(storage_[i].id)];
+      if (slot < 0) {
+        slot = static_cast<int32_t>(i);
+      }
+    }
+  }
+}
+
 bool DisplayList::CopyFrom(const DisplayList& source) {
   static_assert(std::is_trivially_copyable_v<DrawCmd>);
-  if (storage_ == nullptr || source.count_ > capacity_) {
+  const std::size_t count = source.count_;
+  if (storage_ == nullptr || count > capacity_) {
     Clear();
     return false;
   }
-  if (source.count_ != 0) {
-    std::memmove(storage_, source.storage_, source.count_ * sizeof(DrawCmd));
+  if (count != 0) {
+    std::memmove(storage_, source.storage_, count * sizeof(DrawCmd));
   }
-  count_ = source.count_;
+  Clear();
+  count_ = count;
+  IndexCommands(0);
   return true;
 }
 

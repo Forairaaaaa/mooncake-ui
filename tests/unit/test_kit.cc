@@ -1288,7 +1288,7 @@ bool BackdropLayoutTintAndStyleOverride() {
   CHECK(SameRect(fallback, kViewport) && frame.list.Count() == 1);
   const auto& tint = frame.list.Data()[0];
   CHECK(tint.id == SubDrawId(CombineId(0, 0x80000000u), 0) && tint.type == CmdType::kFillRect &&
-        SameRect(tint.bounds, kViewport) && SameRect(tint.clip, kClip) &&
+        SameRect(tint.bounds, {6, 5, 20, 16}) && SameRect(tint.clip, kClip) &&
         SameColor(tint.color, Color::FromHex(0x000000, 140)));
   CHECK(page.Diagnostics().dropped_cmds == 0 && frame.canvas.PopTransform());
 
@@ -1373,7 +1373,8 @@ bool BackdropBlurRecordsParametersAndFallsBackUnderTransform() {
   CHECK(SameRect(pass->bounds.Intersect(pass->clip), kClip));
   for (const WidgetId id : {2, 3, 4, 7}) {
     const auto* cmd = frame.list.FindById(SubDrawId(id, 0));
-    CHECK(cmd != nullptr && cmd->type == CmdType::kFillRect && SameRect(cmd->bounds, kViewport) &&
+    const Rect expected = id == 4 ? Rect{6, 5, 20, 16} : kViewport;
+    CHECK(cmd != nullptr && cmd->type == CmdType::kFillRect && SameRect(cmd->bounds, expected) &&
           SameColor(cmd->color, Color::FromHex(0x000000, 140)));
     CHECK(id == 7 ? cmd->clip.Empty() : SameRect(cmd->clip, kClip));
   }

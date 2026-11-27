@@ -44,6 +44,7 @@ class Canvas {
   void SetFrameArena(FrameArena* arena);
   FrameArena* GetFrameArena() const;
   uint32_t TruncatedTextCount() const;
+  uint32_t IgnoredTransformCount() const;
 
   void SetLayer(uint8_t z_layer);
   uint8_t Layer() const;
@@ -142,6 +143,14 @@ class Canvas {
   void BindAlphaMask(DrawCmd& cmd) const;
   bool PushCommand(DrawCmd cmd);
   Rect GeometryBounds(int64_t left, int64_t top, int64_t right, int64_t bottom) const;
+  bool GetPrimitiveTranslation(int64_t& dx, int64_t& dy);
+  bool TranslatePrimitive(Point& origin, Rect& dirty_hint, Point* second = nullptr);
+#if MCUI_RENDER_TTF
+  bool PushTtfText(uint32_t id, Point origin, const char* utf8, std::size_t length,
+                   const TtfFont& font, float size_px, Color color, uint32_t content_version,
+                   BlendMode blend, bool dither, const Rect& dirty_hint,
+                   uint8_t trailing_ellipsis_dots);
+#endif
   bool PushSurfaceCommand(DrawCmd cmd, const SurfaceView& src, const Matrix2D& local_transform,
                           SampleMode sample, uint8_t opacity, EdgeMode edge_mode);
   void SetSurfaceGeometry(DrawCmd& cmd, const SurfaceView& src, const Matrix2D& combined,
@@ -168,6 +177,7 @@ class Canvas {
   const AlphaMaskDesc* alpha_mask_ = nullptr;
   FrameArena* arena_ = nullptr;
   uint32_t truncated_text_count_ = 0;
+  uint32_t ignored_transform_cmds_ = 0;
 };
 
 }

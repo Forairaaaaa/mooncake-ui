@@ -68,9 +68,14 @@ class HeadlessBackend : public render::IDisplayBackend {
 
   bool SavePng(const char* path) const;
   bool SaveDirtyOverlayPng(const char* path) const;
-  std::string ExportStatsJson(const render::FrameStats& stats) const;
+  std::string ExportStatsJson(const render::FrameStats& stats,
+                              uint32_t ignored_transform_cmds = 0) const;
 };
 ```
+
+Pass `Canvas::IgnoredTransformCount()` as the second argument to include the canvas diagnostic
+count in `"ignored_transform_cmds"`. The field defaults to zero and follows `"full_frame"`
+before `"dirty_rects"`.
 
 ---
 
@@ -110,9 +115,13 @@ class WasmBackend : public render::IDisplayBackend {
   std::size_t RgbaByteCount() const;
   std::size_t LastFrameDirtyRectCount() const;
   const render::Rect* LastFrameDirtyRects() const;
-  std::string ExportStatsJson(const render::FrameStats& stats) const;
+  std::string ExportStatsJson(const render::FrameStats& stats,
+                              uint32_t ignored_transform_cmds = 0) const;
 
   ChannelBus& Channels();
   const ChannelBus& Channels() const;
 };
 ```
+
+`ExportStatsJson()` emits `"ignored_transform_cmds"` after `"full_frame"` and before
+`"dirty_rects"`, matching the Headless backend. The count defaults to zero.

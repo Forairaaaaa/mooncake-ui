@@ -442,8 +442,10 @@ bool TransformsSurfaceDrawing() {
   return true;
 }
 
-bool KeepsBasicDrawingInDeviceCoordinates() {
+bool TranslatesBasicDrawingAndKeepsClearInDeviceCoordinates() {
   constexpr Rect kView{0, 0, 64, 48};
+  constexpr int16_t kDx = 23;
+  constexpr int16_t kDy = 17;
   constexpr Color kWhite = Color::FromHex(0xffffff);
   constexpr Glyph kGlyph{'A', 1, 1, 0, 0, 1, 0};
   constexpr uint8_t kGlyphBits[]{0x80};
@@ -457,39 +459,49 @@ bool KeepsBasicDrawingInDeviceCoordinates() {
   CHECK(ttf.Init(kMediaFont, sizeof(kMediaFont), 1));
 #endif
 
-  const auto record = [&](Canvas& canvas) {
+  const auto record = [&](Canvas& canvas, int16_t dx, int16_t dy) {
+    const auto point = [&](int16_t x, int16_t y) -> Point {
+      return {static_cast<int16_t>(x + dx), static_cast<int16_t>(y + dy)};
+    };
+    const auto rect = [&](int16_t x, int16_t y, int16_t width, int16_t height) -> Rect {
+      const Point origin = point(x, y);
+      return {origin.x, origin.y, width, height};
+    };
     CHECK(canvas.Clear(1, Color::FromHex(0)));
-    CHECK(canvas.FillRect(2, {2, 3, 4, 5}, kWhite));
-    CHECK(canvas.RoundRect(3, {4, 7, 8, 5}, 2, kWhite));
-    CHECK(canvas.Line(4, {9, 2}, {17, 4}, 2, kWhite));
-    CHECK(canvas.Arc(5, {16, 11}, 4, 2, 0, 2700, kWhite));
-    CHECK(canvas.Text(6, {2, 15}, "A", 1, kWhite));
-    CHECK(canvas.Text(7, {8, 15}, "A", bitmap_font, kWhite));
-    CHECK(canvas.Blit(8, {16, 3}, &kPixel, 1, 1, 1));
-    CHECK(canvas.AlphaMask(9, {14, 3}, kAlpha, 1, 1, 1, 8, kWhite));
-    CHECK(canvas.AlphaMask(10, {14, 5}, mask, kWhite));
+    CHECK(canvas.FillRect(2, rect(2, 3, 4, 5), kWhite));
+    CHECK(canvas.RoundRect(3, rect(4, 7, 8, 5), 2, kWhite));
+    CHECK(canvas.Line(4, point(9, 2), point(17, 4), 2, kWhite));
+    CHECK(canvas.Arc(5, point(16, 11), 4, 2, 0, 2700, kWhite));
+    CHECK(canvas.Text(6, point(2, 15), "A", 1, kWhite));
+    CHECK(canvas.Text(7, point(8, 15), "A", bitmap_font, kWhite));
+    CHECK(canvas.Blit(8, point(16, 3), &kPixel, 1, 1, 1));
+    CHECK(canvas.AlphaMask(9, point(14, 3), kAlpha, 1, 1, 1, 8, kWhite));
+    CHECK(canvas.AlphaMask(10, point(14, 5), mask, kWhite));
 #if MCUI_RENDER_TTF
-    CHECK(canvas.TextTtf(11, {2, 18}, "A", ttf, 12, kWhite));
-    CHECK(canvas.TextTtfN(12, {16, 18}, "AB", 1, ttf, 12, kWhite));
+    CHECK(canvas.TextTtf(11, point(2, 18), "A", ttf, 12, kWhite));
+    CHECK(canvas.TextTtfN(12, point(16, 18), "AB", 1, ttf, 12, kWhite));
 #endif
     return true;
   };
 
-  DrawCmd original[12]{}, transformed[12]{};
-  DisplayList original_list(original, std::size(original));
+  DrawCmd expected[12]{}, transformed[12]{};
+  DisplayList expected_list(expected, std::size(expected));
   DisplayList transformed_list(transformed, std::size(transformed));
-  Canvas original_canvas(original_list, kView);
+  Canvas expected_canvas(expected_list, kView);
   Canvas transformed_canvas(transformed_list, kView);
-  CHECK(transformed_canvas.PushTransform(Matrix2D::Translate(23, 17)));
-  CHECK(record(original_canvas) && record(transformed_canvas));
+  CHECK(transformed_canvas.PushTransform(Matrix2D::Translate(kDx, kDy)));
+  CHECK(record(expected_canvas, kDx, kDy) && record(transformed_canvas, 0, 0));
 #if MCUI_RENDER_TTF
-  CHECK(original_list.Count() == 12);
+  CHECK(expected_list.Count() == 12);
 #else
-  CHECK(original_list.Count() == 10);
+  CHECK(expected_list.Count() == 10);
 #endif
-  CHECK(transformed_list.Count() == original_list.Count());
-  for (std::size_t i = 0; i < original_list.Count(); ++i) {
-    CHECK(DrawCmdContentEquals(original[i], transformed[i]));
+  CHECK(transformed_list.Count() == expected_list.Count() &&
+        transformed_canvas.IgnoredTransformCount() == 0);
+  CHECK(SameBounds(expected[0].bounds, kView) && SameBounds(transformed[0].bounds, kView));
+  for (std::size_t i = 0; i < expected_list.Count(); ++i) {
+    CHECK(expected[i].id == transformed[i].id &&
+          DrawCmdContentEquals(expected[i], transformed[i]));
   }
   return true;
 }
@@ -520,7 +532,7 @@ bool RestoresTransformsAcrossClipScopes() {
   CHECK(outer.active && SameBounds(canvas.Clip(), kOuterClip));
   CHECK(!canvas.PopTransform() && !canvas.PopClip() && has_transform(kTranslation));
   CHECK(canvas.SetAlphaMask(&mask));
-  CHECK(canvas.FillRect(1, kView, Color::FromHex(0xffffff)));
+  CHECK(canvas.FillRect(1, {-20, -12, kView.width, kView.height}, Color::FromHex(0xffffff)));
   CHECK(list.Count() == 1 && commands[0].alpha_mask == &mask);
   CHECK(SameBounds(commands[0].clip, kMaskBounds) && SameBounds(commands[0].bounds, kView));
   std::array<uint8_t, kView.Area()> pixels{};
@@ -710,7 +722,7 @@ bool RunTests() {
   return ChecksSizesAlignmentAndDomains() && UsesFixedArenaWithTransactionalCopies() &&
          PreservesObjectsAcrossEachAllocationFailure() && PublishesSurfaceVersionOnlyOnSuccess() &&
          GeneratesStableIdsAndDiagnosesPushes() && RecordsSubSurfaceAndNineSliceAtomically() &&
-         TransformsSurfaceDrawing() && KeepsBasicDrawingInDeviceCoordinates() &&
+         TransformsSurfaceDrawing() && TranslatesBasicDrawingAndKeepsClearInDeviceCoordinates() &&
          RestoresTransformsAcrossClipScopes() && MaskedZeroOpacityNineSliceRecordsNothing() &&
          ClampsBilinearSamplesWithinEachCell() &&
          MatchesIndependentFullFrameWithZeroFrameAllocations();

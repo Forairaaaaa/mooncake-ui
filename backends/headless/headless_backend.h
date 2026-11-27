@@ -31,7 +31,8 @@ class HeadlessBackend : public render::IDisplayBackend {
 
   bool SavePng(const char* path) const;
   bool SaveDirtyOverlayPng(const char* path) const;
-  std::string ExportStatsJson(const render::FrameStats& stats) const;
+  std::string ExportStatsJson(const render::FrameStats& stats,
+                              uint32_t ignored_transform_cmds = 0) const;
 
  private:
   render::DisplayCaps caps_;

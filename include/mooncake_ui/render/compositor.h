@@ -38,6 +38,8 @@ struct CompositorConfig {
 #if MCUI_RENDER_EFFECTS
   EffectsScratch effects_scratch{};
 #endif
+  int32_t* prev_cmd_index_slots = nullptr;
+  std::size_t prev_cmd_index_capacity = 0;
 };
 
 class Compositor {
@@ -47,11 +49,14 @@ class Compositor {
   void Invalidate(const Rect& rect);
   void InvalidateAll();
   FrameStats RenderFrame(const DisplayList& curr);
+  FrameStats RenderFrameSwap(DisplayList& curr);
 #if MCUI_RENDER_EFFECTS
   std::size_t LastEffectsScratchPeakBytes() const;
 #endif
 
  private:
+  FrameStats RenderFrameImpl(const DisplayList& curr, DisplayList* swap_list);
+
   IDisplayBackend& backend_;
   IRasterizer& rasterizer_;
   CompositorConfig config_;

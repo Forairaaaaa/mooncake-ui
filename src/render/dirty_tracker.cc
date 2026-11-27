@@ -1,6 +1,7 @@
 #include "mooncake_ui/render/dirty_tracker.h"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 
 namespace mcui::render {
@@ -184,6 +185,8 @@ void AddOrderChanges(const DisplayList& prev, const DisplayList& curr, const Add
 
 template <typename AddRect>
 void AddChanges(const DisplayList& prev, const DisplayList& curr, const AddRect& add) {
+  std::array<int32_t, 256> last_old_index;
+  last_old_index.fill(-1);
   bool order_may_change = false;
   for (std::size_t i = 0; i < curr.Count(); ++i) {
     const DrawCmd& cmd = curr.Data()[i];
@@ -196,7 +199,12 @@ void AddChanges(const DisplayList& prev, const DisplayList& curr, const AddRect&
     }
 
     const DrawCmd& old = prev.Data()[old_index];
-    order_may_change |= static_cast<std::size_t>(old_index) != i || old.z_layer != cmd.z_layer;
+    int32_t& last = last_old_index[cmd.z_layer];
+    if (old.z_layer != cmd.z_layer || old_index <= last) {
+      order_may_change = true;
+    } else {
+      last = old_index;
+    }
     if (!DrawCmdContentEquals(old, cmd)) {
       if (cmd.dirty_hint.Empty() || UsesCompleteBounds(old.type) || UsesCompleteBounds(cmd.type) ||
           old.content_version != cmd.content_version || old.blend_mode != cmd.blend_mode ||

@@ -22,6 +22,33 @@ bool HashStrokePattern(const StrokePattern& pattern, uint64_t& value);
 
 namespace {
 
+bool TranslatePoint(Point& point, int64_t dx, int64_t dy) {
+  constexpr int64_t kMin = std::numeric_limits<int16_t>::min();
+  constexpr int64_t kMax = std::numeric_limits<int16_t>::max();
+  const int64_t x = point.x + dx;
+  const int64_t y = point.y + dy;
+  if (x < kMin || x > kMax || y < kMin || y > kMax) {
+    return false;
+  }
+  point = {static_cast<int16_t>(x), static_cast<int16_t>(y)};
+  return true;
+}
+
+void TranslateHint(Rect& hint, int64_t dx, int64_t dy) {
+  if (hint.Empty()) {
+    return;
+  }
+  Point origin{hint.x, hint.y};
+  constexpr int kMax = std::numeric_limits<int16_t>::max();
+  if (!TranslatePoint(origin, dx, dy) || origin.x + hint.width - 1 > kMax ||
+      origin.y + hint.height - 1 > kMax) {
+    hint = {};
+  } else {
+    hint.x = origin.x;
+    hint.y = origin.y;
+  }
+}
+
 constexpr bool ValidBlend(BlendMode blend) {
 #if MCUI_RENDER_EFFECTS
   return blend <= BlendMode::kSrcIn;
@@ -94,6 +121,7 @@ Canvas::Canvas(DisplayList& list, const Rect& viewport, FrameArena* arena)
 void Canvas::SetFrameArena(FrameArena* arena) { arena_ = arena; }
 FrameArena* Canvas::GetFrameArena() const { return arena_; }
 uint32_t Canvas::TruncatedTextCount() const { return truncated_text_count_; }
+uint32_t Canvas::IgnoredTransformCount() const { return ignored_transform_cmds_; }
 
 void Canvas::SetLayer(uint8_t z_layer) { z_layer_ = z_layer; }
 uint8_t Canvas::Layer() const { return z_layer_; }
@@ -254,6 +282,39 @@ Rect Canvas::GeometryBounds(int64_t left, int64_t top, int64_t right, int64_t bo
           static_cast<int16_t>(bottom - top)};
 }
 
+bool Canvas::GetPrimitiveTranslation(int64_t& dx, int64_t& dy) {
+  if (transform_.IsIdentity()) {
+    return true;
+  }
+  if (!detail::IsIntegerTranslation(transform_)) {
+    ++ignored_transform_cmds_;
+    return true;
+  }
+  // The nearest float inside either endpoint leaves room for int16_t coordinates and extents.
+  constexpr float kLimit = 0x1p63f;
+  if (transform_.tx <= -kLimit || transform_.tx >= kLimit ||
+      transform_.ty <= -kLimit || transform_.ty >= kLimit) {
+    return false;
+  }
+  dx = static_cast<int64_t>(transform_.tx);
+  dy = static_cast<int64_t>(transform_.ty);
+  return true;
+}
+
+bool Canvas::TranslatePrimitive(Point& origin, Rect& dirty_hint, Point* second) {
+  int64_t dx = 0;
+  int64_t dy = 0;
+  if (!GetPrimitiveTranslation(dx, dy)) {
+    return false;
+  }
+  if (dx == 0 && dy == 0) {
+    return true;
+  }
+  TranslateHint(dirty_hint, dx, dy);
+  return TranslatePoint(origin, dx, dy) &&
+         (second == nullptr || TranslatePoint(*second, dx, dy));
+}
+
 bool Canvas::Clear(uint32_t id, Color color) {
   DrawCmd cmd = MakeCommand(id, CmdType::kFillRect, viewport_, color, {});
   cmd.opaque = color.a == 255;
@@ -261,14 +322,36 @@ bool Canvas::Clear(uint32_t id, Color color) {
 }
 
 bool Canvas::FillRect(uint32_t id, const Rect& rect, Color color, const Rect& dirty_hint) {
-  DrawCmd cmd = MakeCommand(id, CmdType::kFillRect, rect, color, dirty_hint);
+  int64_t dx = 0;
+  int64_t dy = 0;
+  if (!GetPrimitiveTranslation(dx, dy)) {
+    return false;
+  }
+  Rect bounds = rect;
+  Rect hint = dirty_hint;
+  if (dx != 0 || dy != 0) {
+    const int64_t left = rect.x + dx;
+    const int64_t top = rect.y + dy;
+    bounds = GeometryBounds(left, top, left + rect.width, top + rect.height);
+    if (!bounds.Intersects(viewport_)) {
+      return false;
+    }
+    TranslateHint(hint, dx, dy);
+  }
+  DrawCmd cmd = MakeCommand(id, CmdType::kFillRect, bounds, color, hint);
   cmd.opaque = color.a == 255;
-  return !rect.Empty() && PushCommand(cmd);
+  return !bounds.Empty() && PushCommand(cmd);
 }
 
 bool Canvas::RoundRect(uint32_t id, const Rect& rect, int16_t radius, Color fill_color,
                        int16_t border_width, Color border_color, const Rect& dirty_hint) {
-  DrawCmd cmd = MakeCommand(id, CmdType::kRoundRect, rect, fill_color, dirty_hint);
+  Point origin{rect.x, rect.y};
+  Rect hint = dirty_hint;
+  if (!TranslatePrimitive(origin, hint)) {
+    return false;
+  }
+  DrawCmd cmd = MakeCommand(id, CmdType::kRoundRect,
+                            {origin.x, origin.y, rect.width, rect.height}, fill_color, hint);
   cmd.opaque = radius <= 0 && fill_color.a == 255 && (border_width <= 0 || border_color.a == 255);
   std::construct_at(&cmd.payload.round_rect,
                     decltype(cmd.payload.round_rect){radius, border_width, border_color});
@@ -277,7 +360,8 @@ bool Canvas::RoundRect(uint32_t id, const Rect& rect, int16_t radius, Color fill
 
 bool Canvas::Line(uint32_t id, Point p0, Point p1, int16_t thickness, Color color,
                   const Rect& dirty_hint) {
-  if (thickness <= 0) {
+  Rect hint = dirty_hint;
+  if (!TranslatePrimitive(p0, hint, &p1) || thickness <= 0) {
     return false;
   }
   const int leading_pad = (thickness + 1) / 2;
@@ -286,14 +370,15 @@ bool Canvas::Line(uint32_t id, Point p0, Point p1, int16_t thickness, Color colo
                                      std::min(p0.y, p1.y) - leading_pad,
                                      std::max(p0.x, p1.x) + trailing_pad,
                                      std::max(p0.y, p1.y) + trailing_pad);
-  DrawCmd cmd = MakeCommand(id, CmdType::kLine, bounds, color, dirty_hint);
+  DrawCmd cmd = MakeCommand(id, CmdType::kLine, bounds, color, hint);
   std::construct_at(&cmd.payload.line, decltype(cmd.payload.line){p0, p1, thickness});
   return !bounds.Empty() && PushCommand(cmd);
 }
 
 bool Canvas::Arc(uint32_t id, Point center, int16_t radius, int16_t thickness, int16_t start_deg_10,
                  int16_t end_deg_10, Color color, const Rect& dirty_hint) {
-  if (radius < 0 || thickness <= 0) {
+  Rect hint = dirty_hint;
+  if (!TranslatePrimitive(center, hint) || radius < 0 || thickness <= 0) {
     return false;
   }
   const int leading_extent = radius + (thickness + 1) / 2;
@@ -339,7 +424,7 @@ bool Canvas::Arc(uint32_t id, Point center, int16_t radius, int16_t thickness, i
       bounds = sector;
     }
   }
-  DrawCmd cmd = MakeCommand(id, CmdType::kArc, bounds, color, dirty_hint);
+  DrawCmd cmd = MakeCommand(id, CmdType::kArc, bounds, color, hint);
   std::construct_at(&cmd.payload.arc,
                     decltype(cmd.payload.arc){center, radius, thickness, start_deg_10, end_deg_10});
   return !bounds.Empty() && PushCommand(cmd);
@@ -347,7 +432,8 @@ bool Canvas::Arc(uint32_t id, Point center, int16_t radius, int16_t thickness, i
 
 bool Canvas::Text(uint32_t id, Point origin, const char* str, uint8_t scale, Color color,
                   const Rect& dirty_hint) {
-  if (str == nullptr || scale == 0) {
+  Rect hint = dirty_hint;
+  if (!TranslatePrimitive(origin, hint) || str == nullptr || scale == 0) {
     return false;
   }
   decltype(DrawCmd{}.payload.text) text{
@@ -358,14 +444,15 @@ bool Canvas::Text(uint32_t id, Point origin, const char* str, uint8_t scale, Col
   }
   const int64_t width = (static_cast<int64_t>(length) * 6 - 1) * scale;
   const Rect bounds = GeometryBounds(origin.x, origin.y, origin.x + width, origin.y + 7 * scale);
-  DrawCmd cmd = MakeCommand(id, CmdType::kText, bounds, color, dirty_hint);
+  DrawCmd cmd = MakeCommand(id, CmdType::kText, bounds, color, hint);
   std::construct_at(&cmd.payload.text, text);
   return !bounds.Empty() && PushCommand(cmd);
 }
 
 bool Canvas::Text(uint32_t id, Point origin, const char* str, const BitmapFont& font, Color color,
                   const Rect& dirty_hint) {
-  if (str == nullptr) {
+  Rect hint = dirty_hint;
+  if (!TranslatePrimitive(origin, hint) || str == nullptr) {
     return false;
   }
   decltype(DrawCmd{}.payload.text) text{
@@ -395,7 +482,7 @@ bool Canvas::Text(uint32_t id, Point origin, const char* str, const BitmapFont& 
     return false;
   }
   const Rect bounds = GeometryBounds(left, top, right, bottom);
-  DrawCmd cmd = MakeCommand(id, CmdType::kText, bounds, color, dirty_hint);
+  DrawCmd cmd = MakeCommand(id, CmdType::kText, bounds, color, hint);
   std::construct_at(&cmd.payload.text, text);
   return !bounds.Empty() && PushCommand(cmd);
 }
@@ -404,18 +491,29 @@ bool Canvas::Text(uint32_t id, Point origin, const char* str, const BitmapFont& 
 bool Canvas::TextTtf(uint32_t id, Point origin, const char* utf8, const TtfFont& font,
                      float size_px, Color color, uint32_t content_version, BlendMode blend,
                      bool dither, const Rect& dirty_hint) {
-  if (utf8 == nullptr || !font.Valid() || !std::isfinite(size_px) || size_px <= 0 ||
-      !ValidBlend(blend)) {
+  Rect hint = dirty_hint;
+  if (!TranslatePrimitive(origin, hint) || utf8 == nullptr || !font.Valid() ||
+      !std::isfinite(size_px) || size_px <= 0 || !ValidBlend(blend)) {
     return false;
   }
-  return TextTtfN(id, origin, utf8, std::strlen(utf8), font, size_px, color, content_version,
-                  blend, dither, dirty_hint);
+  return PushTtfText(id, origin, utf8, std::strlen(utf8), font, size_px, color, content_version,
+                     blend, dither, hint, 0);
 }
 
 bool Canvas::TextTtfN(uint32_t id, Point origin, const char* utf8, std::size_t length,
                       const TtfFont& font, float size_px, Color color, uint32_t content_version,
                       BlendMode blend, bool dither, const Rect& dirty_hint,
                       uint8_t trailing_ellipsis_dots) {
+  Rect hint = dirty_hint;
+  return TranslatePrimitive(origin, hint) &&
+         PushTtfText(id, origin, utf8, length, font, size_px, color, content_version, blend,
+                     dither, hint, trailing_ellipsis_dots);
+}
+
+bool Canvas::PushTtfText(uint32_t id, Point origin, const char* utf8, std::size_t length,
+                         const TtfFont& font, float size_px, Color color, uint32_t content_version,
+                         BlendMode blend, bool dither, const Rect& dirty_hint,
+                         uint8_t trailing_ellipsis_dots) {
   if (trailing_ellipsis_dots > 3 || (length != 0 && utf8 == nullptr)) {
     return false;
   }
@@ -468,11 +566,13 @@ bool Canvas::TextTtfN(uint32_t id, Point origin, const char* utf8, std::size_t l
 
 bool Canvas::Blit(uint32_t id, Point dst, const uint16_t* pixels, int16_t src_w, int16_t src_h,
                   int16_t src_stride, bool opaque, const Rect& dirty_hint) {
-  if (pixels == nullptr || src_w <= 0 || src_h <= 0 || src_stride < src_w) {
+  Rect hint = dirty_hint;
+  if (!TranslatePrimitive(dst, hint) || pixels == nullptr || src_w <= 0 || src_h <= 0 ||
+      src_stride < src_w) {
     return false;
   }
   const Rect bounds{dst.x, dst.y, src_w, src_h};
-  DrawCmd cmd = MakeCommand(id, CmdType::kBlit, bounds, {}, dirty_hint);
+  DrawCmd cmd = MakeCommand(id, CmdType::kBlit, bounds, {}, hint);
   cmd.opaque = opaque;
   std::construct_at(&cmd.payload.blit,
                     decltype(cmd.payload.blit){pixels, src_w, src_h, src_stride, dst});
@@ -482,12 +582,14 @@ bool Canvas::Blit(uint32_t id, Point dst, const uint16_t* pixels, int16_t src_w,
 bool Canvas::AlphaMask(uint32_t id, Point dst, const uint8_t* mask_data, int16_t src_w,
                        int16_t src_h, int16_t src_stride_bytes, uint8_t bpp, Color color,
                        const Rect& dirty_hint) {
-  if (mask_data == nullptr || src_w <= 0 || src_h <= 0 || (bpp != 1 && bpp != 4 && bpp != 8) ||
+  Rect hint = dirty_hint;
+  if (!TranslatePrimitive(dst, hint) || mask_data == nullptr || src_w <= 0 || src_h <= 0 ||
+      (bpp != 1 && bpp != 4 && bpp != 8) ||
       src_stride_bytes < (src_w * bpp + 7) / 8) {
     return false;
   }
   const Rect bounds{dst.x, dst.y, src_w, src_h};
-  DrawCmd cmd = MakeCommand(id, CmdType::kAlphaMask, bounds, color, dirty_hint);
+  DrawCmd cmd = MakeCommand(id, CmdType::kAlphaMask, bounds, color, hint);
   std::construct_at(
       &cmd.payload.alpha_mask,
       decltype(cmd.payload.alpha_mask){mask_data, src_w, src_h, src_stride_bytes, dst, bpp});
@@ -496,8 +598,7 @@ bool Canvas::AlphaMask(uint32_t id, Point dst, const uint8_t* mask_data, int16_t
 
 bool Canvas::AlphaMask(uint32_t id, Point dst, const AlphaMaskAsset& asset, Color color,
                        const Rect& dirty_hint) {
-  return asset.data != nullptr &&
-         AlphaMask(id, dst, asset.data, asset.width, asset.height, asset.stride_bytes, asset.bpp,
+  return AlphaMask(id, dst, asset.data, asset.width, asset.height, asset.stride_bytes, asset.bpp,
                    color, dirty_hint);
 }
 

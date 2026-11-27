@@ -18,7 +18,7 @@
 | 层级 | Target | 职责边界 | 禁止事项 |
 | :--- | :--- | :--- | :--- |
 | **L1 渲染层** | `mcui::render` | `DisplayList`、帧间脏区 Diff/合并/对齐、双缓冲渲染模式、圆屏裁剪、资源缓存、`IDisplayBackend` | 严禁出现 `Widget`、事件、手势、`Observable` 等任何 UI 概念 |
-| **L2 骨架层** | `mcui::core` | `WidgetId`、节点/布局（可选 Clay）、输入与手势路由、零堆分配 `Observable<T>`、动画/滚动状态槽、图层栈与快照转场 | 严禁硬编码具体视觉皮肤或绑定特定应用架构（如强制 MVVM） |
+| **L2 骨架层** | `mcui::core` | `WidgetId`、输入与手势路由、零堆分配 `Observable<T>`、动画/滚动状态槽、图层栈与快照转场 | 严禁硬编码具体视觉皮肤或绑定特定应用架构（如强制 MVVM） |
 | **L3 UI 层** | `mcui::kit` | 基于 L1+L2 组合的可换肤控件、声明式页面构建器、`CustomCanvas` 降层逃生舱及 L3 专属复杂组件状态/配置 | 严禁绕过 L1/L2 公共接口访问下层私有实现；严禁为单一 L3 组件向 L2 渗透或膨胀 `mcui::core` |
 | **后端层** | `backends/` | 仅保留通用生态后端（`m5gfx/`）与双轨仿真后端（`headless/`、`wasm/`） | 严禁在仓库内写入具体板卡/总线的 MCU 硬件驱动（如 `esp_lcd_qspi`） |
 

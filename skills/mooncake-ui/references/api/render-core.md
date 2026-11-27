@@ -207,8 +207,15 @@ enum class PushStatus : uint8_t { kOk, kFull, kDuplicateId };
 
 class DisplayList {
  public:
+  static constexpr std::size_t RecommendedIndexCapacity(std::size_t cmd_capacity);
   DisplayList() = default;
   DisplayList(DrawCmd* storage, std::size_t capacity);
+  DisplayList(DrawCmd* storage, std::size_t capacity, int32_t* index_slots,
+              std::size_t index_slot_capacity);
+  DisplayList(const DisplayList& other) noexcept;
+  DisplayList& operator=(const DisplayList& other) noexcept;
+  DisplayList(DisplayList&& other) noexcept;
+  DisplayList& operator=(DisplayList&& other) noexcept;
 
   void Clear();
   bool Push(const DrawCmd& cmd);
@@ -219,6 +226,21 @@ class DisplayList {
   DrawCmd* MutableData();
   const DrawCmd* FindById(uint32_t id) const;
   int32_t FindIndexById(uint32_t id) const;
+  bool HasIndex() const;
+  void Swap(DisplayList& other) noexcept;
+};
+
+template <std::size_t N>
+class StaticDisplayList {
+ public:
+  static constexpr std::size_t kIndexCapacity = DisplayList::RecommendedIndexCapacity(N);
+  StaticDisplayList();
+  StaticDisplayList(const StaticDisplayList&) = delete;
+  StaticDisplayList& operator=(const StaticDisplayList&) = delete;
+  DisplayList& List();
+  const DisplayList& List() const;
+  operator DisplayList&();
+  operator const DisplayList&() const;
 };
 
 struct DirtyConfig {
@@ -227,6 +249,24 @@ struct DirtyConfig {
   uint32_t merge_overhead_px = 1024;
 };
 ```
+
+A list with command storage and a positive command capacity can use a caller-supplied index.
+The index needs at least two slots, a power-of-two slot count, and strictly more slots than the
+command capacity. Invalid or omitted slots leave `HasIndex()` false and queries use linear
+lookup. `RecommendedIndexCapacity(N)` sizes a zero-heap index, and `StaticDisplayList<N>` embeds
+both arrays. With an index, ID lookup and single-command insertion take amortized O(1).
+`Clear()` resets the index along with the command count.
+
+An indexed list borrows both arrays exclusively. Keep them alive while any list or compositor
+borrows them, and keep recorded IDs stable even when editing other command fields through
+`MutableData()`. A copy is a non-indexed shallow view of the same commands and cannot edit
+storage while the indexed list holds the exclusive borrow. Clearing the copy leaves the
+indexed list intact. A move transfers both borrows and empties the source. Self-assignment
+preserves the list, and `Swap()` exchanges both borrows and command counts in O(1).
+
+`DirtyTracker` skips pairwise order checks when matched commands keep their layer and relative
+order within it. With both frame lists indexed, insertions and deletions under this condition
+take amortized O(N). With either index absent, the frame diff can take O(N²) for ID lookup.
 
 ### `Canvas` State Stack & Drawing API
 ```cpp
@@ -245,6 +285,7 @@ class Canvas {
   void SetFrameArena(FrameArena* arena);
   FrameArena* GetFrameArena() const;
   uint32_t TruncatedTextCount() const;
+  uint32_t IgnoredTransformCount() const;
 
   // Layer, clip, transform, quality, and alpha-mask state
   void SetLayer(uint8_t z_layer);
@@ -314,10 +355,16 @@ class Canvas {
 > 1. **Unique Stable IDs**: Every command `id` within a `DisplayList` must be unique. Splitting rapidly changing digits into separate stable IDs drastically shrinks dirty rects.
 > 2. **`Canvas::PushTransform` Scope Matrix**:
 >    * **Transform-aware**: `BlitSurface`, `BlitSubSurface`, `BlitTransform`, `BlitNineSlice`, `AlphaMaskTransform`, `FillPath`/`StrokePath`, and `CustomPixelPass` bounds.
->    * **Screen-space (not transformed)**: `Clear`, `FillRect`, `RoundRect`, `Line`, `Arc`, `Text`, `TextTtf`/`TextTtfN`, `Blit`, `AlphaMask`, clip rects, and `AlphaMaskDesc::origin`.
+>    * **Integer translation**: `FillRect`, `RoundRect`, `Line`, `Arc`, both `Text` overloads, `TextTtf`/`TextTtfN`, `Blit`, and both `AlphaMask` overloads translate their coordinates and nonempty dirty hints. A dirty hint outside the coordinate range becomes empty, which restores bounds-based invalidation. Other affine transforms keep these commands at their supplied coordinates and increment the canvas's cumulative `IgnoredTransformCount()`.
+>    * **Screen-space**: `Clear`, clip rects, and `AlphaMaskDesc::origin`.
 > 3. **Text recording**. `Canvas::Text` stores up to 24 bytes inline. Without an arena, longer text is truncated at a UTF-8 code point boundary and increments the canvas's cumulative `TruncatedTextCount()`. With an arena, longer text is copied in full. `DrawBitmapTextLayout` handles wrapping, alignment, and ellipsis.
 > 4. **In-Place Buffer Updates**: Increment `content_version` whenever mutating a `SurfaceView` in place so `DirtyTracker` invalidates the command.
 > 5. **Paired `ClipGuard`**: Always pair `EnterClipScope` with `ExitClipScope` to restore clip, transform, layer, quality, and alpha-mask state.
+
+Integer translation applies to L1 `Canvas` core primitives and their nonempty dirty hints.
+L3 `PageBuilder` layout, widget clipping, and `HitRegistry` hit bounds use viewport device
+coordinates. Use an identity canvas transform when calling `PageBuilder` and set the
+`PageContext::viewport` origin to position the page.
 
 With an arena bound, `TextTtf` and `TextTtfN` copy all input bytes for non-empty runs, so the caller can reuse the input buffer immediately after recording. Without an arena, those methods borrow the input through the last replay. A zero-length `TextTtfN` run can draw its trailing ellipsis without allocating arena storage.
 
@@ -454,6 +501,8 @@ struct CompositorConfig {
 #if MCUI_RENDER_EFFECTS
   EffectsScratch effects_scratch{};
 #endif
+  int32_t* prev_cmd_index_slots = nullptr;
+  std::size_t prev_cmd_index_capacity = 0;
 };
 
 class Compositor {
@@ -463,6 +512,7 @@ class Compositor {
   void Invalidate(const Rect& rect);
   void InvalidateAll();
   FrameStats RenderFrame(const DisplayList& curr);
+  FrameStats RenderFrameSwap(DisplayList& curr);
 #if MCUI_RENDER_EFFECTS
   std::size_t LastEffectsScratchPeakBytes() const;
 #endif
@@ -476,6 +526,18 @@ RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
 > **Contracts**:
 > * **Display Ownership Handoff**: When a temporary overlay/app with its own `Compositor` releases the screen, call `InvalidateAll()` on the foreground `Compositor` to force a clean redraw even if its commands did not change.
 > * **Atomic Preflight**: If history capacity or optional extension scratch is insufficient, `RenderFrame` returns `RenderStatus::kScratchExhausted` before the first `BeginFrame`/`Present` call.
+> * **Frame Storage Exchange**. `RenderFrameSwap` returns `kOk` or `kIdle` only after it
+>   completes normally and clears the input list. Distinct buffers with equal command capacity
+>   exchange in O(1). An idle frame with equivalent commands just clears the input list.
+>   Different capacities use the normal history copy path. The compositor invalidates history
+>   as soon as the two command buffers have the same address, and that invalidation persists
+>   if preflight ends the frame early. A successful swap call with aliased or absent history
+>   storage requests a full redraw on the next frame.
+> * **Extension Failures**. If rasterizer preparation, effects validation, or effects execution
+>   returns `kIdle`, `RenderFrameSwap` reports `kInvalidConfig`. Failed swap calls preserve the
+>   input commands, buffer, and index. An interruption during effects execution ends the
+>   backend frame and requests a full redraw. `RenderFrame` forwards the extension status.
+> * **History Index**. The history slots are optional and follow the same sizing rules as `DisplayList`. Both command arrays and their corresponding index arrays must outlive the compositor and the recording list because the buffers can alternate between them.
 > * **HW 2D Decorators**: Custom `IRasterizer` wrappers must complete DMA waits and D-Cache invalidation inside `FinishSurface(target)` and must never retain `&cmd` pointers across calls.
 
 ### Minimal L1 Loop Example
