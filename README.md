@@ -6,25 +6,38 @@ An AI-native, agent-ready C++20 graphics and UI toolkit for embedded systems.
 
 ## Explore with an AI agent
 
-**TL;DR**
+### TL;DR
 
 ```text
-Read [https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md](https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md).
-In under 200 words, explain what MooncakeUI is, how its three layers (L1 render, L2 core, L3 kit) differ, and when to use each layer. Use only what the document says, and say so when something is not covered.
+Read:
+https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
+
+In under 200 words, explain what MooncakeUI is, how its layered architecture
+is organized, and when to use each layer. Use only what the document says,
+and say so when something is not covered.
 ```
 
 *Paste into any AI agent that can read URLs.*
 
-**Evaluate on your project**
+### Evaluate on your project
 
 ```text
-Read [https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md](https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md) and [https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md](https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md).
-Then inspect this project's display driver, memory budget, and UI screens. Identify the top 3 places where MooncakeUI would simplify the code or reduce overhead, specify which layer (L1 only, L2+L1, or L3) fits each, and sketch the smallest screen using only documented APIs. Do not edit any files.
+Read:
+- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
+- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
+
+Inspect this project's display driver, memory budget, and UI screens.
+Identify the top 3 places where MooncakeUI would simplify the code or reduce
+overhead, recommend the right layer combination for each, and sketch the
+simplest screen in your reply using only documented APIs.
+Do not modify any project files.
 ```
 
 *Paste into a coding agent open in your repo.*
 
-Install the bundled [`mooncake-ui`](skills/mooncake-ui/SKILL.md) skill:
+### Install the bundled skill
+
+Install [`mooncake-ui`](skills/mooncake-ui/SKILL.md) to equip coding agents with MooncakeUI's end-to-end embedded UI workflow — hardware and memory budgeting, layering, visual/motion craft, exact APIs, simulation, and performance tuning:
 
 ```sh
 npx skills add Forairaaaaa/mooncake-ui --skill mooncake-ui

@@ -6,25 +6,36 @@
 
 ## 用 AI Agent 探索
 
-**速览（TL;DR）**
+### 速览（TL;DR）
 
 ```text
-阅读 [https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md](https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md)。
-用 200 字以内说明 MooncakeUI 是什么、三层架构（L1 render / L2 core / L3 kit）各自的职责差异，以及什么场景该用哪一层。只基于文档内容回答，未提及的内容直接说明。
+阅读以下文档：
+https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
+
+用 200 字以内说明 MooncakeUI 是什么、分层架构如何划分，以及不同场景
+如何选用。只基于文档内容回答，未提及的内容直接说明。
 ```
 
 *贴给任意可读取网页的 AI Agent。*
 
-**结合你的项目评估**
+### 结合你的项目评估
 
 ```text
-阅读 [https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md](https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md) 和 [https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md](https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md)。
-然后结合当前项目的显示驱动、内存预算和界面页面，找出最适合引入 MooncakeUI 以简化代码或降低开销的 3 个位置，说明每个位置适合哪一层（仅 L1、L2+L1 或 L3），并仅使用文档中出现的 API 为最小的一个页面写出草案。不要修改任何文件。
+阅读以下文档：
+- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
+- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
+
+结合当前项目的显示驱动、内存预算和界面页面，找出最适合引入 MooncakeUI
+以简化代码或降低开销的 3 个位置，说明每个位置适合的层级组合，并挑其中
+最简单的一个页面，仅用文档中出现的 API 在回复中给出改写示例（仅输出
+分析与示例代码，不要修改任何项目文件）。
 ```
 
 *贴给已打开你项目仓库的编码 Agent。*
 
-安装仓库内置的 [`mooncake-ui`](skills/mooncake-ui/SKILL.md) 技能包：
+### 安装内置 Agent 技能
+
+安装 [`mooncake-ui`](skills/mooncake-ui/SKILL.md) 技能包，为编码 Agent 注入完整的 MooncakeUI 嵌入式 UI 工程工作流——覆盖硬件与内存规划、分层架构、视觉与动效打磨、精确 API、仿真验证与性能调优：
 
 ```sh
 npx skills add Forairaaaaa/mooncake-ui --skill mooncake-ui
