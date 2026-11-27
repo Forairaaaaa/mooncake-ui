@@ -1,7 +1,10 @@
+#if MCUI_RENDER_TTF
+
 #include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -144,6 +147,9 @@ bool MatchesDirectAndStrip() {
     CHECK(std::any_of(direct.bytes.begin(), direct.bytes.end(), [](auto b) { return b != 0; }));
     CHECK(first.rasterizer.LastTtfScratchPeakBytes() > 0);
     CHECK(first.cache.PinnedSlots() == first.cache.UsedSlots() && first.cache.UsedSlots() > 7);
+    strip_comp.InvalidateAll();
+    CHECK(strip_comp.RenderFrame(second.list).status == RenderStatus::kOk);
+    CHECK(second.rasterizer.LastTtfScratchPeakBytes() == 0 && strip.bytes == direct.bytes);
   }
   return true;
 }
@@ -167,6 +173,7 @@ bool PreflightFailureAndRetry() {
   TtfFont font;
   CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 1));
   Fixture<4> f;
+  f.rasterizer.SetTtfOverflowPolicy(TtfOverflowPolicy::kStrictFail);
   Backend backend(PixelFormat::kAlpha8);
   uint8_t pixels[kScreen.Area()];
   std::fill(std::begin(pixels), std::end(pixels), 0xb5);
@@ -179,6 +186,7 @@ bool PreflightFailureAndRetry() {
   CHECK(f.canvas.TextTtf(1, {0, 0}, "ABCDEF", font, 20, kInk));
   CHECK(comp.RenderFrame(f.list).status == RenderStatus::kScratchExhausted);
   CHECK(backend.begins == 0 && backend.presents == 0 && f.cache.PinnedSlots() == 4);
+  CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 1);
   CHECK(RenderToSurface(f.rasterizer, target, f.list, kTransparent) ==
         RenderStatus::kScratchExhausted);
   CHECK(std::all_of(std::begin(pixels), std::end(pixels), [](auto x) { return x == 0xb5; }));
@@ -191,8 +199,427 @@ bool PreflightFailureAndRetry() {
   CHECK(comp.RenderFrame(f.list).status == RenderStatus::kScratchExhausted);
   CHECK(backend.begins == 0 && backend.presents == 0);
   f.rasterizer.SetTtfCache(&f.cache, {f.scratch, sizeof(f.scratch)});
+  CHECK(f.rasterizer.GetTtfOverflowPolicy() == TtfOverflowPolicy::kStrictFail);
+  CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0 &&
+        f.rasterizer.LastTtfScratchPeakBytes() == 0);
   CHECK(comp.RenderFrame(f.list).status == RenderStatus::kOk);
   CHECK(backend.begins == 1 && backend.presents == 1);
+  return true;
+}
+
+using AlphaFrame = std::array<uint8_t, kScreen.Area()>;
+
+Surface AlphaTarget(AlphaFrame& pixels) {
+  return Surface::FromAlpha8(pixels.data(), kScreen.width, kScreen.height, kScreen.width);
+}
+
+void SetFontU16(uint8_t* bytes, uint16_t value) {
+  bytes[0] = static_cast<uint8_t>(value >> 8);
+  bytes[1] = static_cast<uint8_t>(value);
+}
+
+constexpr std::size_t kLocaOffset = 1124;
+constexpr std::size_t kGlyfOffset = 1344;
+constexpr std::size_t kBGlyphOffset = 1398;
+constexpr uint16_t kFixtureGlyphCount = 108;
+constexpr uint16_t kAGlyphIndex = 1;
+constexpr uint16_t kBGlyphIndex = 2;
+
+bool ValidatesGlyphsLazily() {
+  constexpr uint16_t kBGlyphSize = 122;
+  constexpr char kText[] = "A B A";
+  constexpr Point kOrigin{8, 4};
+  constexpr int kSize = 20;
+  auto bytes = std::to_array(kMediaFont);
+  auto* glyph = bytes.data() + kBGlyphOffset;
+  SetFontU16(glyph, 0);
+  AlphaFrame expected{};
+  {
+    TtfFont font;
+    Fixture<4> f;
+    CHECK(font.Init(bytes.data(), bytes.size(), 1));
+    CHECK(f.canvas.TextTtf(1, kOrigin, kText, font, kSize, kInk));
+    CHECK(RenderToSurface(f.rasterizer, AlphaTarget(expected), f.list, kTransparent) ==
+          RenderStatus::kOk);
+    CHECK(std::any_of(expected.begin(), expected.end(), [](uint8_t pixel) { return pixel != 0; }));
+  }
+
+  const auto check_damaged = [&] {
+    TtfFont font;
+    CHECK(font.Init(bytes.data(), bytes.size(), 2));
+    Fixture<4> f;
+    f.rasterizer.SetTtfOverflowPolicy(TtfOverflowPolicy::kStrictFail);
+    CHECK(f.canvas.TextTtf(1, kOrigin, "B", font, kSize, kInk) && f.list.Count() == 0);
+    CHECK(f.canvas.TextTtf(1, kOrigin, kText, font, kSize, kInk));
+    AlphaFrame pixels{};
+    const auto target = AlphaTarget(pixels);
+    CHECK(RenderToSurface(f.rasterizer, target, f.list, kTransparent) == RenderStatus::kOk);
+    CHECK(pixels == expected && f.cache.PinnedSlots() == 1);
+    CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0);
+
+    Backend backend(PixelFormat::kAlpha8);
+    Compositor comp(backend, f.rasterizer,
+                    {.primary_surface = target,
+                     .prev_cmd_storage = f.history,
+                     .prev_cmd_capacity = std::size(f.history),
+                     .clear_color = kTransparent});
+    CHECK(comp.RenderFrame(f.list).status == RenderStatus::kOk);
+    CHECK(backend.presents > 0 &&
+          std::equal(expected.begin(), expected.end(), backend.bytes.begin()));
+#if MCUI_RENDER_VECTOR
+    PathVerb verbs[128]{};
+    PointF points[128]{};
+    PathBuilder path(verbs, std::size(verbs), points, std::size(points));
+    CHECK(font.BuildGlyphPath('A', kSize, path));
+    const auto saved_verbs = std::to_array(verbs);
+    const auto saved_points = std::to_array(points);
+    const auto previous_count = path.VerbCount();
+    CHECK(!font.BuildGlyphPath('B', kSize, path));
+    CHECK(path.VerbCount() == previous_count && !path.Overflowed());
+    CHECK(std::equal(saved_verbs.begin(), saved_verbs.end(), verbs));
+    CHECK(std::equal(saved_points.begin(), saved_points.end(), points, [](PointF a, PointF b) {
+      return a.x == b.x && a.y == b.y;
+    }));
+#endif
+    return true;
+  };
+
+  SetFontU16(glyph, 0xfffe);
+  CHECK(check_damaged());
+
+  SetFontU16(glyph, 1);
+  SetFontU16(glyph + 10, 0);
+  SetFontU16(glyph + 12, kBGlyphSize - 16);
+  glyph[kBGlyphSize - 2] = 0x37;
+  CHECK(check_damaged());
+
+  SetFontU16(glyph, 0xffff);
+  SetFontU16(glyph + 10, 2);
+  SetFontU16(glyph + 12, kBGlyphIndex);
+  SetFontU16(glyph + 14, 0);
+  CHECK(check_damaged());
+  return true;
+}
+
+class CompositeFontFixture {
+ public:
+  struct Component {
+    uint16_t glyph_index;
+    uint16_t flags = 0;
+  };
+
+  uint8_t* AddComposite(std::initializer_list<Component> components,
+                        std::size_t instruction_bytes = 0) {
+    auto* glyph = AppendGlyph(10 + 6 * components.size() + instruction_bytes);
+    SetFontU16(glyph, 0xffff);
+    auto* data = glyph + 10;
+    for (auto it = components.begin(); it != components.end(); ++it, data += 6) {
+      const uint16_t more = it + 1 == components.end() ? 0 : 0x20;
+      SetFontU16(data, it->flags | more | 0x02);
+      SetFontU16(data + 2, it->glyph_index);
+    }
+    return data;
+  }
+
+  void AddRectangleWithRepeatedPoints(std::size_t point_count) {
+    const auto repeated_points = point_count - 4;
+    const auto repeated_flag_bytes = 2 * ((repeated_points + 255) / 256);
+    constexpr uint8_t kCornerFlags[] = {0x21, 0x21, 0x11, 0x21};
+    constexpr int kDeltas[] = {7, 1321, -1321, 1490};
+    auto* glyph = AppendGlyph(14 + std::size(kCornerFlags) + repeated_flag_bytes +
+                              2 * std::size(kDeltas));
+    SetFontU16(glyph, 1);
+    SetFontU16(glyph + 10, static_cast<uint16_t>(point_count - 1));
+    auto* data = std::copy(std::begin(kCornerFlags), std::end(kCornerFlags), glyph + 14);
+    for (auto remaining = repeated_points; remaining > 0;) {
+      const auto run = std::min(remaining, std::size_t{256});
+      *data++ = 0x39;
+      *data++ = static_cast<uint8_t>(run - 1);
+      remaining -= run;
+    }
+    for (int delta : kDeltas) {
+      SetFontU16(data, static_cast<uint16_t>(delta));
+      data += 2;
+    }
+  }
+
+  bool InitFont(TtfFont& font) {
+    for (auto index = next_glyph_; index <= kFixtureGlyphCount; ++index) {
+      SetLocation(index);
+    }
+    return font.Init(bytes_.data(), bytes_.size(), 2);
+  }
+
+ private:
+  void SetLocation(std::size_t index) {
+    SetFontU16(bytes_.data() + kLocaOffset + index * 2,
+               static_cast<uint16_t>((next_offset_ - kGlyfOffset) / 2));
+  }
+
+  uint8_t* AppendGlyph(std::size_t size) {
+    SetLocation(next_glyph_++);
+    auto* glyph = bytes_.data() + next_offset_;
+    std::fill_n(glyph, size, 0);
+    std::copy_n(kMediaFont + kGlyfOffset + 2, 8, glyph + 2);
+    next_offset_ += size;
+    return glyph;
+  }
+
+  std::array<uint8_t, sizeof(kMediaFont)> bytes_ = std::to_array(kMediaFont);
+  std::size_t next_offset_ = kBGlyphOffset;
+  std::size_t next_glyph_ = kBGlyphIndex;
+};
+
+bool CheckCompositeGlyph(CompositeFontFixture& fixture, bool valid, TtfScratch scratch = {},
+                         [[maybe_unused]] std::size_t path_capacity = 64) {
+  constexpr char kText[] = "A B A";
+  constexpr Point kOrigin{8, 4};
+  constexpr int kSize = 20;
+  auto blank_bytes = std::to_array(kMediaFont);
+  SetFontU16(blank_bytes.data() + kBGlyphOffset, 0);
+  TtfFont blank_font, font;
+  CHECK(blank_font.Init(blank_bytes.data(), blank_bytes.size(), 1));
+  CHECK(fixture.InitFont(font));
+  Fixture<2> f;
+  f.rasterizer.SetTtfOverflowPolicy(TtfOverflowPolicy::kStrictFail);
+  AlphaFrame blank{}, pixels{};
+  CHECK(f.canvas.TextTtf(1, kOrigin, kText, blank_font, kSize, kInk));
+  CHECK(RenderToSurface(f.rasterizer, AlphaTarget(blank), f.list, kTransparent) ==
+        RenderStatus::kOk);
+  CHECK(std::any_of(blank.begin(), blank.end(), [](uint8_t pixel) { return pixel != 0; }));
+
+  f.list.Clear();
+  f.cache.Clear();
+  if (scratch.Valid()) {
+    f.rasterizer.SetTtfCache(&f.cache, scratch);
+  }
+  CHECK(f.canvas.TextTtf(1, kOrigin, "B", font, kSize, kInk));
+  CHECK(f.list.Count() == static_cast<std::size_t>(valid));
+  f.list.Clear();
+  CHECK(f.canvas.TextTtf(1, kOrigin, kText, font, kSize, kInk));
+  CHECK(RenderToSurface(f.rasterizer, AlphaTarget(pixels), f.list, kTransparent) ==
+        RenderStatus::kOk);
+  CHECK(f.cache.PinnedSlots() == (valid ? 2u : 1u));
+  CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0);
+  CHECK((pixels != blank) == valid);
+#if MCUI_RENDER_VECTOR
+  const auto verbs = std::make_unique_for_overwrite<PathVerb[]>(path_capacity);
+  const auto points = std::make_unique_for_overwrite<PointF[]>(path_capacity);
+  PathBuilder path(verbs.get(), path_capacity, points.get(), path_capacity);
+  CHECK(font.BuildGlyphPath('B', kSize, path) == valid);
+  CHECK(!path.Overflowed() && path.View().Empty() == !valid);
+  CHECK(path.View().ComputeBounds().Empty() == !valid);
+#endif
+  return true;
+}
+
+bool ValidatesCompositeInstructionTail() {
+  constexpr uint16_t kHaveInstructions = 0x0100;
+  for (const auto tail_bytes : {0u, 2u, 4u}) {
+    CompositeFontFixture fixture;
+    auto* tail = fixture.AddComposite({{kAGlyphIndex, kHaveInstructions}, {kAGlyphIndex}},
+                                      tail_bytes);
+    if (tail_bytes >= 2) {
+      SetFontU16(tail, 2);
+    }
+    CHECK(CheckCompositeGlyph(fixture, tail_bytes == 4));
+  }
+  return true;
+}
+
+bool ValidatesCompositeDepthBoundary() {
+  constexpr int kMaxDepth = 32;
+  for (const int depth : {kMaxDepth, kMaxDepth + 1}) {
+    CompositeFontFixture fixture;
+    for (int level = 0; level < depth; ++level) {
+      const auto child = level + 1 == depth ? kAGlyphIndex
+                                           : static_cast<uint16_t>(kBGlyphIndex + level + 1);
+      fixture.AddComposite({{child}});
+    }
+    CHECK(CheckCompositeGlyph(fixture, depth == kMaxDepth));
+  }
+  return true;
+}
+
+bool ValidatesCompositePointBudgetBoundary() {
+  constexpr std::size_t kBudget = 65'536;
+  constexpr std::size_t kGlyphVisits = 1 + 3;
+  constexpr auto kPointsPerRectangle = (kBudget - kGlyphVisits) / 2;
+  constexpr std::size_t kScratchBytes = 4 * 1024 * 1024;
+  const auto scratch = std::make_unique_for_overwrite<uint8_t[]>(kScratchBytes);
+  for (const auto extra_points : {0u, 1u}) {
+    CompositeFontFixture fixture;
+    fixture.AddComposite({{kBGlyphIndex + 1}, {kBGlyphIndex + 2}, {0}});
+    fixture.AddRectangleWithRepeatedPoints(kPointsPerRectangle);
+    fixture.AddRectangleWithRepeatedPoints(kPointsPerRectangle + extra_points);
+    CHECK(CheckCompositeGlyph(fixture, extra_points == 0, {scratch.get(), kScratchBytes},
+                              UINT16_MAX));
+  }
+  return true;
+}
+
+bool SkipsOversizedAndScratchExhaustedGlyphs() {
+  constexpr Rect kFill{260, 55, 12, 9};
+  constexpr Point kTextOrigin{4, 4};
+  constexpr Point kDroppedOrigin{120, 0};
+  TtfFont font;
+  CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 1));
+  Fixture<2> f;
+  CHECK(f.rasterizer.GetTtfOverflowPolicy() == TtfOverflowPolicy::kSkipGlyph);
+  AlphaFrame expected{}, pixels{};
+  CHECK(f.canvas.FillRect(1, kFill, kInk));
+  CHECK(f.canvas.TextTtf(2, kTextOrigin, "A", font, 20, kInk));
+  CHECK(RenderToSurface(f.rasterizer, AlphaTarget(expected), f.list, kTransparent) ==
+        RenderStatus::kOk);
+  CHECK(expected[kFill.y * kScreen.width + kFill.x] == kInk.a);
+  CHECK(std::any_of(expected.begin(), expected.begin() + kScreen.width * kFill.y,
+                    [](uint8_t pixel) { return pixel != 0; }));
+
+  f.cache.Clear();
+  f.list.Clear();
+  CHECK(f.canvas.FillRect(1, kFill, kInk));
+  CHECK(f.canvas.TextTtf(3, kDroppedOrigin, "BB", font, 100, kInk));
+  CHECK(f.canvas.TextTtf(2, kTextOrigin, "A", font, 20, kInk));
+  const auto target = AlphaTarget(pixels);
+  CHECK(RenderToSurface(f.rasterizer, target, f.list, kTransparent) == RenderStatus::kOk);
+  CHECK(pixels == expected && f.rasterizer.LastTtfDroppedGlyphs() == 2);
+  CHECK(f.cache.PinnedSlots() == 1);
+
+  f.cache.Clear();
+  f.list.Clear();
+  CHECK(f.canvas.TextTtf(4, kTextOrigin, "BA", font, 20, kInk));
+  CHECK(f.rasterizer.PrepareFrame(f.list, kScreen) == RenderStatus::kOk);
+  CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0 && f.cache.PinnedSlots() == 2);
+  f.rasterizer.SetTtfCache(&f.cache, {f.scratch, 1});
+  f.list.Clear();
+  CHECK(f.canvas.FillRect(1, kFill, kInk));
+  CHECK(f.canvas.TextTtf(3, kDroppedOrigin, "CC", font, 20, kInk));
+  CHECK(f.canvas.TextTtf(2, kTextOrigin, "A", font, 20, kInk));
+  CHECK(RenderToSurface(f.rasterizer, target, f.list, kTransparent) == RenderStatus::kOk);
+  CHECK(pixels == expected && f.rasterizer.LastTtfDroppedGlyphs() == 2);
+  CHECK(f.cache.EvictionCount() == 1 && f.cache.UsedSlots() == 1 && f.cache.PinnedSlots() == 1);
+  CHECK(!f.slots[0].occupied && !f.slots[0].pinned);
+
+  f.rasterizer.SetTtfCache(nullptr, {f.scratch, sizeof(f.scratch)});
+  CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0);
+  CHECK(f.rasterizer.PrepareFrame(f.list, kScreen) == RenderStatus::kScratchExhausted);
+  TtfGlyphCache invalid_cache;
+  f.rasterizer.SetTtfCache(&invalid_cache, {f.scratch, sizeof(f.scratch)});
+  CHECK(f.rasterizer.PrepareFrame(f.list, kScreen) == RenderStatus::kScratchExhausted);
+  f.rasterizer.SetTtfCache(&f.cache, {});
+  CHECK(f.rasterizer.PrepareFrame(f.list, kScreen) == RenderStatus::kScratchExhausted);
+  f.rasterizer.SetTtfCache(&f.cache, {f.scratch, sizeof(f.scratch)});
+  f.commands[1].payload.ttf_text.size_px_x4 = 0;
+  CHECK(f.rasterizer.PrepareFrame(f.list, kScreen) == RenderStatus::kScratchExhausted);
+  CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0);
+  return true;
+}
+
+bool SkipsPinnedCacheOverflowAndRepaintsOnInvalidation() {
+  constexpr Rect kFill{260, 55, 12, 9};
+  constexpr Point kFirst{4, 4};
+  constexpr Point kSecond{120, 4};
+  TtfFont font;
+  CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 1));
+  Fixture<1> f, reference;
+  Backend backend(PixelFormat::kAlpha8);
+  AlphaFrame pixels{}, expected{};
+  Compositor comp(backend, f.rasterizer,
+                  {.primary_surface = AlphaTarget(pixels),
+                   .prev_cmd_storage = f.history,
+                   .prev_cmd_capacity = std::size(f.history),
+                   .clear_color = kTransparent});
+  CHECK(f.canvas.FillRect(1, kFill, kInk));
+  CHECK(f.canvas.TextTtf(2, kFirst, "A", font, 20, kInk));
+  CHECK(f.canvas.TextTtf(3, kSecond, "BB", font, 20, kInk));
+  CHECK(reference.canvas.FillRect(1, kFill, kInk));
+  CHECK(reference.canvas.TextTtf(2, kFirst, "A", font, 20, kInk));
+  CHECK(RenderToSurface(reference.rasterizer, AlphaTarget(expected), reference.list,
+                        kTransparent) == RenderStatus::kOk);
+  CHECK(comp.RenderFrame(f.list).status == RenderStatus::kOk);
+  CHECK(pixels == expected && f.rasterizer.LastTtfDroppedGlyphs() == 2);
+  CHECK(f.cache.PinnedSlots() == 1);
+
+  f.list.Clear();
+  CHECK(f.canvas.FillRect(1, kFill, kInk));
+  CHECK(f.canvas.TextTtf(3, kSecond, "BB", font, 20, kInk));
+  const auto second_frame = comp.RenderFrame(f.list);
+  CHECK(second_frame.status == RenderStatus::kOk && !second_frame.full_frame);
+  CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0);
+  CHECK(f.cache.PinnedSlots() == 1);
+  const auto second_bounds = f.list.Data()[1].bounds;
+  for (int y = second_bounds.y; y < second_bounds.Bottom(); ++y) {
+    const auto row = pixels.begin() + y * kScreen.width;
+    CHECK(std::all_of(row + second_bounds.x, row + second_bounds.Right(),
+                      [](uint8_t pixel) { return pixel == 0; }));
+  }
+  comp.Invalidate(second_bounds);
+  CHECK(comp.RenderFrame(f.list).status == RenderStatus::kOk);
+  CHECK(RenderToSurface(reference.rasterizer, AlphaTarget(expected), f.list, kTransparent) ==
+        RenderStatus::kOk);
+  CHECK(pixels == expected && std::equal(expected.begin(), expected.end(), backend.bytes.begin()));
+  return true;
+}
+
+bool HandlesWideGlyphScanlineScratchExhaustion() {
+  constexpr uint16_t kCellSize = 512;
+  constexpr int kNarrowGlyphSizePx = 119;
+  constexpr int kWideGlyphSizePx = 512;
+  constexpr Point kWideOrigin{4, -100};
+  constexpr Rect kFill{280, 60, 20, 10};
+  TtfFont font;
+  CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 1));
+  Fixture<1> f;
+  TtfGlyphSlot slot{};
+  uint8_t atlas[std::size_t{kCellSize} * kCellSize]{};
+  alignas(std::max_align_t) uint8_t scratch[16 * 1024]{};
+  TtfGlyphCache cache(&slot, 1, atlas, sizeof(atlas), kCellSize, kCellSize);
+  f.rasterizer.SetTtfCache(&cache, {scratch, sizeof(scratch)});
+
+  CHECK(f.canvas.TextTtf(1, {}, "A", font, kNarrowGlyphSizePx, kInk));
+  CHECK(f.rasterizer.PrepareFrame(f.list, kScreen) == RenderStatus::kOk);
+  CHECK(slot.occupied && slot.pinned && slot.width == 64);
+  const auto tight_size = f.rasterizer.LastTtfScratchPeakBytes();
+  CHECK(tight_size > 0);
+
+  f.list.Clear();
+  CHECK(f.canvas.FillRect(1, kFill, kInk));
+  CHECK(f.canvas.TextTtf(2, kWideOrigin, "A", font, kWideGlyphSizePx, kInk));
+  CHECK(f.rasterizer.PrepareFrame(f.list, kScreen) == RenderStatus::kOk);
+  CHECK(slot.occupied && slot.pinned && slot.width > 64);
+  const auto scanline_bytes = (std::size_t{slot.width} * 2 + 1) * sizeof(float);
+  CHECK(tight_size < scanline_bytes);
+  CHECK(f.rasterizer.LastTtfScratchPeakBytes() > scanline_bytes);
+
+  for (const auto policy : {TtfOverflowPolicy::kSkipGlyph, TtfOverflowPolicy::kStrictFail}) {
+    cache.Clear();
+    f.rasterizer.SetTtfCache(&cache, {scratch, tight_size});
+    f.rasterizer.SetTtfOverflowPolicy(policy);
+    AlphaFrame pixels;
+    pixels.fill(0xb5);
+    const auto status = RenderToSurface(f.rasterizer, AlphaTarget(pixels), f.list, kTransparent);
+    const auto failed_peak = f.rasterizer.LastTtfScratchPeakBytes();
+    CHECK(failed_peak > 0 && failed_peak < tight_size);
+    CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 1);
+    CHECK(cache.UsedSlots() == 0 && cache.PinnedSlots() == 0 && cache.EvictionCount() == 0);
+    CHECK(!slot.occupied && !slot.pinned);
+    if (policy == TtfOverflowPolicy::kSkipGlyph) {
+      CHECK(status == RenderStatus::kOk);
+      AlphaFrame expected{};
+      for (int y = kFill.y; y < kFill.Bottom(); ++y) {
+        std::fill_n(expected.begin() + y * kScreen.width + kFill.x, kFill.width, kInk.a);
+      }
+      CHECK(pixels == expected);
+    } else {
+      CHECK(status == RenderStatus::kScratchExhausted);
+      CHECK(std::all_of(pixels.begin(), pixels.end(), [](uint8_t pixel) { return pixel == 0xb5; }));
+    }
+  }
+  f.rasterizer.SetTtfCache(&cache, {scratch, sizeof(scratch)});
+  CHECK(f.rasterizer.PrepareFrame(f.list, kScreen) == RenderStatus::kOk);
+  CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0);
+  CHECK(cache.UsedSlots() == 1 && cache.PinnedSlots() == 1 && cache.EvictionCount() == 0);
+  CHECK(slot.occupied && slot.pinned && slot.width > 64);
   return true;
 }
 
@@ -252,6 +679,7 @@ bool LayoutUsesSizedRunsAndPinsEllipsis() {
   CHECK(wrapped.line_count >= 2 && wrapped.overflowed && lines[0].byte_length == 2);
 
   Fixture<2> f;
+  f.rasterizer.SetTtfOverflowPolicy(TtfOverflowPolicy::kStrictFail);
   constexpr Rect box{3, 2, 100, 34};
   DrawIdGen ids;
   CHECK(DrawTtfTextLayout(f.canvas, ids, 42, box, text, sizeof(text) - 1, font, size, kInk,
@@ -429,7 +857,12 @@ bool ExportsGlyphPath() {
 
 bool RunTests() {
   return LoadsAndMeasuresFonts() && MatchesDirectAndStrip() && SrcLeavesUncoveredPixels() &&
-         PreflightFailureAndRetry() && LruAndHistoricalViews() &&
+         PreflightFailureAndRetry() && ValidatesGlyphsLazily() &&
+         ValidatesCompositeInstructionTail() && ValidatesCompositeDepthBoundary() &&
+         ValidatesCompositePointBudgetBoundary() &&
+         SkipsOversizedAndScratchExhaustedGlyphs() &&
+         SkipsPinnedCacheOverflowAndRepaintsOnInvalidation() &&
+         HandlesWideGlyphScanlineScratchExhaustion() && LruAndHistoricalViews() &&
          LayoutUsesSizedRunsAndPinsEllipsis() && ArenaOwnsTtfStackText() &&
          MovingMaskMatchesTtfCompositors()
 #if MCUI_RENDER_VECTOR
@@ -437,3 +870,5 @@ bool RunTests() {
 #endif
       ;
 }
+
+#endif

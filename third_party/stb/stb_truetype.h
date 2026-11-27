@@ -3048,9 +3048,11 @@ static void stbtt__rasterize_sorted_edges(stbtt__bitmap *result, stbtt__edge *e,
    int s; // vertical subsample index
    unsigned char scanline_data[512], *scanline;
 
-   if (result->w > 512)
+   if (result->w > 512) {
       scanline = (unsigned char *) STBTT_malloc(result->w, userdata);
-   else
+      /* mooncake-ui: caller scratch can be exhausted. */
+      if (scanline == NULL) return;
+   } else
       scanline = scanline_data;
 
    y = off_y * vsubsample;
@@ -3423,9 +3425,11 @@ static void stbtt__rasterize_sorted_edges(stbtt__bitmap *result, stbtt__edge *e,
 
    STBTT__NOTUSED(vsubsample);
 
-   if (result->w > 64)
+   if (result->w > 64) {
       scanline = (float *) STBTT_malloc((result->w*2+1) * sizeof(float), userdata);
-   else
+      /* mooncake-ui: caller scratch can be exhausted. */
+      if (scanline == NULL) return;
+   } else
       scanline = scanline_data;
 
    scanline2 = scanline + result->w;

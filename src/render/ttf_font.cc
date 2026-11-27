@@ -333,7 +333,7 @@ struct Outlines {
   }
 
   bool ValidGlyph(int index, int depth, int& budget) const {
-    if (index >= count || depth > kMaxCompositeDepth || --budget < 0) {
+    if (index < 0 || index >= count || depth > kMaxCompositeDepth || --budget < 0) {
       return false;
     }
     const auto data = Glyph(index);
@@ -367,19 +367,20 @@ struct Outlines {
       return false;
     }
     auto rest = data.subspan(10);
+    bool has_instructions = false;
     for (;;) {
       Component child;
       if (!child.Read(rest) || !ValidGlyph(child.glyph, depth + 1, budget)) {
         return false;
       }
+      has_instructions |= (child.flags & 0x100) != 0;
       if ((child.flags & 0x20) == 0) {
-        return (child.flags & 0x100) == 0 ||
-               (rest.size() >= 2 && U16(rest.data()) <= rest.size() - 2);
+        return !has_instructions || (rest.size() >= 2 && U16(rest.data()) <= rest.size() - 2);
       }
     }
   }
 
-  bool Valid() const {
+  bool ValidTable() const {
     if (count <= 0 || (format != 0 && format != 1) ||
         loca.size() < static_cast<std::size_t>(count + 1) * (format == 0 ? 2 : 4)) {
       return false;
@@ -391,12 +392,6 @@ struct Outlines {
         return false;
       }
       previous = offset;
-    }
-    for (int i = 0; i < count; ++i) {
-      int budget = kMaxOutlinePoints;
-      if (!ValidGlyph(i, 0, budget)) {
-        return false;
-      }
     }
     return true;
   }
@@ -875,6 +870,11 @@ bool EmitOutline(const Outlines& outlines, int index, const Matrix2D& matrix, Pa
 namespace detail {
 
 struct TtfAccess {
+  static Outlines GetOutlines(const TtfFont& font) {
+    const auto dir = Directory::Validated({font.data_, font.size_}, font.font_offset_);
+    return {dir.Find("loca"), dir.Find("glyf"), font.num_glyphs_, font.index_to_loc_format_};
+  }
+
   static stbtt_fontinfo Info(const TtfFont& font, void* user = nullptr) {
     stbtt_fontinfo info{};
     info.userdata = user;
@@ -925,6 +925,15 @@ int TtfGlyphRun::Advance(uint32_t codepoint) {
 int TtfGlyphRun::Width() const { return std::max(0, BitmapPen(pen_ * double{scale_})); }
 
 bool TtfGlyphRun::Next(TtfPlacement& out) {
+  int glyph, x, y;
+  if (!NextGlyph(glyph, x, y)) {
+    return false;
+  }
+  MeasureGlyph(glyph, x, y, out);
+  return true;
+}
+
+bool TtfGlyphRun::NextGlyph(int& glyph, int& x, int& y) {
   uint32_t codepoint = '.';
   if (cursor_ < length_) {
     codepoint = NextCodepoint(utf8_, length_, cursor_);
@@ -933,24 +942,37 @@ bool TtfGlyphRun::Next(TtfPlacement& out) {
   } else {
     return false;
   }
-  const int x = origin_.x + Advance(codepoint);
-  const int y = origin_.y + baseline_;
-  const int advance =
-      AdvanceWidth(font_.data_ + font_.hhea_, font_.data_ + font_.hmtx_, previous_);
+  x = origin_.x + Advance(codepoint);
+  y = origin_.y + baseline_;
+  glyph = previous_;
+  return true;
+}
+
+void TtfGlyphRun::MeasureGlyph(int glyph, int x, int y, TtfPlacement& out) const {
+  const int advance = AdvanceWidth(font_.data_ + font_.hhea_, font_.data_ + font_.hmtx_, glyph);
+  const int advance_px = NarrowMetric(advance * double{scale_});
+  const auto outlines = TtfAccess::GetOutlines(font_);
+  int budget = kMaxOutlinePoints;
+  if (!outlines.ValidGlyph(glyph, 0, budget)) {
+    out = {glyph, x, y, 0, 0, 0, 0, advance_px};
+    return;
+  }
   const auto info = TtfAccess::Info(font_);
   int left, top, right, bottom;
-  stbtt_GetGlyphBitmapBox(&info, previous_, scale_, scale_, &left, &top, &right, &bottom);
-  if (stbtt_IsGlyphEmpty(&info, previous_)) {
+  stbtt_GetGlyphBitmapBox(&info, glyph, scale_, scale_, &left, &top, &right, &bottom);
+  if (stbtt_IsGlyphEmpty(&info, glyph)) {
     right = left;
     bottom = top;
   }
-  out = {previous_,    x + left, y + top, right - left,
-         bottom - top, left,     top,     NarrowMetric(advance * double{scale_})};
-  return true;
+  out = {glyph, x + left, y + top, right - left, bottom - top, left, top, advance_px};
 }
 
 bool RasterizeTtf(const TtfFont& font, TtfScratch scratch, uint8_t* pixels, int stride,
                   const TtfPlacement& placement, uint16_t size_px_x4, std::size_t& peak) {
+  int budget = kMaxOutlinePoints;
+  if (!font.Valid() || !TtfAccess::GetOutlines(font).ValidGlyph(placement.glyph, 0, budget)) {
+    return false;
+  }
   ScratchArena arena{scratch};
   const auto info = TtfAccess::Info(font, &arena);
   const float scale = stbtt_ScaleForPixelHeight(&info, size_px_x4 * 0.25f);
@@ -992,7 +1014,7 @@ bool TtfFont::Init(const uint8_t* ttf_data, std::size_t ttf_size, uint32_t font_
   const int format = I16(head.data() + 50);
   if (metric_count == 0 || metric_count > glyph_count ||
       hmtx.size() < static_cast<std::size_t>(2 * (glyph_count + metric_count)) ||
-      !Outlines{loca, glyf, glyph_count, format}.Valid()) {
+      !Outlines{loca, glyf, glyph_count, format}.ValidTable()) {
     return false;
   }
   data_ = ttf_data;
@@ -1066,8 +1088,11 @@ bool TtfFont::BuildGlyphPath(uint32_t codepoint, float size_px, PathBuilder& out
   }
   const auto cmap = CmapSubtable({data_ + index_map_, size_ - index_map_});
   const int glyph = GlyphIndex(cmap, num_glyphs_, codepoint);
-  const auto dir = Directory::Validated({data_, size_}, font_offset_);
-  const Outlines outlines{dir.Find("loca"), dir.Find("glyf"), num_glyphs_, index_to_loc_format_};
+  const auto outlines = detail::TtfAccess::GetOutlines(*this);
+  int budget = kMaxOutlinePoints;
+  if (!outlines.ValidGlyph(glyph, 0, budget)) {
+    return false;
+  }
   const float scale = FontScale(data_ + hhea_, size_px);
   const Matrix2D matrix{scale, 0, 0, -scale, origin.x, origin.y};
   auto pending = out;
@@ -1160,38 +1185,57 @@ void SoftwareRasterizer::SetTtfCache(TtfGlyphCache* cache, TtfScratch scratch) {
   ttf_cache_ = cache;
   ttf_scratch_ = scratch;
   last_ttf_scratch_peak_bytes_ = 0;
+  last_ttf_dropped_glyphs_ = 0;
 }
 
 std::size_t SoftwareRasterizer::LastTtfScratchPeakBytes() const {
   return last_ttf_scratch_peak_bytes_;
 }
 
+void SoftwareRasterizer::SetTtfOverflowPolicy(TtfOverflowPolicy policy) {
+  ttf_overflow_policy_ = policy;
+}
+
+TtfOverflowPolicy SoftwareRasterizer::GetTtfOverflowPolicy() const { return ttf_overflow_policy_; }
+
+uint32_t SoftwareRasterizer::LastTtfDroppedGlyphs() const { return last_ttf_dropped_glyphs_; }
+
 bool SoftwareRasterizer::PrepareTtfText(const DrawCmd& cmd) {
   const auto& text = cmd.payload.ttf_text;
-  if (text.font == nullptr || !text.font->Valid() || text.size_px_x4 == 0 ||
+  if (ttf_cache_ == nullptr || !ttf_cache_->Valid() || !ttf_scratch_.Valid() ||
+      text.font == nullptr || !text.font->Valid() || text.size_px_x4 == 0 ||
       (text.utf8 == nullptr && text.text_len != 0) || text.ellipsis_dots > 3) {
     return false;
   }
+  const auto drop_glyph = [this] {
+    ++last_ttf_dropped_glyphs_;
+    return ttf_overflow_policy_ == TtfOverflowPolicy::kStrictFail;
+  };
   auto& cache = *ttf_cache_;
   detail::TtfGlyphRun run(*text.font, text.utf8, text.text_len, text.size_px_x4 * 0.25f,
                           text.origin, text.ellipsis_dots);
-  detail::TtfPlacement glyph;
-  while (run.Next(glyph)) {
-    if (glyph.width <= 0 || glyph.height <= 0) {
-      continue;
-    }
-    const auto* match = cache.Find(text.font_id, text.font_version, glyph.glyph, text.size_px_x4);
+  int glyph_index, x, y;
+  while (run.NextGlyph(glyph_index, x, y)) {
+    const auto* match = cache.Find(text.font_id, text.font_version, glyph_index, text.size_px_x4);
     if (match != nullptr) {
       auto& slot = cache.slots_[match - cache.slots_];
       slot.pinned = true;
       slot.last_used_frame = cache.frame_counter_;
       continue;
     }
+    detail::TtfPlacement glyph;
+    run.MeasureGlyph(glyph_index, x, y, glyph);
+    if (glyph.width <= 0 || glyph.height <= 0) {
+      continue;
+    }
     if (glyph.width > cache.CellWidth() || glyph.height > cache.CellHeight() ||
         glyph.x_off < INT16_MIN || glyph.x_off > INT16_MAX || glyph.y_off < INT16_MIN ||
         glyph.y_off > INT16_MAX ||
         int64_t{glyph.height - 1} * cache.CellWidth() + glyph.width > INT_MAX) {
-      return false;
+      if (drop_glyph()) {
+        return false;
+      }
+      continue;
     }
     std::size_t choice = cache.slot_capacity_;
     uint32_t oldest_age = 0;
@@ -1208,7 +1252,10 @@ bool SoftwareRasterizer::PrepareTtfText(const DrawCmd& cmd) {
       }
     }
     if (choice == cache.slot_capacity_) {
-      return false;
+      if (drop_glyph()) {
+        return false;
+      }
+      continue;
     }
     auto& slot = cache.slots_[choice];
     if (slot.occupied) {
@@ -1218,7 +1265,10 @@ bool SoftwareRasterizer::PrepareTtfText(const DrawCmd& cmd) {
     uint8_t* pixels = cache.atlas_bytes_ + choice * cache.CellWidth() * cache.CellHeight();
     if (!detail::RasterizeTtf(*text.font, ttf_scratch_, pixels, cache.CellWidth(), glyph,
                               text.size_px_x4, last_ttf_scratch_peak_bytes_)) {
-      return false;
+      if (drop_glyph()) {
+        return false;
+      }
+      continue;
     }
     slot = {text.font_id,
             text.font_version,

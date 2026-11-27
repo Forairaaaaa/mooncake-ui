@@ -18,6 +18,9 @@ class SoftwareRasterizer : public IRasterizer {
 #if MCUI_RENDER_TTF
   void SetTtfCache(TtfGlyphCache* cache, TtfScratch scratch);
   std::size_t LastTtfScratchPeakBytes() const;
+  void SetTtfOverflowPolicy(TtfOverflowPolicy policy);
+  TtfOverflowPolicy GetTtfOverflowPolicy() const;
+  uint32_t LastTtfDroppedGlyphs() const;
 #endif
 #if MCUI_RENDER_VECTOR || MCUI_RENDER_TTF
   RenderStatus PrepareFrame(const DisplayList& list, const Rect& viewport) override;
@@ -49,6 +52,8 @@ class SoftwareRasterizer : public IRasterizer {
   TtfGlyphCache* ttf_cache_ = nullptr;
   TtfScratch ttf_scratch_{};
   std::size_t last_ttf_scratch_peak_bytes_ = 0;
+  TtfOverflowPolicy ttf_overflow_policy_ = TtfOverflowPolicy::kSkipGlyph;
+  uint32_t last_ttf_dropped_glyphs_ = 0;
 #endif
 };
 

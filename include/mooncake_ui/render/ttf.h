@@ -24,6 +24,11 @@ struct TtfScratch {
   constexpr bool Valid() const { return data != nullptr && size_bytes > 0; }
 };
 
+enum class TtfOverflowPolicy : uint8_t {
+  kSkipGlyph = 0,
+  kStrictFail = 1,
+};
+
 struct TtfMetrics {
   int16_t ascent = 0;
   int16_t descent = 0;

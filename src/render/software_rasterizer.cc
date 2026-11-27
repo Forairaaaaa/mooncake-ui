@@ -1544,6 +1544,7 @@ RenderStatus SoftwareRasterizer::PrepareFrame(const DisplayList& list, const Rec
 #endif
 #if MCUI_RENDER_TTF
   last_ttf_scratch_peak_bytes_ = 0;
+  last_ttf_dropped_glyphs_ = 0;
 #endif
 #if MCUI_RENDER_VECTOR
   for (std::size_t i = 0; i < list.Count(); ++i) {
@@ -1636,23 +1637,21 @@ void SoftwareRasterizer::DrawTtfText(const Surface& target, Point origin, const 
 #endif
   detail::TtfGlyphRun run(*text.font, text.utf8, text.text_len, text.size_px_x4 * 0.25f,
                           text.origin, text.ellipsis_dots);
-  detail::TtfPlacement glyph;
-  while (run.Next(glyph)) {
-    if (glyph.width <= 0 || glyph.height <= 0) {
-      continue;
-    }
+  int glyph_index, x, y;
+  while (run.NextGlyph(glyph_index, x, y)) {
     const auto* slot =
-        ttf_cache_->Find(text.font_id, text.font_version, glyph.glyph, text.size_px_x4);
-    if (slot == nullptr || !slot->pinned) {
+        ttf_cache_->Find(text.font_id, text.font_version, glyph_index, text.size_px_x4);
+    if (slot == nullptr || !slot->pinned || slot->width == 0 || slot->height == 0) {
       continue;
     }
+    const int dst_x = x + slot->x_off;
+    const int dst_y = y + slot->y_off;
     const auto* bitmap = ttf_cache_->SlotPixels(slot - ttf_cache_->slots_);
-    area.VisitRows(glyph.x, glyph.y, glyph.x + slot->width, glyph.y + slot->height,
+    area.VisitRows(dst_x, dst_y, dst_x + slot->width, dst_y + slot->height,
                    [&](uint8_t* pixels, int first, int last, int y) {
-                     const auto* row =
-                         bitmap + (y - glyph.y) * std::size_t{ttf_cache_->CellWidth()};
+                     const auto* row = bitmap + (y - dst_y) * std::size_t{ttf_cache_->CellWidth()};
                      for (int x = first; x < last; ++x) {
-                       const auto coverage = row[x - glyph.x];
+                       const auto coverage = row[x - dst_x];
                        if (coverage != 0 || paint_zero_coverage) {
                          area.PutColor(pixels, x - first, x, y, WithCoverage(cmd.color, coverage));
                        }

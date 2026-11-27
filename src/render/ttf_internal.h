@@ -26,6 +26,8 @@ class TtfGlyphRun {
   TtfGlyphRun(const TtfFont& font, const char* utf8, std::size_t length, float size, Point origin,
               uint8_t ellipsis_dots = 0);
   bool Next(TtfPlacement& out);
+  bool NextGlyph(int& glyph, int& x, int& y);
+  void MeasureGlyph(int glyph, int x, int y, TtfPlacement& out) const;
   int Advance(uint32_t codepoint);
   int Width() const;
 
