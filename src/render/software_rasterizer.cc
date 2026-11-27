@@ -777,6 +777,15 @@ PremulPixel ReadTexel(const SurfaceView& src, int x, int y) {
   return ReadTexel(src, row, x);
 }
 
+uint32_t ReadArgbTexel(const SurfaceView& src, int x, int y) {
+  if (x < 0 || x >= src.width || y < 0 || y >= src.height) {
+    return 0;
+  }
+  const auto* row =
+      static_cast<const uint8_t*>(src.data) + static_cast<std::size_t>(y) * src.stride_bytes;
+  return ReadPixel<uint32_t>(row + x * 4);
+}
+
 template <bool VectorPattern = false>
 PremulPixel InterpolateTexels(PremulPixel p00, PremulPixel p10, PremulPixel p01, PremulPixel p11,
                               float dx, float dy) {
@@ -795,6 +804,7 @@ PremulPixel InterpolateTexels(PremulPixel p00, PremulPixel p10, PremulPixel p01,
   return {mix(&PremulPixel::r), mix(&PremulPixel::g), mix(&PremulPixel::b), mix(&PremulPixel::a)};
 }
 
+template <bool FlatArgb>
 PremulPixel SampleBilinear(const SurfaceView& src, PointF p, bool clamp) {
   float texel_x = p.x - 0.5f;
   float texel_y = p.y - 0.5f;
@@ -806,9 +816,22 @@ PremulPixel SampleBilinear(const SurfaceView& src, PointF p, bool clamp) {
   const int y = static_cast<int>(std::floor(texel_y));
   const int next_x = clamp ? std::min(x + 1, src.width - 1) : x + 1;
   const int next_y = clamp ? std::min(y + 1, src.height - 1) : y + 1;
-  return InterpolateTexels(ReadTexel(src, x, y), ReadTexel(src, next_x, y),
-                           ReadTexel(src, x, next_y), ReadTexel(src, next_x, next_y),
-                           texel_x - x, texel_y - y);
+  if constexpr (FlatArgb) {
+    const uint32_t p00 = ReadArgbTexel(src, x, y);
+    const uint32_t p10 = ReadArgbTexel(src, next_x, y);
+    const uint32_t p01 = ReadArgbTexel(src, x, next_y);
+    const uint32_t p11 = ReadArgbTexel(src, next_x, next_y);
+    if (p00 == p10 && p00 == p01 && p00 == p11) {
+      return PremulPixel::FromPacked(p00);
+    }
+    return InterpolateTexels(PremulPixel::FromPacked(p00), PremulPixel::FromPacked(p10),
+                             PremulPixel::FromPacked(p01), PremulPixel::FromPacked(p11),
+                             texel_x - x, texel_y - y);
+  } else {
+    return InterpolateTexels(ReadTexel(src, x, y), ReadTexel(src, next_x, y),
+                             ReadTexel(src, x, next_y), ReadTexel(src, next_x, next_y),
+                             texel_x - x, texel_y - y);
+  }
 }
 
 struct SurfacePaint {
@@ -865,6 +888,97 @@ void DrawTranslatedSurface(const SurfacePaint& paint, const Matrix2D& translatio
       });
 }
 
+void ClipAffineSamples(const Matrix2D& inverse, int y, bool expanded, float max_x, float max_y,
+                       int& first, int& last) {
+  const auto project = [&](int x) { return inverse.TransformPoint({x + 0.5f, y + 0.5f}); };
+  const PointF left = project(first);
+  const PointF right = project(last - 1);
+  if (!std::isfinite(left.x) || !std::isfinite(right.x) || !std::isfinite(left.y) ||
+      !std::isfinite(right.y)) {
+    return;
+  }
+  int sample_first = first;
+  int sample_last = last;
+  const auto clip_axis = [&](float PointF::* axis, bool increasing, float upper) {
+    const auto below = [expanded](float value) {
+      return expanded ? value <= -0.5f : value < 0.0f;
+    };
+    const auto before = [&](float value) { return increasing ? below(value) : value >= upper; };
+    const auto after = [&](float value) { return increasing ? value >= upper : below(value); };
+    if (before(right.*axis) || after(left.*axis)) {
+      sample_last = sample_first;
+      return;
+    }
+    const auto partition = [&](const auto& in_prefix) {
+      int low = sample_first;
+      int high = sample_last;
+      while (low < high) {
+        const int mid = low + (high - low) / 2;
+        if (in_prefix(project(mid).*axis)) {
+          low = mid + 1;
+        } else {
+          high = mid;
+        }
+      }
+      return low;
+    };
+    if (before(left.*axis)) {
+      sample_first = partition(before);
+    }
+    if (after(right.*axis)) {
+      sample_last = partition([&](float value) { return !after(value); });
+    }
+  };
+  clip_axis(&PointF::x, inverse.a > 0.0f, max_x);
+  if (sample_first < sample_last) {
+    clip_axis(&PointF::y, inverse.b > 0.0f, max_y);
+  }
+  first = sample_first;
+  last = sample_last;
+}
+
+template <bool FlatArgb>
+void DrawTransformedSurface(const SurfacePaint& paint, const Matrix2D& inverse) {
+  const auto& cmd = paint.cmd;
+  const auto& blit = cmd.payload.blit_surface;
+  const SurfaceView& src = paint.src;
+  const bool bilinear = FlatArgb || blit.sample_mode == SampleMode::kBilinear;
+  const bool clamp = blit.edge_mode == EdgeMode::kClamp;
+  const bool expanded = bilinear && !clamp;
+  const float padding = expanded ? 0.5f : 0.0f;
+  const float max_x = src.width + padding;
+  const float max_y = src.height + padding;
+#if MCUI_RENDER_EFFECTS
+  const bool skip_outside = clamp || !BlendsZeroCoverage(cmd.blend_mode);
+#else
+  constexpr bool skip_outside = true;
+#endif
+  const bool clip_samples = skip_outside && inverse.a != 0.0f && inverse.b != 0.0f;
+  paint.area.VisitRows([&](uint8_t* pixels, int first, int last, int y) {
+    int sample_first = first;
+    int sample_last = last;
+    if (clip_samples && last - first >= 32) {
+      ClipAffineSamples(inverse, y, expanded, max_x, max_y, sample_first, sample_last);
+    }
+    for (int x = sample_first; x < sample_last; ++x) {
+      const PointF p = inverse.TransformPoint({x + 0.5f, y + 0.5f});
+      const bool inside_lower_edge =
+          expanded ? p.x > -padding && p.y > -padding : p.x >= 0.0f && p.y >= 0.0f;
+      if (inside_lower_edge && p.x < max_x && p.y < max_y) {
+        const PremulPixel sample =
+            bilinear ? SampleBilinear<FlatArgb>(src, p, clamp)
+                     : ReadTexel(src, static_cast<int>(p.x), static_cast<int>(p.y));
+        paint.Put(pixels, x - first, x, y, sample);
+      }
+#if MCUI_RENDER_EFFECTS
+      else if (!clamp && BlendsZeroCoverage(cmd.blend_mode)) {
+        paint.Put(pixels, x - first, x, y, {});
+      }
+#endif
+    }
+  });
+}
+
 void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
   const auto& blit = cmd.payload.blit_surface;
   const SurfaceView& src = blit.src;
@@ -880,28 +994,11 @@ void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
   if (!blit.transform.Invert(inverse)) {
     return;
   }
-  const bool bilinear = blit.sample_mode == SampleMode::kBilinear;
-  const bool clamp = blit.edge_mode == EdgeMode::kClamp;
-  const bool expanded = bilinear && !clamp;
-  const float padding = expanded ? 0.5f : 0.0f;
-  area.VisitRows([&](uint8_t* pixels, int first, int last, int y) {
-    for (int x = first; x < last; ++x) {
-      const PointF p = inverse.TransformPoint({x + 0.5f, y + 0.5f});
-      const bool inside_lower_edge =
-          expanded ? p.x > -padding && p.y > -padding : p.x >= 0.0f && p.y >= 0.0f;
-      if (inside_lower_edge && p.x < src.width + padding && p.y < src.height + padding) {
-        const PremulPixel sample =
-            bilinear ? SampleBilinear(src, p, clamp)
-                     : ReadTexel(src, static_cast<int>(p.x), static_cast<int>(p.y));
-        paint.Put(pixels, x - first, x, y, sample);
-      }
-#if MCUI_RENDER_EFFECTS
-      else if (!clamp && BlendsZeroCoverage(cmd.blend_mode)) {
-        paint.Put(pixels, x - first, x, y, {});
-      }
-#endif
-    }
-  });
+  if (blit.sample_mode == SampleMode::kBilinear && src.format == PixelFormat::kArgb8888) {
+    DrawTransformedSurface<true>(paint, inverse);
+  } else {
+    DrawTransformedSurface<false>(paint, inverse);
+  }
 }
 
 #if MCUI_RENDER_VECTOR

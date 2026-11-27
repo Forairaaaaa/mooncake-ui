@@ -199,6 +199,15 @@ struct Color {
     return {static_cast<uint8_t>(rgb >> 16), static_cast<uint8_t>(rgb >> 8),
             static_cast<uint8_t>(rgb), a};
   }
+
+  static constexpr Color Lerp(Color from, Color to, float t) {
+    const float clamped = !(t > 0.0f) ? 0.0f : (t >= 1.0f ? 1.0f : t);
+    const auto mix = [clamped](uint8_t a, uint8_t b) {
+      const float value = static_cast<float>(a) + (static_cast<float>(b) - a) * clamped;
+      return static_cast<uint8_t>(value + 0.5f);
+    };
+    return {mix(from.r, to.r), mix(from.g, to.g), mix(from.b, to.b), mix(from.a, to.a)};
+  }
 };
 
 struct Span {

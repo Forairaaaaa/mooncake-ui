@@ -88,6 +88,7 @@ struct NumberFlowProps {
   int16_t width = 0;
   int16_t height = 0;
   MotionMode motion = MotionMode::kInherit;
+  bool roll_crossfade = true;
 };
 
 struct NumberFlowResult {

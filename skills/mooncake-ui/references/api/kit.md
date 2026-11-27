@@ -150,7 +150,9 @@ class PageBuilder {
 | `Switch(SwitchProps)` | `core::ToggleableResult` | `Binding<bool> value`, `motion` |
 | `Slider(SliderProps)` | `core::RangeResult` | `Binding<float> value`, `min_value`/`max_value`/`step`/`axis`; preserves full logical track range even when partially clipped by `ScrollView` |
 | `Roller(RollerProps)` | `RollerResult` | Separate translation unit (dead-stripped if unused); inertial drag, snapping, bounded or `loop`, tap/key/encoder stepping |
-| `NumberFlow(NumberFlowProps)` | `NumberFlowResult` | Separate translation unit (dead-stripped if unused); per-digit rolling slots, `precision`, `thousands_separator`, `prefix`/`suffix`, `stagger_ms` |
+| `NumberFlow(NumberFlowProps)` | `NumberFlowResult` | Separate translation unit (dead-stripped if unused); per-digit rolling slots, `precision`, `thousands_separator`, `prefix`/`suffix`, `stagger_ms`, `roll_crossfade` |
+
+`NumberFlowProps::roll_crossfade` defaults to `true`. Set it to `false` to keep both glyphs at the digit slot's opacity, scaled by the configured color alpha, while they roll. Slots still fade in when added and fade out when removed.
 
 ---
 

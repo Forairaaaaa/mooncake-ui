@@ -38,6 +38,8 @@ Fixed-capacity `DisplayList` and `HitRegistry` buffers should never be sized for
 ## 5. High-Frequency Specialized Visuals (Plots, Gauges, Counters)
 
 - **Live plots, oscilloscopes & audio spectrums**: Generic 8x sub-scanline vector rasterization (`MCUI_RENDER_VECTOR`) is ideal for icons, curves, and moderate path counts, but replaying dozens of dynamic paths across many strips every frame can saturate a 200-300 MHz MCU. For 60 FPS live plots, prefer L1 `Canvas::Line` / `Canvas::Arc` primitives, clipped convex spans, or a compact local `OwnedSurface` filled by a dedicated scanline loop.
+- **Rotating elements built from a few primitives**. Benchmark drawing lines, arcs, or filled shapes directly against rotating a transparent texture. A filtered affine blit still samples the affected area, so sparse art with large transparent margins can cost more as a texture. Cache complex artwork when measurements show that the blit saves time.
+- **Short moving arcs**. Record each arc with a stable ID and let its padded sector bounds drive invalidation. A short sweep can keep dirty and replayed pixels near the old and new sectors. Compare these counters with the full-circle case when tuning a gauge or segmented indicator.
 - **High-frequency numeric readouts**:
   - For rapid counters (milliseconds, RPM, voltage, frequency), split individual digits into separate `Canvas::Text` commands with stable `DrawId`s and a monospace `BitmapFont` so unchanging leading digits generate zero dirty area.
   - For expressive dashboard metrics where rolling transitions add clarity, use L3 `NumberFlow` (per-digit rolling slots with stable sub-IDs).

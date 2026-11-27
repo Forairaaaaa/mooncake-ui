@@ -18,6 +18,8 @@ Also record per-frame **commit interval** (wall-clock time between consecutive p
 - **`render_us` dominates with low `dirty_pixels`**: Individual draw commands are expensive (e.g. heavy bilinear transforms, large blur passes, unoptimized debug `-Og` builds, or direct rasterization into slow PSRAM).
 - **`render_us` dominates with high `dirty_pixels`**: Too much of the screen is invalidating every frame (missing stable `DrawId`s, unintended `InvalidateAll()`, overly aggressive dirty-rect merging, or full-screen animations).
 
+Trace where `Present()` sends a dirty strip. If the backend copies it into an intermediate PSRAM framebuffer before transfer, check whether that buffer can be disabled in favor of direct asynchronous submission from two DMA-capable internal SRAM strips. Verify that `WaitSurfaceReady()` releases each strip only after DMA finishes. Compare copy and wait times, bytes transferred, and the largest free internal DMA block before and after the change.
+
 ## 2. Seven First-Principles Performance Rules
 
 1. **Confirm compiler optimization first**: Always compile `mooncake-ui` and hot view code with **`-O2`** (and Flash at full rated QIO speed when reading baked fonts/icons). Profiling under `-Og` distorts CPU raster time by 3-5x.

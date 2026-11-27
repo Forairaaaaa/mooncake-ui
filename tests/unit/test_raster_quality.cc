@@ -458,6 +458,95 @@ bool ArcScanlinesMatchAcrossPaintModes() {
   return true;
 }
 
+bool PartialArcBoundsContainAntialiasing() {
+  static constexpr Rect kScreen{0, 0, 193, 115};
+  constexpr int16_t kLimit = std::numeric_limits<int16_t>::max();
+  struct Case {
+    Point center;
+    int16_t radius;
+    int16_t thickness;
+    int16_t start;
+    int16_t end;
+    Rect view = kScreen;
+  };
+  constexpr Case kCases[]{
+      {{91, 53}, 42, 3, 0, 900},
+      {{91, 53}, 42, 3, -200, 200},
+      {{91, 53}, 42, 1, 1800, 0},
+      {{91, 53}, 42, 2, 3550, 85},
+      {{91, 53}, 42, 2, 900, 900},
+      {{91, 53}, 0, 1, 855, 902},
+      {{91, 53}, 2, 13, 900, 2700},
+      {{-12, 45}, 68, 4, -450, 901},
+      {{-16, 47}, 31, 3, 1700, 1900},
+      {{16, -32760}, kLimit, 1, 899, 900},
+      {{32760, 32760}, 30, 2, -901, 0, {32735, 32735, 32, 32}},
+  };
+  std::array<uint8_t, kScreen.Area()> alpha{};
+  for (std::size_t i = 0; i < alpha.size(); ++i) {
+    alpha[i] = static_cast<uint8_t>((i % 5) * 63);
+  }
+  const AlphaMaskDesc alpha_mask{
+      SurfaceView::FromAlpha8(alpha.data(), kScreen.width, kScreen.height, kScreen.width), {2, 3}};
+  const RoundScreenClip span_mask;
+  for (const auto& test : kCases) {
+    for (bool masked : {false, true}) {
+      DrawCmd commands[2]{};
+      DisplayList list(commands, std::size(commands));
+      Canvas canvas(list, test.view);
+      CHECK(canvas.SetAlphaMask(masked ? &alpha_mask : nullptr));
+      constexpr Color kPaint = Color::FromHex(0xdeb75d, 173);
+      CHECK(canvas.Arc(1, test.center, test.radius, test.thickness, test.start, test.end, kPaint));
+      CHECK(canvas.Arc(2, test.center, test.radius, test.thickness, 5, -3595, kPaint));
+      CHECK(commands[1].bounds.Contains(commands[0].bounds));
+      if (&test == &kCases[0]) {
+        CHECK(commands[1].bounds.x == 47 && commands[1].bounds.y == 9 &&
+              commands[1].bounds.width == 88 && commands[1].bounds.height == 88);
+        CHECK(commands[0].bounds.Area() < commands[1].bounds.Area() / 2);
+      }
+      const auto full_reference = [&](const Surface& target, Rect clip, Point origin,
+                                      const DrawCmd& cmd, const IMaskSpanProvider* mask) {
+        DrawCmd full = cmd;
+        full.bounds = test.view;
+        DrawArcReference(target, clip, origin, full, mask);
+      };
+      const auto* spans = masked ? &span_mask : nullptr;
+      for (bool tiled : {false, true}) {
+        const auto check = [&](PixelFormat format, auto background) {
+          return RasterMatchesReference(test.view, test.view, commands[0], format, background,
+                                       spans, tiled, full_reference);
+        };
+        CHECK(check(PixelFormat::kRgb565, kBlue565));
+        CHECK(check(PixelFormat::kRgb565Swapped, uint16_t{0x1f00}));
+        CHECK(check(PixelFormat::kArgb8888, uint32_t{0xba75634a}));
+        CHECK(check(PixelFormat::kAlpha8, uint8_t{93}));
+      }
+    }
+  }
+  return true;
+}
+
+bool ColorLerpClampsAndRounds() {
+  constexpr auto kMid = Color::Lerp(Color::FromHex(0x3a3a3a, 20),
+                                    Color::FromHex(0x53bd65, 121), 0.5f);
+  static_assert(kMid.r == 0x47 && kMid.g == 0x7c && kMid.b == 0x50 && kMid.a == 71);
+  constexpr Color kFrom{255, 1, 40, 0};
+  constexpr Color kTo{0, 20, 38, 255};
+  constexpr auto kQuarter = Color::Lerp(kFrom, kTo, 0.25f);
+  static_assert(kQuarter.r == 191 && kQuarter.g == 6 && kQuarter.b == 40 && kQuarter.a == 64);
+  const auto same = [](Color a, Color b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+  };
+  constexpr float kInf = std::numeric_limits<float>::infinity();
+  for (float t : {-kInf, -2.0f, -0.0f, 0.0f, std::numeric_limits<float>::quiet_NaN()}) {
+    CHECK(same(Color::Lerp(kFrom, kTo, t), kFrom));
+  }
+  for (float t : {1.0f, 2.0f, kInf}) {
+    CHECK(same(Color::Lerp(kFrom, kTo, t), kTo));
+  }
+  return true;
+}
+
 uint16_t Encode(uint16_t pixel, PixelFormat format) {
   return format == PixelFormat::kRgb565 ? pixel
                                        : static_cast<uint16_t>((pixel << 8) | (pixel >> 8));
@@ -708,6 +797,171 @@ bool SamplesTransparentEdgesInPremultipliedSpace() {
   return true;
 }
 
+bool AffineWideRowsMatchNarrowReference() {
+  constexpr Rect kScreen{0, 0, 161, 45};
+  constexpr int16_t kWidth = 17;
+  constexpr int16_t kHeight = 11;
+  constexpr int16_t kStride = kWidth + 2;
+  std::array<uint16_t, kStride * kHeight> rgb{};
+  std::array<uint16_t, kStride * kHeight> swapped{};
+  std::array<uint32_t, kStride * kHeight> argb{};
+  std::array<uint8_t, kStride * kHeight> alpha{};
+  constexpr Color kPalette[]{Color::FromHex(0xd26419), Color::FromHex(0x405fed, 132),
+                             Color::FromHex(0x293f76, 71), Color::FromHex(0, 0)};
+  for (std::size_t i = 0; i < rgb.size(); ++i) {
+    const Color color = kPalette[(i / 2 + i / kStride) % std::size(kPalette)];
+    rgb[i] = color.ToRgb565();
+    swapped[i] = color.ToRgb565Swapped();
+    argb[i] = color.ToPremulArgb8888();
+    alpha[i] = color.a;
+  }
+  const SurfaceView sources[]{
+      SurfaceView::FromRgb565(rgb.data(), kWidth, kHeight, kStride),
+      SurfaceView::FromRgb565(swapped.data(), kWidth, kHeight, kStride,
+                             PixelFormat::kRgb565Swapped),
+      SurfaceView::FromArgb8888(argb.data(), kWidth, kHeight, kStride),
+      SurfaceView::FromAlpha8(alpha.data(), kWidth, kHeight, kStride),
+  };
+  constexpr float kInf = std::numeric_limits<float>::infinity();
+  constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
+  constexpr Matrix2D kOverflow{1.0f, -1e37f, 0.0f, 1.0f, 0.5f, 0.5f};
+  Matrix2D inverse;
+  CHECK(kOverflow.Invert(inverse));
+  CHECK(std::isfinite(inverse.TransformPoint({0.5f, 0.5f}).y));
+  CHECK(!std::isfinite(inverse.TransformPoint({kScreen.width - 0.5f, 0.5f}).y));
+  const Matrix2D transforms[]{
+      Matrix2D::Translate(19.5f, 7.0f),
+      Matrix2D::Multiply(Matrix2D::Translate(68.5f, 8.25f), Matrix2D::Rotate(0.42f)),
+      Matrix2D::Multiply(Matrix2D::Translate(85.0f, 7.5f), Matrix2D::Rotate(-0.64f)),
+      {-2.0f, 0.5f, 0.75f, 1.5f, 104.25f, 2.0f},
+      {1.0f, 1.0f, 0.0f, 1.0f, 25.0f, 4.5f},
+      {-1.0f, 1.0f, 0.0f, -1.0f, 63.0f, 8.5f},
+      {1.0f, 0.125f, 3.0f, 1.0f, 108.0f, 1.25f},
+      {1e3f, -1e-3f, 0.0f, 1e-3f, -12.25f, 12.5f},
+      {1.0f, 0.25f, 0.0f, 1.0f, 10000.0f, 8.0f},
+      kOverflow,
+      Matrix2D::Scale(1e-8f, 1.0f),
+      Matrix2D::Translate(kInf, 0.0f),
+      {.b = kNan},
+  };
+  constexpr BlendMode kBlendModes[]{BlendMode::kSrcOver, BlendMode::kSrc,
+#if MCUI_RENDER_EFFECTS
+                                    BlendMode::kDstIn, BlendMode::kSrcIn,
+#endif
+  };
+  const auto draw_narrow = [](const Surface& target, Rect clip, Point origin, const DrawCmd& cmd,
+                              const IMaskSpanProvider* mask) {
+    SoftwareRasterizer rasterizer;
+    for (int x = clip.x; x < clip.Right(); x += 31) {
+      const Rect narrow{static_cast<int16_t>(x), clip.y,
+                        static_cast<int16_t>(std::min(31, clip.Right() - x)), clip.height};
+      rasterizer.Draw(target, origin, narrow, cmd, mask);
+    }
+  };
+  DrawCmd cmd{.type = CmdType::kBlitSurface,
+              .bounds = kScreen,
+              .clip = kScreen,
+              .color = Color::FromHex(0xb035ca, 197),
+              .payload = {.blit_surface = {}},
+              .dither = true};
+  auto& blit = cmd.payload.blit_surface;
+  for (const auto& src : sources) {
+    blit.src = src;
+    for (const auto& transform : transforms) {
+      blit.transform = transform;
+      for (auto sample : {SampleMode::kNearest, SampleMode::kBilinear}) {
+        blit.sample_mode = sample;
+        for (auto edge : {EdgeMode::kTransparent, EdgeMode::kClamp}) {
+          blit.edge_mode = edge;
+          for (auto blend : kBlendModes) {
+            cmd.blend_mode = blend;
+            for (uint8_t opacity : {uint8_t{0}, uint8_t{137}, uint8_t{255}}) {
+              blit.opacity = opacity;
+              for (bool tiled : {false, true}) {
+                const auto check = [&](PixelFormat format, auto background) {
+                  return RasterMatchesReference(kScreen, kScreen, cmd, format, background,
+                                               nullptr, tiled, draw_narrow);
+                };
+                CHECK(check(PixelFormat::kRgb565, kBlue565));
+                CHECK(check(PixelFormat::kRgb565Swapped, uint16_t{0x1f00}));
+                CHECK(check(PixelFormat::kArgb8888, uint32_t{0xba75634a}));
+                CHECK(check(PixelFormat::kAlpha8, uint8_t{93}));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool ArgbFlatBilinearMatchesReference() {
+  constexpr Rect kScreen{0, 0, 12, 7};
+  constexpr int16_t kWidth = 9;
+  constexpr int16_t kHeight = 4;
+  constexpr int16_t kStride = kWidth + 1;
+  constexpr uint32_t kFlat[]{0, 0x80402010, 0xff884422};
+  std::array<uint32_t, kStride * kHeight> texels{};
+  for (int y = 0; y < kHeight; ++y) {
+    for (int x = 0; x < kWidth; ++x) {
+      texels[y * kStride + x] = kFlat[x / 3];
+    }
+  }
+  texels[3 * kStride + 4] = 0x28181810;
+  const auto src = SurfaceView::FromArgb8888(texels.data(), kWidth, kHeight, kStride);
+  for (auto edge : {EdgeMode::kTransparent, EdgeMode::kClamp}) {
+    DrawCmd cmd{};
+    DisplayList list(&cmd, 1);
+    Canvas canvas(list, kScreen);
+    CHECK(canvas.BlitTransform(1, src, Matrix2D::Translate(0.25f, 0.75f), SampleMode::kBilinear,
+                               0, BlendMode::kSrc, 255, false, {}, edge));
+    cmd.bounds = kScreen;
+    constexpr uint32_t kBackground = 0x9c365544;
+    std::array<uint32_t, kScreen.Area()> actual;
+    actual.fill(kBackground);
+    auto expected = actual;
+    const auto read = [&](int x, int y) -> uint32_t {
+      if (edge == EdgeMode::kClamp) {
+        x = std::clamp(x, 0, kWidth - 1);
+        y = std::clamp(y, 0, kHeight - 1);
+      }
+      return x >= 0 && x < kWidth && y >= 0 && y < kHeight ? texels[y * kStride + x] : 0;
+    };
+    const float pad = edge == EdgeMode::kTransparent ? 0.5f : 0.0f;
+    for (int y = 0; y < kScreen.height; ++y) {
+      for (int x = 0; x < kScreen.width; ++x) {
+        const float px = x + 0.25f;
+        const float py = y - 0.25f;
+        if (px < -pad || px >= kWidth + pad || py < -pad || py >= kHeight + pad) {
+          continue;
+        }
+        const uint32_t p00 = read(x - 1, y - 1);
+        const uint32_t p10 = read(x, y - 1);
+        const uint32_t p01 = read(x - 1, y);
+        const uint32_t p11 = read(x, y);
+        uint32_t result = 0;
+        for (int shift = 0; shift < 32; shift += 8) {
+          const auto channel = [shift](uint32_t texel) -> float { return (texel >> shift) & 255; };
+          const float top = std::lerp(channel(p00), channel(p10), 0.75f);
+          const float bottom = std::lerp(channel(p01), channel(p11), 0.75f);
+          const auto value = static_cast<uint32_t>(std::lerp(top, bottom, 0.25f) + 0.5f);
+          result |= value << shift;
+        }
+        expected[y * kScreen.width + x] = result;
+      }
+    }
+    SoftwareRasterizer rasterizer;
+    rasterizer.Draw(Surface::FromArgb8888(actual.data(), kScreen.width, kScreen.height,
+                                          kScreen.width), {}, kScreen, cmd, nullptr);
+    CHECK(actual == expected);
+    CHECK(actual[kScreen.width + 1] == kFlat[0] && actual[kScreen.width + 4] == kFlat[1] &&
+          actual[kScreen.width + 7] == kFlat[2]);
+    CHECK(actual[kScreen.width + 3] != kFlat[0] && actual[kScreen.width + 3] != kFlat[1]);
+  }
+  return true;
+}
+
 bool DitherIsAnchoredToDeviceCoordinates(PixelFormat format) {
   constexpr Rect kScreen{0, 0, 13, 11};
   constexpr Rect kImage{3, 2, 9, 7};
@@ -768,14 +1022,16 @@ bool RunTests() {
   return AntialiasesLinesAndRoundCaps() && AntialiasesRoundedCornersAndBorderTransitions() &&
          RoundRectScanlinesMatchReference() && AntialiasesArcRadiusAndAngularEnds() &&
          ArcScanlinesMatchOnRoundScreen() && ArcScanlinesMatchAtGeometryLimits() &&
-         ArcScanlinesMatchAcrossPaintModes() &&
+         ArcScanlinesMatchAcrossPaintModes() && PartialArcBoundsContainAntialiasing() &&
+         ColorLerpClampsAndRounds() &&
          BlendsPackedMasksExactly(PixelFormat::kRgb565) &&
          BlendsPackedMasksExactly(PixelFormat::kRgb565Swapped) &&
          RejectsInvalidMasksAndComparesPayloadFields() && RenderModesMatch(PixelFormat::kRgb565) &&
          RenderModesMatch(PixelFormat::kRgb565Swapped) &&
          MatrixMathRejectsSingularAndNonfiniteValues() &&
          ClearsAndCompositesPremultipliedPixels() && RotatesAndTintsAlphaMasks() &&
-         SamplesTransparentEdgesInPremultipliedSpace() &&
+         SamplesTransparentEdgesInPremultipliedSpace() && AffineWideRowsMatchNarrowReference() &&
+         ArgbFlatBilinearMatchesReference() &&
          DitherIsAnchoredToDeviceCoordinates(PixelFormat::kRgb565) &&
          DitherIsAnchoredToDeviceCoordinates(PixelFormat::kRgb565Swapped);
 }

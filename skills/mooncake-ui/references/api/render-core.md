@@ -69,6 +69,7 @@ struct Color {
   static constexpr Color FromPremulArgb8888(uint32_t premul);
   static constexpr Color FromRgb(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255);
   static constexpr Color FromHex(uint32_t rgb, uint8_t a = 255);
+  static constexpr Color Lerp(Color from, Color to, float t);
 };
 
 struct NineSliceInsets { int16_t left = 0, top = 0, right = 0, bottom = 0; };
@@ -91,6 +92,8 @@ struct DisplayCaps {
 ```
 
 > **Contract**: For SPI/QSPI panels, align `DisplayCaps::format`, strip `Surface::format`, and static opaque assets to `PixelFormat::kRgb565Swapped` to avoid per-pixel byte swapping in software blits.
+
+`Color::Lerp` interpolates straight `r`, `g`, `b`, and `a` independently and rounds each channel to the nearest integer, with halves rounded up. It returns `from` for `t <= 0` or NaN, and `to` for `t >= 1`. The endpoint rules include negative and positive infinity, respectively.
 
 ---
 
@@ -312,6 +315,8 @@ class Canvas {
 > 3. **24-Byte Inline Limit on `Canvas::Text`**: Single `Canvas::Text` commands store up to 24 UTF-8 bytes inline. Use `DrawBitmapTextLayout` for longer strings, wrapping, alignment, or ellipsis.
 > 4. **In-Place Buffer Updates**: Increment `content_version` whenever mutating a `SurfaceView` in place so `DirtyTracker` invalidates the command.
 > 5. **Paired `ClipGuard`**: Always pair `EnterClipScope` with `ExitClipScope` to restore clip, transform, layer, quality, and alpha-mask state.
+
+When the absolute start-to-end angle difference is less than one turn, `Canvas::Arc` intersects the swept sector bounds, padded by two pixels for antialiasing, with the full-circle bounds. Full turns and empty intersections retain the full-circle bounds. The tighter bounds preserve the pixels of the recorded `kSrcOver` command, including when an `AlphaMaskDesc` or `IMaskSpanProvider` is active. If you use `DisplayList::MutableData()` to switch an arc with an `AlphaMaskDesc` to `kSrc`, `kDstIn`, or `kSrcIn`, set `DrawCmd::bounds` to the intended clearing region as part of that edit.
 
 ---
 

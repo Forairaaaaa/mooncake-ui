@@ -1,4 +1,5 @@
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -3832,6 +3833,60 @@ bool NumberFlowStaggerAndDigitTransitions() {
   return true;
 }
 
+bool NumberFlowRollCrossfadeCanBeDisabled() {
+  FrameStorage frame;
+  NumberFlowState state;
+  constexpr Color kInk = Color::FromHex(0x38a47a, 176);
+  NumberFlowProps props{.id = kFlowTestId,
+                        .value = 8,
+                        .role = TextRole::kBody,
+                        .color_override = kInk,
+                        .use_color_override = true,
+                        .stagger_ms = 0,
+                        .state = &state,
+                        .motion = MotionMode::kEnabled};
+  const auto command = [&](uint32_t slot) {
+    return frame.list.FindById(SubDrawId(props.id, slot));
+  };
+  CHECK(props.roll_crossfade && !DrawFlow(frame, props).animating);
+  CHECK(command(100) != nullptr && SameColor(command(100)->color, kInk) && command(101) == nullptr);
+  auto& roll = state.int_slots[0].roll;
+  roll.value = 8.5f;
+  roll.SetTarget(9.0f);
+  CHECK(DrawFlow(frame, props).animating && command(100) && command(101));
+  const DrawCmd outgoing = *command(100);
+  const DrawCmd incoming = *command(101);
+  CHECK(outgoing.color.a == 119 && incoming.color.a == 119);
+  props.roll_crossfade = false;
+  CHECK(DrawFlow(frame, props).animating && command(100) && command(101));
+  CHECK(SameColor(command(100)->color, kInk) && SameColor(command(101)->color, kInk));
+  CHECK(SameRect(command(100)->bounds, outgoing.bounds) &&
+        SameRect(command(101)->bounds, incoming.bounds));
+
+  props.value = 9;
+  state.SnapTo(props.value);
+  CHECK(!DrawFlow(frame, props).animating);
+  props.value = 10;
+  CHECK(DrawFlow(frame, props, 48).animating);
+  const auto& tens = state.int_slots[1];
+  const auto check_fade = [&] {
+    CHECK(tens.opacity.value > 0.0f && tens.opacity.value < 1.0f);
+    const auto expected = static_cast<uint8_t>(std::lround(kInk.a * tens.opacity.value));
+    CHECK(expected > 0 && expected < kInk.a);
+    CHECK(command(102) != nullptr && command(102)->color.a == expected);
+    CHECK(command(103) == nullptr || command(103)->color.a == expected);
+    return true;
+  };
+  CHECK(tens.present && !tens.exiting && check_fade());
+  for (int i = 0; i < 100 && state.IsActive(); ++i) {
+    DrawFlow(frame, props, 16);
+  }
+  CHECK(!state.IsActive() && tens.opacity.value == 1.0f);
+  props.value = 9;
+  CHECK(DrawFlow(frame, props, 48).animating && tens.exiting && check_fade());
+  return true;
+}
+
 bool NumberFlowRetargetKeepsSuffixAndFadeContinuous() {
   FrameStorage frame;
   NumberFlowState state;
@@ -4093,6 +4148,7 @@ bool RunTests() {
          RollerDragPrecisionAndCancellation() && RollerWrapsAndRebases() &&
          RollerScrollOwnershipAndClipping() && KitWidgetStatePriorityAndStyles() &&
          NumberFlowFormattingAndNonFinite() && NumberFlowStaggerAndDigitTransitions() &&
+         NumberFlowRollCrossfadeCanBeDisabled() &&
          NumberFlowRetargetKeepsSuffixAndFadeContinuous() &&
          NumberFlowShrinkingKeepsTrailingTextAndMovesSignSmoothly() &&
          NumberFlowMonotonicAndQuiescent() &&

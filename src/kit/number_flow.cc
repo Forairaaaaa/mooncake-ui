@@ -323,11 +323,13 @@ class NumberLine {
     const int digit = Mod10(static_cast<int64_t>(base));
     const float opacity = std::clamp(slot.opacity.value, 0.0f, 1.0f);
     const int y = y_ - std::lround(fraction * metrics_.height);
+    const float outgoing = props_.roll_crossfade ? 1.0f - fraction * 0.65f : 1.0f;
     Draw(id, kDigits[digit], metrics_.digit_width, x_, y,
-         internal::ScaleAlpha(color_, opacity * (1.0f - fraction * 0.65f)), TextAlign::kCenter);
+         internal::ScaleAlpha(color_, opacity * outgoing), TextAlign::kCenter);
     if (fraction > 0.001f) {
+      const float incoming = props_.roll_crossfade ? 0.35f + fraction * 0.65f : 1.0f;
       Draw(id + 1, kDigits[(digit + 1) % 10], metrics_.digit_width, x_, y + metrics_.height,
-           internal::ScaleAlpha(color_, opacity * (0.35f + fraction * 0.65f)), TextAlign::kCenter);
+           internal::ScaleAlpha(color_, opacity * incoming), TextAlign::kCenter);
     }
     x_ += metrics_.digit_width;
   }

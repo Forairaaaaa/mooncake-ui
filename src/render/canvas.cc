@@ -6,6 +6,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <utility>
 
 #include "ttf_internal.h"
@@ -258,8 +259,47 @@ bool Canvas::Arc(uint32_t id, Point center, int16_t radius, int16_t thickness, i
   }
   const int leading_extent = radius + (thickness + 1) / 2;
   const int trailing_extent = radius + thickness / 2 + 1;
-  const Rect bounds = GeometryBounds(center.x - leading_extent, center.y - leading_extent,
-                                     center.x + trailing_extent, center.y + trailing_extent);
+  Rect bounds = GeometryBounds(center.x - leading_extent, center.y - leading_extent,
+                               center.x + trailing_extent, center.y + trailing_extent);
+  constexpr int kFullTurn = 3600;
+  const int delta = int{end_deg_10} - start_deg_10;
+  if (!bounds.Empty() && std::abs(delta) < kFullTurn) {
+    constexpr int kQuarterTurn = kFullTurn / 4;
+    constexpr float kRadiansPerTenthDegree = std::numbers::pi_v<float> / 1800.0f;
+    constexpr float kPad = 2.0f;
+    const int start = (start_deg_10 % kFullTurn + kFullTurn) % kFullTurn;
+    const int end = start + (delta % kFullTurn + kFullTurn) % kFullTurn;
+    const float outer = radius + thickness * 0.5f + 0.5f;
+    const float inner = std::max(0.0f, radius - thickness * 0.5f - 0.5f);
+    float min_x = outer;
+    float min_y = outer;
+    float max_x = -outer;
+    float max_y = -outer;
+    const auto include_angle = [&](int angle) {
+      const float cosine = std::cos(angle * kRadiansPerTenthDegree);
+      const float sine = std::sin(angle * kRadiansPerTenthDegree);
+      min_x = std::min({min_x, inner * cosine, outer * cosine});
+      min_y = std::min({min_y, inner * sine, outer * sine});
+      max_x = std::max({max_x, inner * cosine, outer * cosine});
+      max_y = std::max({max_y, inner * sine, outer * sine});
+    };
+    include_angle(start);
+    include_angle(end);
+    for (int angle = (start / kQuarterTurn + 1) * kQuarterTurn; angle < end;
+         angle += kQuarterTurn) {
+      include_angle(angle);
+    }
+    const int left = std::max(int{bounds.x}, static_cast<int>(std::floor(center.x + min_x - kPad)));
+    const int top = std::max(int{bounds.y}, static_cast<int>(std::floor(center.y + min_y - kPad)));
+    const int right = std::min(bounds.x + bounds.width,
+                               static_cast<int>(std::ceil(center.x + max_x + kPad)));
+    const int bottom = std::min(bounds.y + bounds.height,
+                                static_cast<int>(std::ceil(center.y + max_y + kPad)));
+    const Rect sector = GeometryBounds(left, top, right, bottom);
+    if (!sector.Empty()) {
+      bounds = sector;
+    }
+  }
   DrawCmd cmd = MakeCommand(id, CmdType::kArc, bounds, color, dirty_hint);
   std::construct_at(&cmd.payload.arc,
                     decltype(cmd.payload.arc){center, radius, thickness, start_deg_10, end_deg_10});
