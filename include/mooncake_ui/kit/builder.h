@@ -49,6 +49,7 @@ struct ScrollViewProps {
   bool show_scrollbar = true;
   core::ScrollConfig scroll_config{};
   const render::AlphaMaskDesc* content_mask = nullptr;
+  bool immediate_focus_reveal = false;
 };
 
 struct PageContext {
@@ -218,6 +219,12 @@ class PageBuilder {
     bool consumes_pointer = false;
   };
 
+  struct ScrollMetrics {
+    int64_t content_extent;
+    int viewport_extent;
+    float max_offset;
+  };
+
   struct Interaction {
     render::Rect hit_rect;
     core::WidgetStateSlot* slot;
@@ -263,6 +270,10 @@ class PageBuilder {
   bool BeginCard(const CardProps& props);
   bool BeginScrollView(const ScrollViewProps& props, ScrollFrame& scroll);
   void EndScrollView(const ScrollViewProps& props, const ScrollFrame& scroll);
+  void MeasureScrollView(const ScrollViewProps& props, void* body, void (*build)(void*));
+  ScrollMetrics GetScrollMetrics(const ScrollFrame& scroll) const;
+  static void UpdateScrollRange(core::ScrollState& state, const ScrollFrame& scroll,
+                                const ScrollMetrics& metrics);
   void PushLayout(Layout layout, const LayoutRect& rect, int16_t gap, int16_t padding);
   LayoutRect AllocateRect(int req_w, int req_h, bool intrinsic_width = false);
   void TrackFocusedChild(const LayoutRect& rect);
@@ -287,6 +298,9 @@ class PageBuilder {
   ScrollFrame* scroll_ = nullptr;
   core::IdStack id_stack_;
   uint32_t auto_seq_ = 0;
+  bool measuring_ = false;
+  const core::UiStateStore* measurement_state_store_ = nullptr;
+  const KitStateStore* measurement_kit_state_ = nullptr;
 };
 
 template <typename Fn>
@@ -399,6 +413,12 @@ void PageBuilder::Card(const CardProps& props, Fn&& body) {
 
 template <typename Fn>
 void PageBuilder::ScrollView(const ScrollViewProps& props, Fn&& body) {
+  if (props.immediate_focus_reveal && !measuring_) {
+    auto measure_body = [&] { std::forward<Fn>(body)(); };
+    MeasureScrollView(props, &measure_body, [](void* data) {
+      (*static_cast<decltype(measure_body)*>(data))();
+    });
+  }
   ScrollFrame scroll;
   if (BeginScrollView(props, scroll)) {
     std::forward<Fn>(body)();
@@ -411,7 +431,7 @@ render::Rect PageBuilder::CustomCanvas(const CustomCanvasProps& props, Fn&& draw
   const render::Rect rect = AllocateRect(props.width, props.height).ToRect();
   const core::WidgetId id = ResolveId(props.id);
   auto* canvas = context_.canvas;
-  if (canvas == nullptr || (scroll_ != nullptr && !IsVisible(rect))) {
+  if (measuring_ || canvas == nullptr || (scroll_ != nullptr && !IsVisible(rect))) {
     return rect;
   }
   const CanvasScope scope{*canvas, canvas->EnterClipScope(rect)};
@@ -427,6 +447,12 @@ render::Rect PageBuilder::CustomInteractive(const CustomInteractiveProps& props,
   const LayoutRect placement = AllocateRect(props.width, props.height);
   const render::Rect rect = placement.ToRect();
   const core::WidgetId id = ResolveId(props.id);
+  if (measuring_) {
+    if (props.enabled && props.focusable && HasFocus(id)) {
+      TrackFocusedChild(placement);
+    }
+    return rect;
+  }
   const auto route =
       PrepareInteraction(id, placement, props.enabled, props.needs_slot, props.focusable);
   const CustomInteraction info{id, rect, route.hit_rect, route.slot, route.input, route.gesture,

@@ -253,6 +253,51 @@ bool PageBuilder::BeginCard(const CardProps& props) {
   return true;
 }
 
+void PageBuilder::MeasureScrollView(const ScrollViewProps& props, void* body,
+                                   void (*build)(void*)) {
+  if (depth_ == kMaxLayoutDepth || context_.state_store == nullptr || context_.focus == nullptr ||
+      context_.focus->Focused() == core::kInvalidWidgetId ||
+      context_.z_layer < context_.min_z_layer) {
+    return;
+  }
+  const uint32_t saved_seq = auto_seq_;
+  auto* slot = context_.state_store->GetOrCreate(ResolveId(props.id));
+  auto_seq_ = saved_seq;
+  if (slot == nullptr || slot->scroll.dragging) {
+    return;
+  }
+
+  const core::UiStateStore* state_store = context_.state_store;
+  const KitStateStore* kit_state = context_.kit_state;
+  const ScopedOverride measure_core_state{measurement_state_store_, state_store};
+  const ScopedOverride measure_kit_state{measurement_kit_state_, kit_state};
+  PageContext measurement = context_;
+  measurement.canvas = nullptr;
+  measurement.input = nullptr;
+  measurement.gesture = nullptr;
+  measurement.next_hits = nullptr;
+  measurement.state_store = nullptr;
+  measurement.kit_state = nullptr;
+  const ScopedOverride context_scope{context_, measurement};
+  const ScopedOverride measure_flag{measuring_, true};
+  const ScopedOverride sequence_scope{auto_seq_, saved_seq};
+  const ScopedOverride diagnostics_scope{diagnostics_, diagnostics_};
+  const ScopedOverride theme_scope{theme_, theme_};
+  const ScopedOverride styles_scope{styles_, styles_};
+  const ScopedOverride ids_scope{id_stack_, id_stack_};
+  const ScopedOverride layout_scope{layouts_[depth_ - 1], layouts_[depth_ - 1]};
+  const ScopedOverride depth_scope{depth_, depth_};
+  const ScopedOverride scroll_scope{scroll_, static_cast<ScrollFrame*>(nullptr)};
+
+  ScrollFrame scroll;
+  if (BeginScrollView(props, scroll)) {
+    build(body);
+    if (scroll.focused_start < scroll.focused_end && !slot->scroll.dragging) {
+      UpdateScrollRange(slot->scroll, scroll, GetScrollMetrics(scroll));
+    }
+  }
+}
+
 bool PageBuilder::BeginScrollView(const ScrollViewProps& props, ScrollFrame& scroll) {
   if (depth_ == kMaxLayoutDepth) {
     return false;
@@ -279,7 +324,12 @@ bool PageBuilder::BeginScrollView(const ScrollViewProps& props, ScrollFrame& scr
     diagnostics_.dropped_slots += scroll.slot == nullptr;
   }
   float offset = 0;
-  if (scroll.slot != nullptr) {
+  if (measuring_) {
+    const auto* slot = measurement_state_store_->Find(scroll.id);
+    if (slot != nullptr) {
+      offset = slot->scroll.offset;
+    }
+  } else if (scroll.slot != nullptr) {
     auto& state = scroll.slot->scroll;
     if (context_.z_layer < context_.min_z_layer) {
       if (state.dragging) {
@@ -307,28 +357,52 @@ bool PageBuilder::BeginScrollView(const ScrollViewProps& props, ScrollFrame& scr
   return true;
 }
 
-void PageBuilder::EndScrollView(const ScrollViewProps& props, const ScrollFrame& scroll) {
+PageBuilder::ScrollMetrics PageBuilder::GetScrollMetrics(const ScrollFrame& scroll) const {
   const auto& layout = layouts_[depth_ - 1];
   const int64_t content_extent =
       layout.has_children ? std::max<int64_t>(0, layout.cursor - scroll.content_origin - layout.gap)
                           : 0;
   const int viewport_extent = scroll.horizontal ? scroll.viewport.width : scroll.viewport.height;
-  const float max_offset =
-      static_cast<float>(std::max<int64_t>(0, content_extent - viewport_extent));
+  return {content_extent, viewport_extent,
+          static_cast<float>(std::max<int64_t>(0, content_extent - viewport_extent))};
+}
+
+void PageBuilder::UpdateScrollRange(core::ScrollState& state, const ScrollFrame& scroll,
+                                   const ScrollMetrics& metrics) {
+  state.SetRange(0.0f, metrics.max_offset);
+  if (scroll.focused_start < scroll.focused_end && !state.dragging) {
+    const int64_t start = scroll.horizontal ? scroll.viewport.x : scroll.viewport.y;
+    const int64_t end = start + metrics.viewport_extent;
+    const float adjustment =
+        FocusAdjustment(start, end, scroll.focused_start, scroll.focused_end);
+    const float current_offset = std::isfinite(state.offset) ? state.offset : 0.0f;
+    state.offset = std::clamp(current_offset + adjustment, 0.0f, metrics.max_offset);
+    state.EndDrag(0.0f);
+  }
+}
+
+void PageBuilder::EndScrollView(const ScrollViewProps& props, const ScrollFrame& scroll) {
+  const auto metrics = GetScrollMetrics(scroll);
+  const auto& [content_extent, viewport_extent, max_offset] = metrics;
   float offset = 0;
   bool dragging = false;
-  if (scroll.slot != nullptr) {
-    auto& state = scroll.slot->scroll;
-    state.SetRange(0.0f, max_offset);
-    if (scroll.focused_start < scroll.focused_end && !state.dragging) {
-      const int64_t start = scroll.horizontal ? scroll.viewport.x : scroll.viewport.y;
-      const int64_t end = start + viewport_extent;
-      const float adjustment =
-          FocusAdjustment(start, end, scroll.focused_start, scroll.focused_end);
-      const float current_offset = std::isfinite(state.offset) ? state.offset : 0.0f;
-      state.offset = std::clamp(current_offset + adjustment, 0.0f, max_offset);
-      state.EndDrag(0.0f);
+  if (measuring_ && props.immediate_focus_reveal && scroll.focused_start < scroll.focused_end) {
+    const auto* slot = measurement_state_store_->Find(scroll.id);
+    if (slot == nullptr || !slot->scroll.dragging) {
+      auto projected = slot == nullptr ? core::ScrollState{} : slot->scroll;
+      const int64_t initial_offset = PixelOffset(projected.offset);
+      UpdateScrollRange(projected, scroll, metrics);
+      const int64_t shift = initial_offset - PixelOffset(projected.offset);
+      for (auto* parent = scroll.parent; parent != nullptr; parent = parent->parent) {
+        if (parent->horizontal == scroll.horizontal) {
+          parent->focused_start += shift;
+          parent->focused_end += shift;
+        }
+      }
     }
+  } else if (scroll.slot != nullptr) {
+    auto& state = scroll.slot->scroll;
+    UpdateScrollRange(state, scroll, metrics);
     offset = state.offset;
     dragging = state.dragging;
   }
@@ -636,6 +710,9 @@ core::ClickableResult PageBuilder::Button(const ButtonProps& props) {
   const Rect rect = placement.ToRect();
   const WidgetId id = ResolveId(props.id);
   const auto route = PrepareInteraction(id, placement, props.enabled);
+  if (measuring_) {
+    return {};
+  }
   const auto state =
       core::UpdateClickable({id, route.hit_rect, props.enabled, props.hold_confirm_ms}, route.slot,
                             route.input, route.gesture, context_.dt_ms, route.focused);
@@ -652,6 +729,9 @@ SegmentedControlResult PageBuilder::SegmentedControl(const SegmentedControlProps
   const Rect rect = placement.ToRect();
   const WidgetId id = ResolveId(props.id);
   const auto route = PrepareInteraction(id, placement, props.enabled, false);
+  if (measuring_) {
+    return {};
+  }
   const auto last = static_cast<int64_t>(
       std::min<std::size_t>(props.option_count - 1, std::numeric_limits<int>::max()));
   const auto clamp_index = [last](int64_t index) {
@@ -697,6 +777,9 @@ core::ClickableResult PageBuilder::ListItem(const ListItemProps& props) {
   const Rect rect = placement.ToRect();
   const WidgetId id = ResolveId(props.id);
   const auto route = PrepareInteraction(id, placement, props.enabled);
+  if (measuring_) {
+    return {};
+  }
   const auto state = core::UpdateClickable({id, route.hit_rect, props.enabled}, route.slot,
                                            route.input, route.gesture, context_.dt_ms,
                                            route.focused);
@@ -710,6 +793,9 @@ core::ToggleableResult PageBuilder::Switch(const SwitchProps& props) {
   const Rect rect = placement.ToRect();
   const WidgetId id = ResolveId(props.id);
   const auto route = PrepareInteraction(id, placement, props.enabled);
+  if (measuring_) {
+    return {};
+  }
   auto state = core::UpdateToggleable({id, route.hit_rect, props.enabled}, route.slot, props.value,
                                       route.input, route.gesture, context_.dt_ms, route.focused);
   state.visual_position = std::clamp(
@@ -726,6 +812,9 @@ core::RangeResult PageBuilder::Slider(const SliderProps& props) {
   const Rect rect = placement.ToRect();
   const WidgetId id = ResolveId(props.id);
   const auto route = PrepareInteraction(id, placement, props.enabled);
+  if (measuring_) {
+    return {};
+  }
   const auto state = core::UpdateRange(
       {id, rect, props.min_value, props.max_value, props.step, props.axis, props.enabled,
        &route.hit_rect},

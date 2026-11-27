@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <new>
 
 #include "kit_internal.h"
 #include "mooncake_ui/kit/state_store.h"
@@ -11,6 +12,15 @@ namespace mcui::kit {
 namespace {
 
 using render::Rect;
+
+constexpr KitStateOps kRollerOps{
+    .type_tag = core::HashId("mcui::kit::RollerState"),
+    .size = sizeof(RollerState),
+    .alignment = alignof(RollerState),
+    .construct = [](void* mem) { new (mem) RollerState{}; },
+    .destroy = [](void* mem) { static_cast<RollerState*>(mem)->~RollerState(); },
+    .is_active = [](const void* mem) { return static_cast<const RollerState*>(mem)->IsActive(); },
+};
 
 int Rows(const RollerProps& props) { return props.visible_rows <= 1 ? 1 : props.visible_rows | 1; }
 
@@ -281,6 +291,18 @@ void DrawRoller(render::Canvas& canvas, core::WidgetId id, const Rect& rect,
 
 }
 
+RollerState* KitStateStore::GetOrCreateRoller(core::WidgetId id) {
+  return GetOrCreate<RollerState>(id, kRollerOps);
+}
+
+RollerState* KitStateStore::FindRoller(core::WidgetId id) {
+  return Find<RollerState>(id, kRollerOps.type_tag);
+}
+
+const RollerState* KitStateStore::FindRoller(core::WidgetId id) const {
+  return Find<RollerState>(id, kRollerOps.type_tag);
+}
+
 void RollerState::SnapTo(int index, int16_t item_height) {
   visual_offset = drag_start_offset = static_cast<double>(index) * item_height;
   velocity = 0.0f;
@@ -303,15 +325,18 @@ RollerResult PageBuilder::Roller(const RollerProps& props) {
   const auto rect = layout.ToRect();
   const auto id = ResolveId(props.id);
   const auto route = PrepareInteraction(id, layout, props.enabled, false);
+  if (measuring_) {
+    return {};
+  }
   RollerResult result{.selected = SelectedIndex(props.selected.Get(), count, props.loop),
                       .focused = route.focused};
+  result.visual_index = result.selected;
 
   auto* state = props.state;
   if (state == nullptr && context_.kit_state != nullptr && id != core::kInvalidWidgetId) {
     state = context_.kit_state->GetOrCreateRoller(id);
     diagnostics_.dropped_slots += state == nullptr;
   }
-  result.visual_index = result.selected;
   if (state != nullptr) {
     const bool animate = ResolveMotion(props.motion);
     if (!state->initialized || state->last_item_height != item_height ||

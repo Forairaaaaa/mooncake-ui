@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <new>
 
 #include "kit_internal.h"
 #include "mooncake_ui/kit/state_store.h"
@@ -15,6 +16,17 @@ using render::Canvas;
 using render::Color;
 using render::Rect;
 using render::TextAlign;
+
+constexpr KitStateOps kNumberFlowOps{
+    .type_tag = core::HashId("mcui::kit::NumberFlowState"),
+    .size = sizeof(NumberFlowState),
+    .alignment = alignof(NumberFlowState),
+    .construct = [](void* mem) { new (mem) NumberFlowState{}; },
+    .destroy = [](void* mem) { static_cast<NumberFlowState*>(mem)->~NumberFlowState(); },
+    .is_active = [](const void* mem) {
+      return static_cast<const NumberFlowState*>(mem)->IsActive();
+    },
+};
 
 constexpr const char* kDigits[]{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"};
 constexpr uint64_t kScales[]{1, 10, 100, 1000, 10000, 100000, 1000000};
@@ -396,6 +408,18 @@ void DrawNumberFlow(Canvas& canvas, core::WidgetId id, const Rect& rect,
 
 }
 
+NumberFlowState* KitStateStore::GetOrCreateNumberFlow(core::WidgetId id) {
+  return GetOrCreate<NumberFlowState>(id, kNumberFlowOps);
+}
+
+NumberFlowState* KitStateStore::FindNumberFlow(core::WidgetId id) {
+  return Find<NumberFlowState>(id, kNumberFlowOps.type_tag);
+}
+
+const NumberFlowState* KitStateStore::FindNumberFlow(core::WidgetId id) const {
+  return Find<NumberFlowState>(id, kNumberFlowOps.type_tag);
+}
+
 void NumberFlowState::SnapTo(double value, uint8_t precision, uint8_t min_integer_digits) {
   const auto digits = Normalize(value, precision, min_integer_digits);
   for (std::size_t i = 0; i < digits.integer.size(); ++i) {
@@ -414,13 +438,22 @@ void NumberFlowState::SnapTo(double value, uint8_t precision, uint8_t min_intege
 
 NumberFlowResult PageBuilder::NumberFlow(const NumberFlowProps& props) {
   const auto id = ResolveId(props.id);
+  NumberFlowState fallback;
   auto* retained = props.state;
-  if (retained == nullptr && context_.kit_state != nullptr && id != core::kInvalidWidgetId) {
+  if (measuring_) {
+    const auto* previous = retained;
+    if (previous == nullptr && measurement_kit_state_ != nullptr) {
+      previous = measurement_kit_state_->FindNumberFlow(id);
+    }
+    if (previous != nullptr) {
+      fallback = *previous;
+      retained = &fallback;
+    }
+  } else if (retained == nullptr && context_.kit_state != nullptr && id != core::kInvalidWidgetId) {
     retained = context_.kit_state->GetOrCreateNumberFlow(id);
     diagnostics_.dropped_slots += retained == nullptr;
   }
 
-  NumberFlowState fallback;
   auto& state = retained == nullptr ? fallback : *retained;
   const auto digits = Normalize(props.value, props.precision, props.min_integer_digits);
   const bool animate = retained != nullptr && ResolveMotion(props.motion);

@@ -133,6 +133,12 @@ class PageBuilder {
 
 `PageContext::frame_arena` temporarily binds the supplied arena to the canvas during the `PageBuilder` lifetime. The destructor restores the previous binding. A null `frame_arena` inherits the current canvas binding. `PageBuilder` is neither copyable nor movable. Keep the arena storage valid through the frame's final replay, including after the builder is destroyed.
 
+`ScrollViewProps::immediate_focus_reveal` defaults to `false`. Enable it to draw a newly focused child in view on the same frame as keyboard or encoder navigation. When the scroll has a state slot, focus is valid, and the scroll is neither dragging nor blocked by a modal layer, the builder runs the body once to measure layout and once for drawing and interaction. Keep the body declarative and put application effects in the interactive pass. The measurement pass skips the `CustomCanvas` draw callback and the `CustomInteractive` callback. Each callback keeps its normal visibility and dispatch behavior in the interactive pass.
+
+External focus preserves the usual timing for gesture processing and range updates. A nested scroll measures its own subtree during the interactive pass if it has enabled `immediate_focus_reveal` and meets the same conditions.
+
+During measurement, interactive widgets report default interaction results. Binding getters run during the interactive pass.
+
 ---
 
 ## 3. Built-In Widgets (14 Total)
@@ -168,6 +174,15 @@ class PageBuilder {
 * `#include "mooncake_ui/kit/number_flow.h"`
 
 ```cpp
+struct KitStateOps {
+  uint32_t type_tag = 0;
+  std::size_t size = 0;
+  std::size_t alignment = 1;
+  void (*construct)(void* mem) = nullptr;
+  void (*destroy)(void* mem) = nullptr;
+  bool (*is_active)(const void* mem) = nullptr;
+};
+
 class KitStateStore {
  public:
   explicit KitStateStore(render::IAllocator* allocator = nullptr);  // nullptr uses default heap
@@ -175,8 +190,23 @@ class KitStateStore {
   void BeginFrame(uint32_t frame_index);
   void PruneStale(uint32_t max_idle_frames = 1);
 
+  void* GetOrCreateRaw(core::WidgetId id, const KitStateOps& ops);
+  void* FindRaw(core::WidgetId id, uint32_t type_tag);
+  const void* FindRaw(core::WidgetId id, uint32_t type_tag) const;
+
+  template <typename T>
+  T* GetOrCreate(core::WidgetId id, const KitStateOps& ops);
+  template <typename T>
+  T* Find(core::WidgetId id, uint32_t type_tag);
+  template <typename T>
+  const T* Find(core::WidgetId id, uint32_t type_tag) const;
+
   RollerState* GetOrCreateRoller(core::WidgetId id);
+  RollerState* FindRoller(core::WidgetId id);
+  const RollerState* FindRoller(core::WidgetId id) const;
   NumberFlowState* GetOrCreateNumberFlow(core::WidgetId id);
+  NumberFlowState* FindNumberFlow(core::WidgetId id);
+  const NumberFlowState* FindNumberFlow(core::WidgetId id) const;
   bool HasActiveAnimations() const;
   std::size_t Count() const;
 };
@@ -185,6 +215,12 @@ class KitStateStore {
 > **Contracts**:
 > * If `RollerProps::state` / `NumberFlowProps::state` is `nullptr`, state is resolved automatically from `PageContext::kit_state`; if both are `nullptr`, the widget degrades cleanly to static rendering.
 > * `Roller` and `NumberFlow` live in independent `.cc` units so unused widgets add zero binary size.
+
+Use a unique, nonzero `type_tag` for each state type in a store. The built-ins reserve `core::HashId("mcui::kit::RollerState")` and `core::HashId("mcui::kit::NumberFlowState")`. Supply the storage size, power-of-two alignment, construction callback, and destruction callback. The default heap supports alignment up to `alignof(std::max_align_t)`. A supplied allocator handles requests for greater alignment. A null `is_active` callback makes the entry inactive for `HasActiveAnimations()`.
+
+The store copies the descriptor and owns the resulting object. `FindRaw` checks the type tag and leaves the entry's last-used frame untouched. The typed wrappers cast the returned pointer, so callers must pair `T` with its descriptor or tag. Successful `GetOrCreateRaw` calls refresh the last-used frame. Reusing an ID with a different tag replaces its object after successful allocation and construction. Allocation failure leaves the existing object intact. Pruning, clearing, or successful replacement invalidates the affected pointers.
+
+While a `KitStateOps` callback is running, `GetOrCreateRaw` on the same store returns `nullptr`. The store ignores reentrant `Clear`, `PruneStale`, `BeginFrame`, and move operations involving that store. `FindRaw` and `Count` remain available. `HasActiveAnimations` called from a callback returns `false` without invoking another activity callback.
 
 ---
 
