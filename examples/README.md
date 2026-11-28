@@ -3,7 +3,7 @@
 - `apps/` contains platform-independent examples such as `l1_hello_world`, an automatic L1
   drawing demo that uses `mcui::render` and requires no input.
 - `platforms/` contains independently buildable hosts. Each declares the apps it supports and
-  selects one with `-DMCUI_EXAMPLE_APP=<name>`. Both hosts default to `l1_hello_world`.
+  selects one with `-DMCUI_EXAMPLE_APP=<name>`. The hosts default to `l1_hello_world`.
 - `common/example_app.h` is the handshake. The host owns the display and frame loop and gives
   the selected app its display capabilities, a canvas, and normalized input events.
 
@@ -43,6 +43,30 @@ cmake -S examples/platforms/wasm -B build/examples/wasm-smoke -DMCUI_EXAMPLE_APP
 cmake --build build/examples/wasm-smoke
 ./build/examples/wasm-smoke/mcui_wasm_smoke
 ```
+
+## M5Stack StopWatch (C152)
+
+Build the ESP32-S3 firmware in Docker with ESP-IDF 5.4, then flash it from the host.
+Use the serial port assigned to your StopWatch.
+
+```sh
+DOCKER_CONTEXT=orbstack ./tools/dev_shell.sh idf.py -C examples/platforms/m5stack_stopwatch_c152 \
+  -B /workspace/build/examples/m5stack_stopwatch_c152 \
+  -DSDKCONFIG=/workspace/build/examples/m5stack_stopwatch_c152/sdkconfig build
+./tools/flash_host.sh --idf build/examples/m5stack_stopwatch_c152 --port /dev/cu.usbmodem101 --chip esp32s3
+```
+
+With a local ESP-IDF 5.4 installation, run the following from its activated shell.
+
+```sh
+idf.py -C examples/platforms/m5stack_stopwatch_c152 -B "$PWD/build/examples/m5stack_stopwatch_c152" \
+  -DSDKCONFIG="$PWD/build/examples/m5stack_stopwatch_c152/sdkconfig" build
+```
+
+The example draws automatically on the round AMOLED. Open the host serial port at 115200 baud
+to see board initialization and one telemetry line per second. ESP-IDF downloads M5GFX into
+`examples/platforms/m5stack_stopwatch_c152/managed_components/` during configuration. This generated directory
+can be removed after the build and should stay out of version control.
 
 ## Add an app or platform
 

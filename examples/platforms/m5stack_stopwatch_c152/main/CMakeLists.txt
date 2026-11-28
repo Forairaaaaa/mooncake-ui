@@ -1,0 +1,13 @@
+get_filename_component(MOONCAKE_UI_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
+get_filename_component(MCUI_COMPONENT_NAME "${MOONCAKE_UI_DIR}" NAME)
+
+idf_component_register(
+  SRCS "main.cc" "../../../apps/${MCUI_EXAMPLE_APP}/app.cc"
+  INCLUDE_DIRS "." "../../.."
+  REQUIRES ${MCUI_COMPONENT_NAME} M5GFX esp_driver_i2c esp_driver_gpio esp_timer
+)
+
+target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_20)
+target_compile_options(${COMPONENT_LIB} PRIVATE -std=gnu++20 -Wall -Wextra -fno-exceptions -fno-rtti)
+idf_component_get_property(m5gfx_dir M5GFX COMPONENT_DIR)
+target_include_directories(${COMPONENT_LIB} SYSTEM PRIVATE "${m5gfx_dir}/src")
