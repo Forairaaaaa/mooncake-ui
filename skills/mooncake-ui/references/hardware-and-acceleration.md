@@ -41,7 +41,10 @@ Implement a host `mcui::render::IAllocator` mapping `MemoryDomain` to your platf
 
 ## 3. Zero-Fork Hardware 2D & SIMD Acceleration
 
-MooncakeUI supports hardware 2D engines (PPA, DMA2D, PXP) and CPU SIMD (NEON, Helium, Xtensa PIE) through a single synchronization hook on `IRasterizer`:
+MooncakeUI supports hardware 2D engines (PPA, DMA2D, PXP) and CPU SIMD (NEON, Helium, Xtensa PIE) through two zero-fork hooks:
+
+1. **Fine-grained delegation (`IBlitFillAccelerator` + `SoftwareRasterizer::SetAccelerator`)**: Preferred for PPA / DMA2D / SIMD fills and blits. Implement `TryFillRect`, `TryBlitSurface`, and `FinishSurface` (defaulting to `false`/no-op). `SoftwareRasterizer` handles clipping, row/alpha mask guards, rounded-rect interior splitting (CPU corners/borders first, then HW middle fill), and automatic `FinishSurface(target)` before any CPU fallback write.
+2. **Full `IRasterizer` decorator (`IRasterizer::FinishSurface`)**: Wrap `SoftwareRasterizer` when you need full command-stream interception.
 
 ```cpp
 virtual void FinishSurface(const Surface& target) {}
@@ -49,7 +52,7 @@ virtual void FinishSurface(const Surface& target) {}
 
 `Compositor` and `RenderToSurface` call `FinishSurface(target)` at every write-then-read or present boundary (before `Present`, before `Effects` input snapshots, before borrowing `CustomPixelPass` output, and at `RenderToSurface` completion).
 
-### Implementing a Host `IRasterizer` Decorator
+### Implementing a Host Accelerator or `IRasterizer` Decorator
 
 Wrap `SoftwareRasterizer` in your host project without modifying `mooncake-ui`:
 
