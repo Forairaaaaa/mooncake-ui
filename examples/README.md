@@ -19,6 +19,7 @@ Examples follow a decoupled `apps/` × `platforms/` layout:
 | `sdl` | Desktop (SDL2) | [`platforms/sdl/README.md`](platforms/sdl/README.md) |
 | `wasm` | Browser (Emscripten) & native smoke | [`platforms/wasm/README.md`](platforms/wasm/README.md) |
 | `m5stack_stopwatch_c152` | M5Stack StopWatch C152 (ESP32-S3, CO5300 468×466) | [`platforms/m5stack_stopwatch_c152/README.md`](platforms/m5stack_stopwatch_c152/README.md) |
+| `m5stack_tab5_esp32p4` | M5Stack Tab5 (ESP32-P4, MIPI-DSI 1280×720 landscape) | [`platforms/m5stack_tab5_esp32p4/README.md`](platforms/m5stack_tab5_esp32p4/README.md) |
 
 ## Add an app or platform
 

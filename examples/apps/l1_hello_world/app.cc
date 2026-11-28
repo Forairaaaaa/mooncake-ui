@@ -4,7 +4,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <string_view>
 
 namespace mcui::examples {
 namespace {
@@ -19,14 +18,10 @@ constexpr uint32_t kMaxUpdateMs = 100;
 constexpr uint32_t kRespawnMs = 360;
 constexpr uint32_t kSeed = 0xC0FFEE45;
 constexpr auto kBackground = Color::FromHex(0x131A24);
-constexpr auto kGreetingText = Color::FromHex(0xB8C4D4);
 constexpr std::array kPalette = {
     Color::FromHex(0xF4796B), Color::FromHex(0xF4BA61), Color::FromHex(0xECDD76),
     Color::FromHex(0x70D6AB), Color::FromHex(0x68B5ED), Color::FromHex(0xA58BF1),
 };
-constexpr const char* kGreetingSingle = "HELLO WORLD";
-constexpr const char* kGreetingLine1 = "HELLO";
-constexpr const char* kGreetingLine2 = "WORLD";
 
 enum class Shape : uint8_t { kRect, kRoundRect, kCircle, kLine, kCount };
 
@@ -39,39 +34,6 @@ struct Primitive {
   int32_t vx_px_per_sec = 0;
   int32_t vy_px_per_sec = 0;
 };
-
-int TextWidthPx(std::string_view text, uint8_t scale) {
-  return text.empty() ? 0 : (static_cast<int>(text.size()) * 6 - 1) * scale;
-}
-
-void DrawGreeting(Canvas& canvas, int16_t width, int16_t height) {
-  const int max_width = std::max(1, width - 2 * std::max<int>(8, width / 12));
-  uint8_t scale = static_cast<uint8_t>(std::clamp<int>(height / 160, 1, 3));
-  const bool wrap = TextWidthPx(kGreetingSingle, scale) > max_width;
-  if (wrap) {
-    while (scale > 1 && TextWidthPx(kGreetingLine1, scale) > max_width) {
-      --scale;
-    }
-  }
-
-  const int16_t center_x = static_cast<int16_t>(width / 2);
-  const int16_t line_height = static_cast<int16_t>(7 * scale);
-  if (!wrap) {
-    const int16_t x = static_cast<int16_t>(center_x - TextWidthPx(kGreetingSingle, scale) / 2);
-    const int16_t y = static_cast<int16_t>((height - line_height) / 2);
-    canvas.Text(100, {x, y}, kGreetingSingle, scale, kGreetingText);
-    return;
-  }
-
-  const int16_t line_gap = static_cast<int16_t>(3 * scale);
-  const int16_t total_height = static_cast<int16_t>(line_height * 2 + line_gap);
-  const int16_t first_y = static_cast<int16_t>((height - total_height) / 2);
-  const int16_t second_y = static_cast<int16_t>(first_y + line_height + line_gap);
-  const int16_t x1 = static_cast<int16_t>(center_x - TextWidthPx(kGreetingLine1, scale) / 2);
-  const int16_t x2 = static_cast<int16_t>(center_x - TextWidthPx(kGreetingLine2, scale) / 2);
-  canvas.Text(100, {x1, first_y}, kGreetingLine1, scale, kGreetingText);
-  canvas.Text(101, {x2, second_y}, kGreetingLine2, scale, kGreetingText);
-}
 
 bool AdvanceAxis(int16_t& pixel, int32_t& pos_mpx, int16_t limit_px, int32_t& velocity_px_per_sec,
                  uint32_t dt_ms) {
@@ -168,7 +130,6 @@ class HelloWorld final : public IExampleApp {
     for (std::size_t i = 0; i < primitives_.size(); ++i) {
       DrawPrimitive(canvas, static_cast<uint32_t>(10 + i), primitives_[i]);
     }
-    DrawGreeting(canvas, width_, height_);
     needs_redraw_ = false;
   }
 

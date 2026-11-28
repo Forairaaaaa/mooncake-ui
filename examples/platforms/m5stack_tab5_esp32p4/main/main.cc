@@ -1,0 +1,131 @@
+#include "tab5_display.h"
+
+#include <cinttypes>
+#include <cstdint>
+
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <nvs_flash.h>
+
+#include "common/example_app.h"
+#include "mooncake_ui/render/compositor.h"
+#include "mooncake_ui/render/software_rasterizer.h"
+
+namespace mcui::examples::m5stack_tab5_esp32p4 {
+namespace {
+
+bool InitNvs() {
+  auto result = nvs_flash_init();
+  if (result == ESP_ERR_NVS_NO_FREE_PAGES || result == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    result = nvs_flash_erase();
+    if (result != ESP_OK) {
+      ESP_LOGE(kTag, "NVS erase failed: %s", esp_err_to_name(result));
+      return false;
+    }
+    result = nvs_flash_init();
+  }
+  if (result != ESP_OK) {
+    ESP_LOGE(kTag, "NVS initialization failed: %s", esp_err_to_name(result));
+  }
+  return result == ESP_OK;
+}
+
+struct Telemetry {
+  uint32_t frames = 0;
+  int64_t render_us = 0;
+  int64_t present_us = 0;
+  uint32_t dirty_rects = 0;
+  uint32_t dirty_pixels = 0;
+
+  void Record(const render::FrameStats& stats, int64_t elapsed_us, int64_t submit_us) {
+    ++frames;
+    render_us += elapsed_us - submit_us;
+    present_us += submit_us;
+    dirty_rects += stats.dirty_rect_count;
+    dirty_pixels += stats.dirty_pixels;
+  }
+
+  void Log(const char* app_name, int64_t elapsed_us) const {
+    const double fps = frames * 1'000'000.0 / elapsed_us;
+    const uint32_t divisor = frames == 0 ? 1 : frames;
+    ESP_LOGI(kTag,
+             "app=%s fps=%.1f render_us=%" PRId64 " present_us=%" PRId64
+             " dirty_rects=%" PRIu32 " dirty_px=%" PRIu32 " free_psram=%zu stack_hwm=%" PRIu32,
+             app_name, fps, render_us / divisor, present_us / divisor, dirty_rects / divisor,
+             dirty_pixels / divisor, heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+             static_cast<uint32_t>(uxTaskGetStackHighWaterMark(nullptr)));
+  }
+};
+
+void RunApp(Tab5DisplayBackend& backend) {
+  const auto caps = backend.Caps();
+  auto& app = GetExampleApp();
+  if (!app.Init({.caps = caps})) {
+    ESP_LOGE(kTag, "App initialization failed: %s", app.Name());
+    return;
+  }
+
+  static render::StaticDisplayList<128> current;
+  static render::StaticDisplayList<128> history;
+  auto& list = current.List();
+  render::SoftwareRasterizer rasterizer;
+  render::CompositorConfig config{};
+  config.mode = render::RenderMode::kDirectBuffer;
+  config.primary_surface = backend.FrameSurface();
+  config.prev_cmd_storage = history.List().MutableData();
+  config.prev_cmd_capacity = history.List().Capacity();
+  config.dirty_config.full_frame_threshold_percent = 85;
+  render::Compositor compositor(backend, rasterizer, config);
+
+  int64_t telemetry_start = esp_timer_get_time();
+  uint32_t last_ms = static_cast<uint32_t>(telemetry_start / 1'000);
+  Telemetry telemetry;
+  for (;;) {
+    const auto now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1'000);
+    app.Update(now_ms - last_ms, now_ms);
+    last_ms = now_ms;
+    if (app.NeedsRedraw()) {
+      const int64_t start_us = esp_timer_get_time();
+      render::Canvas canvas(list, {0, 0, caps.width, caps.height});
+      app.Render(canvas);
+      const auto stats = compositor.RenderFrameSwap(list);
+      if (!backend.present_ok()) {
+        ESP_LOGE(kTag, "Display submission failed");
+        break;
+      }
+      if (stats.status == render::RenderStatus::kOk) {
+        telemetry.Record(stats, esp_timer_get_time() - start_us, backend.present_us());
+      } else if (stats.status != render::RenderStatus::kIdle) {
+        ESP_LOGE(kTag, "Render failed: %d", static_cast<int>(stats.status));
+        break;
+      }
+    }
+
+    const int64_t now_us = esp_timer_get_time();
+    if (now_us - telemetry_start >= 1'000'000) {
+      telemetry.Log(app.Name(), now_us - telemetry_start);
+      telemetry_start = now_us;
+      telemetry = {};
+    }
+    vTaskDelay(1);
+  }
+  app.Shutdown();
+}
+
+}
+}
+
+extern "C" void app_main() {
+  using namespace mcui::examples::m5stack_tab5_esp32p4;
+  if (!InitNvs()) {
+    return;
+  }
+  Tab5DisplayBackend backend;
+  if (!backend.Init()) {
+    return;
+  }
+  RunApp(backend);
+}
