@@ -134,7 +134,10 @@ bool WritePng(const char* path, DisplayCaps caps, const uint16_t* pixels) {
   if (path == nullptr || caps.width <= 0 || caps.height <= 0 || pixels == nullptr) {
     return false;
   }
-  std::unique_ptr<std::FILE, decltype(&std::fclose)> file(std::fopen(path, "wb"), &std::fclose);
+  struct FileCloser {
+    void operator()(std::FILE* file) const { std::fclose(file); }
+  };
+  std::unique_ptr<std::FILE, FileCloser> file(std::fopen(path, "wb"));
   if (!file) {
     return false;
   }

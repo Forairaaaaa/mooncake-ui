@@ -25,6 +25,15 @@ Keep all board-specific pins, bus initialization, panel commands, and tear-effec
    - Screen teardown or strip buffer deallocation
 4. **Hardware window alignment & masks**: Set `DisplayCaps::align_x` / `align_y` to match panel addressing constraints (e.g. 2-pixel alignment on QSPI AMOLEDs). For circular or non-rectangular displays, attach a static per-row `IMaskSpanProvider` LUT on `DisplayCaps::mask` so rasterization and clears automatically skip invisible pixels.
 
+### Video-Mode RGB / MIPI-DSI Double-Buffer Ownership & Dirty-Rect Replay
+
+Never push dirty rects directly into a video-mode framebuffer that the display controller is actively scanning out—Headless pixel CRCs will pass while physical hardware exhibits tearing and stutter. Structure video-mode backends around three explicit ownership roles:
+
+1. **Map ownership clearly**: Separate the logical canvas (or compositor target), the **front scanout buffer** (owned by the panel controller), and the **back writable buffer** (owned by the UI task). Collect dirty rects for the frame, write only to the back buffer, and submit a single flip once compositing finishes.
+2. **Distinguish copy completion from scanout handoff**: A DMA/PPA copy completing only means pixels reached the back buffer—not that the old front buffer is safe to overwrite. Track the driver's real frame-boundary swap event (for example, ESP-IDF DPI `on_frame_buf_complete`) before recycling the previously scanned buffer.
+3. **Compensate alternating-buffer dirty rects**: When alternating buffers A and B, if frame N updates the left side in A and frame N+1 updates the right side in B, buffer B still holds stale pixels on the left. Replay `prev_frame_dirty ∪ curr_frame_dirty` from the latest logical surface (or keep both frames' dirty lists) so both buffers stay pixel-coherent across swaps.
+4. **Verify timing on real glass**: Pair Headless pixel equivalence checks with on-device HIL playback logging input-to-present latency, UI build, raster, copy, scanout wait, and achieved commit FPS.
+
 ## 2. Partitioning MCU Memory Domains
 
 Implement a host `mcui::render::IAllocator` mapping `MemoryDomain` to your platform's physical memory tiers:

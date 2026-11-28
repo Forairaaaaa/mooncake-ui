@@ -587,21 +587,40 @@ void DrawRoundRect(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
       }
     }
 
-    for (int x = first; x < last; ++x) {
-      const float dx = std::abs(x + 0.5f - center_x);
-      const int coverage = Coverage(outer.Distance(dx, dy));
-      if (coverage == 0) {
-        continue;
+    const auto paint = [&](int begin, int end) {
+      for (int x = begin; x < end; ++x) {
+        const float dx = std::abs(x + 0.5f - center_x);
+        const int coverage = Coverage(outer.Distance(dx, dy));
+        if (coverage == 0) {
+          continue;
+        }
+        if (border == 0) {
+          area.PutColor(pixels, x - first, x, y, WithCoverage(cmd.color, coverage));
+          continue;
+        }
+        const int inner_coverage = has_interior ? Coverage(inner.Distance(dx, dy)) : 0;
+        area.PutColor(pixels, x - first, x, y,
+                      RoundRectColor(cmd.color, shape.border_color, coverage,
+                                     std::min(coverage, inner_coverage)));
       }
-      if (border == 0) {
-        area.PutColor(pixels, x - first, x, y, WithCoverage(cmd.color, coverage));
-        continue;
+    };
+    if constexpr (Legacy) {
+      if (border > 0 && border <= radius && has_interior && cmd.color.a == 255 &&
+          shape.border_color.a == 255) {
+        const int straight_first = std::clamp(cmd.bounds.x + radius, first, last);
+        const int straight_last = std::clamp(cmd.bounds.x + width - radius, first, last);
+        paint(first, straight_first);
+        if (straight_first < straight_last) {
+          const Color color = row < border || row >= height - border ? shape.border_color
+                                                                    : cmd.color;
+          area.PaintRow(area.Advance(pixels, straight_first - first), straight_first,
+                        straight_last, y, color);
+        }
+        paint(straight_last, last);
+        return;
       }
-      const int inner_coverage = has_interior ? Coverage(inner.Distance(dx, dy)) : 0;
-      area.PutColor(pixels, x - first, x, y,
-                    RoundRectColor(cmd.color, shape.border_color, coverage,
-                                   std::min(coverage, inner_coverage)));
     }
+    paint(first, last);
   });
 }
 
@@ -1704,6 +1723,7 @@ RenderStatus SoftwareRasterizer::PrepareFrame(const DisplayList& list, const Rec
 #if MCUI_RENDER_TTF
   last_ttf_scratch_peak_bytes_ = 0;
   last_ttf_dropped_glyphs_ = 0;
+  last_ttf_diag_ = {};
 #endif
 #if MCUI_RENDER_VECTOR
   for (std::size_t i = 0; i < list.Count(); ++i) {
@@ -1727,6 +1747,7 @@ RenderStatus SoftwareRasterizer::PrepareFrame(const DisplayList& list, const Rec
     }
     if (!cache_started) {
       if (ttf_cache_ == nullptr || !ttf_cache_->Valid() || !ttf_scratch_.Valid()) {
+        RecordMissingTtfResources(cmd);
         return RenderStatus::kScratchExhausted;
       }
       ttf_cache_->BeginFrame();
@@ -1787,8 +1808,7 @@ void SoftwareRasterizer::DrawTtfText(const Surface& target, Point origin, const 
       (text.utf8 == nullptr && text.text_len != 0) || text.ellipsis_dots > 3) {
     return;
   }
-  const RasterArea<false> area{
-      target, origin, clip.Intersect(cmd.clip), mask, cmd.blend_mode, cmd.dither, cmd.alpha_mask};
+  const Rect visible = clip.Intersect(cmd.clip);
 #if MCUI_RENDER_EFFECTS
   const bool paint_zero_coverage = BlendsZeroCoverage(cmd.blend_mode);
 #else
@@ -1796,26 +1816,37 @@ void SoftwareRasterizer::DrawTtfText(const Surface& target, Point origin, const 
 #endif
   detail::TtfGlyphRun run(*text.font, text.utf8, text.text_len, text.size_px_x4 * 0.25f,
                           text.origin, text.ellipsis_dots);
-  int glyph_index, x, y;
-  while (run.NextGlyph(glyph_index, x, y)) {
-    const auto* slot =
-        ttf_cache_->Find(text.font_id, text.font_version, glyph_index, text.size_px_x4);
-    if (slot == nullptr || !slot->pinned || slot->width == 0 || slot->height == 0) {
-      continue;
-    }
-    const int dst_x = x + slot->x_off;
-    const int dst_y = y + slot->y_off;
-    const auto* bitmap = ttf_cache_->SlotPixels(slot - ttf_cache_->slots_);
-    area.VisitRows(dst_x, dst_y, dst_x + slot->width, dst_y + slot->height,
-                   [&](uint8_t* pixels, int first, int last, int y) {
-                     const auto* row = bitmap + (y - dst_y) * std::size_t{ttf_cache_->CellWidth()};
-                     for (int x = first; x < last; ++x) {
-                       const auto coverage = row[x - dst_x];
-                       if (coverage != 0 || paint_zero_coverage) {
-                         area.PutColor(pixels, x - first, x, y, WithCoverage(cmd.color, coverage));
+  const auto draw = [&](const auto& area) {
+    int glyph_index, x, y;
+    while (run.NextGlyph(glyph_index, x, y)) {
+      const auto* slot =
+          ttf_cache_->Find(text.font_id, text.font_version, glyph_index, text.size_px_x4);
+      if (slot == nullptr || !slot->pinned || slot->width == 0 || slot->height == 0) {
+        continue;
+      }
+      const int dst_x = x + slot->x_off;
+      const int dst_y = y + slot->y_off;
+      const auto* bitmap = ttf_cache_->SlotPixels(slot - ttf_cache_->slots_);
+      area.VisitRows(dst_x, dst_y, dst_x + slot->width, dst_y + slot->height,
+                     [&](auto* pixels, int first, int last, int y) {
+                       const auto* row =
+                           bitmap + (y - dst_y) * std::size_t{ttf_cache_->CellWidth()};
+                       for (int x = first; x < last; ++x) {
+                         const auto coverage = row[x - dst_x];
+                         if (coverage != 0 || paint_zero_coverage) {
+                           area.PutColor(pixels, x - first, x, y,
+                                         WithCoverage(cmd.color, coverage));
+                         }
                        }
-                     }
-                   });
+                     });
+    }
+  };
+  if (cmd.alpha_mask == nullptr && BytesPerPixel(target.format) == 2 &&
+      cmd.blend_mode == BlendMode::kSrcOver && !cmd.dither) {
+    draw(RasterArea<true>{target, origin, visible, mask});
+  } else {
+    draw(RasterArea<false>{target, origin, visible, mask, cmd.blend_mode, cmd.dither,
+                           cmd.alpha_mask});
   }
 }
 #endif

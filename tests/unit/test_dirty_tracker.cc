@@ -209,21 +209,22 @@ DirtyResult BruteChanges(const DisplayList& prev, const DisplayList& curr, Displ
     }
     return list.Count();
   };
+  const auto visible = [](const DrawCmd& cmd) { return cmd.bounds.Intersect(cmd.clip); };
   DirtyTracker reference(kSeparate);
   for (std::size_t i = 0; i < curr.Count(); ++i) {
     const DrawCmd& cmd = curr.Data()[i];
     const auto old = lookup(prev, cmd.id);
     if (old == prev.Count()) {
-      reference.Invalidate(cmd.bounds);
-    } else if (prev.Data()[old].z_layer != cmd.z_layer) {
-      reference.Invalidate(prev.Data()[old].bounds);
-      reference.Invalidate(cmd.bounds);
+      reference.Invalidate(visible(cmd));
+    } else if (!DrawCmdContentEquals(prev.Data()[old], cmd)) {
+      reference.Invalidate(visible(prev.Data()[old]));
+      reference.Invalidate(visible(cmd));
     }
   }
   for (std::size_t i = 0; i < prev.Count(); ++i) {
     const DrawCmd& cmd = prev.Data()[i];
     if (lookup(curr, cmd.id) == curr.Count()) {
-      reference.Invalidate(cmd.bounds);
+      reference.Invalidate(visible(cmd));
     }
   }
   for (std::size_t i = 0; i < curr.Count(); ++i) {
@@ -246,19 +247,21 @@ DirtyResult BruteChanges(const DisplayList& prev, const DisplayList& curr, Displ
       if (curr_before == prev_before) {
         continue;
       }
-      Rect area = a.bounds.Intersect(b.bounds);
+      const Rect a_visible = visible(a);
+      const Rect b_visible = visible(b);
+      Rect area = a_visible.Intersect(b_visible);
 #if MCUI_RENDER_EFFECTS
-      const auto affected = [](const DrawCmd& pass, Rect changed) {
-        if (pass.type != CmdType::kCustomPass) {
+      const auto affected = [&](const DrawCmd& pass, Rect changed) {
+        if (pass.type != CmdType::kCustomPass || changed.Empty()) {
           return Rect{};
         }
         const auto r = pass.payload.custom_pass.read_radius;
-        return pass.bounds.Intersect({static_cast<int16_t>(changed.x - r),
-                                      static_cast<int16_t>(changed.y - r),
-                                      static_cast<int16_t>(changed.width + 2 * r),
-                                      static_cast<int16_t>(changed.height + 2 * r)});
+        return visible(pass).Intersect({static_cast<int16_t>(changed.x - r),
+                                        static_cast<int16_t>(changed.y - r),
+                                        static_cast<int16_t>(changed.width + 2 * r),
+                                        static_cast<int16_t>(changed.height + 2 * r)});
       };
-      area = area.Union(affected(a, b.bounds)).Union(affected(b, a.bounds));
+      area = area.Union(affected(a, b_visible)).Union(affected(b, a_visible));
 #endif
       reference.Invalidate(area);
     }
@@ -310,7 +313,9 @@ bool LargeEditsMatchBruteOrderDiff() {
       const bool inserts = edit == Edit::kHead || edit == Edit::kMiddle || edit == Edit::kTail;
       for (std::size_t i = 0; i <= kCount; ++i) {
         if (inserts && i == insert) {
-          CHECK(curr.Push(Fill(10001, {294, 207, 9, 8})));
+          DrawCmd cmd = Fill(10001, {294, 207, 9, 8});
+          cmd.clip = kLargeScreen;
+          CHECK(curr.Push(cmd));
         }
         if (i == kCount || (edit == Edit::kMiddle && i == 130)) {
           continue;
@@ -377,6 +382,44 @@ bool DetectsMovesAndUsesHints() {
   return true;
 }
 
+bool TracksVisibleDamageWhileScrolling() {
+  constexpr Rect kViewport{20, 10, 12, 16};
+  DrawCmd a = Fill(1, {16, 6, 40, 10});
+  a.clip = kViewport;
+  DrawCmd b = a;
+  b.bounds.y = 14;
+  DisplayList prev(&a, 1), curr(&b, 1);
+  CHECK(prev.Push(a) && curr.Push(b));
+  DirtyTracker tracker(kSeparate);
+  const auto dirty = tracker.Compute(prev, curr, kCaps);
+  CHECK(dirty.count == 1 && IsRect(dirty.rects[0], 20, 10, 12, 14));
+  return true;
+}
+
+bool MovingClipErasesOldDamageAndSkipsInvisibleCommands() {
+  DrawCmd a = Fill(1, {10, 10, 60, 35});
+  a.clip = {15, 14, 10, 12};
+  DrawCmd b = a;
+  b.clip.x = 30;
+  DisplayList prev(&a, 1), curr(&b, 1);
+  CHECK(prev.Push(a) && curr.Push(b));
+  DirtyTracker tracker(kSeparate);
+  auto dirty = tracker.Compute(prev, curr, kCaps);
+  CHECK(dirty.count == 2 && IsRect(dirty.rects[0], 15, 14, 10, 12) &&
+        IsRect(dirty.rects[1], 30, 14, 10, 12));
+
+  a = b;
+  b.bounds.x = 44;
+  dirty = tracker.Compute(prev, curr, kCaps);
+  CHECK(dirty.count == 1 && IsRect(dirty.rects[0], 30, 14, 10, 12));
+  a = b;
+  CHECK(tracker.Compute(prev, curr, kCaps).count == 0);
+  const DisplayList empty;
+  CHECK(tracker.Compute(empty, curr, kCaps).count == 0);
+  CHECK(tracker.Compute(prev, empty, kCaps).count == 0);
+  return true;
+}
+
 bool DetectsOnlyReversedDrawOrder() {
   std::array<DrawCmd, 2> a{};
   std::array<DrawCmd, 2> b{};
@@ -402,6 +445,14 @@ bool DetectsOnlyReversedDrawOrder() {
   b[0].dirty_hint = {60, 62, 2, 2};
   dirty = tracker.Compute(prev, curr, kCaps);
   CHECK(dirty.count == 2 && IsRect(dirty.rects[1], 19, 15, 5, 9));
+
+  a[1].z_layer = 0;
+  a[0].clip = {21, 10, 5, 20};
+  a[1].clip = {19, 17, 8, 4};
+  b[0] = a[1];
+  b[1] = a[0];
+  dirty = tracker.Compute(prev, curr, kCaps);
+  CHECK(dirty.count == 1 && IsRect(dirty.rects[0], 21, 17, 3, 4));
   return true;
 }
 
@@ -475,7 +526,8 @@ bool RunTests() {
   return GeometryAndSurface() && DisplayListRejectsInvalidPushes() &&
          IndexedDisplayListProbesAndFallsBack() && IndexedDisplayListTransfersBorrow() &&
          NineSliceAppendKeepsIndexAndRejectsDuplicates() && LargeEditsMatchBruteOrderDiff() &&
-         DetectsMovesAndUsesHints() &&
+         DetectsMovesAndUsesHints() && TracksVisibleDamageWhileScrolling() &&
+         MovingClipErasesOldDamageAndSkipsInvisibleCommands() &&
          DetectsOnlyReversedDrawOrder() && AlignsAndRechecksOverlapBeforeThreshold() &&
          MergesByOverheadAndCapacity();
 }

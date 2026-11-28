@@ -44,6 +44,14 @@ Trace where `Present()` sends a dirty strip. If the backend copies it into an in
 
 Key every cache on all inputs that affect its pixels: data value, dimensions, theme colors, scale/rotation, and target `PixelFormat`. When pixel-exact parity with live rendering matters (e.g. cached region overlapping a live transition), bake the offscreen surface aligned to the same screen coordinate grid.
 
+### Oversized Glyphs & Large Clock Digits (TTF Atlas Anti-Pattern)
+
+`TtfGlyphCache` uses fixed-size cells intentionally for zero fragmentation, O(1) slot addressing, and deterministic LRU eviction. Do **not** inflate a body-text TTF atlas's cell dimensions (e.g. from `52×52` to `192×192`) just to render a few oversized digits (`"22:59"` on a screensaver or large gauge readout), and do not expect a single mixed-size atlas:
+
+1. **Few static large characters (e.g. `"0-9:"`)**: Bake a 4-bit `BitmapFont` or `AlphaMaskAsset` with `tools/asset_baker/bake_font.py` (smallest RAM footprint and fastest blitting), or render directly via `TtfFont::BuildGlyphPath` (`MCUI_RENDER_VECTOR`) with zero atlas memory.
+2. **Dynamic oversized TTF text**: Bind a second dedicated small-slot `TtfGlyphCache` (e.g. 16–32 slots) only while that screen is active, sharing the same `TtfScratch`.
+3. **Diagnose failures before resizing scratch**: Inspect `SoftwareRasterizer::LastTtfDiag()`—if `last_failure == TtfFailureReason::kGlyphExceedsCell`, enlarging `TtfScratch` will never fix it.
+
 ## 4. Tuning `DirtyConfig` & Strip Geometry
 
 - **Strip height**: Too short (e.g. 4-8 rows) increases command replay and bus window setup overhead; too tall wastes internal SRAM without proportional speedups once DMA setup overhead is amortized (16-48 rows is the typical sweet spot on 240-480 px panels).

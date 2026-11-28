@@ -29,6 +29,25 @@ enum class TtfOverflowPolicy : uint8_t {
   kStrictFail = 1,
 };
 
+enum class TtfFailureReason : uint8_t {
+  kNone = 0,
+  kMissingCacheOrScratch = 1,
+  kInvalidCommand = 2,
+  kGlyphExceedsCell = 3,
+  kCacheSlotsExhausted = 4,
+  kScratchExhausted = 5,
+};
+
+struct TtfPrepareDiag {
+  TtfFailureReason last_failure = TtfFailureReason::kNone;
+  uint32_t glyph_index = 0;
+  uint16_t glyph_width = 0;
+  uint16_t glyph_height = 0;
+  uint16_t cell_width = 0;
+  uint16_t cell_height = 0;
+  uint16_t size_px_x4 = 0;
+};
+
 struct TtfMetrics {
   int16_t ascent = 0;
   int16_t descent = 0;
@@ -64,6 +83,7 @@ class TtfFont {
   std::size_t DataSize() const;
 
   TtfMetrics Metrics(float size_px) const;
+  float PixelHeightForEm(float em_px) const;
   int16_t MeasureTextWidth(const char* utf8, float size_px) const;
 
 #if MCUI_RENDER_VECTOR

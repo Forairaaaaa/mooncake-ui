@@ -359,6 +359,31 @@ bool RoundRectScanlinesMatchReference() {
   return true;
 }
 
+bool OpaqueRoundRectBordersMatchReference() {
+  constexpr Rect kTarget{2, 3, 27, 24};
+  constexpr Rect kBounds{5, 7, 21, 19};
+  constexpr Rect kClips[]{kTarget, {9, 8, 14, 16}, {5, 7, 3, 17}, {13, 23, 5, 3}};
+  constexpr Color kFill = Color::FromHex(0xd9bd56);
+  constexpr Color kStroke = Color::FromHex(0xa2276d);
+  constexpr Color kBackground = Color::FromHex(0x4875a6);
+  constexpr int16_t kRadius = 7;
+  for (int16_t border : {int16_t{3}, kRadius}) {
+    DrawCmd cmd{};
+    DisplayList list(&cmd, 1);
+    Canvas canvas(list, kTarget);
+    CHECK(canvas.RoundRect(1, kBounds, kRadius, kFill, border, kStroke));
+    for (auto format : {PixelFormat::kRgb565, PixelFormat::kRgb565Swapped}) {
+      const uint16_t background = format == PixelFormat::kRgb565 ? kBackground.ToRgb565()
+                                                               : kBackground.ToRgb565Swapped();
+      for (const Rect& clip : kClips) {
+        CHECK(RasterMatchesReference(kTarget, clip, cmd, format, background, nullptr, false,
+                                     DrawRoundRectReference));
+      }
+    }
+  }
+  return true;
+}
+
 bool ArcScanlinesMatchOnRoundScreen() {
   constexpr Rect kScreen{0, 0, RoundScreenClip::kSize, RoundScreenClip::kSize};
   const RoundScreenClip mask;
@@ -1020,7 +1045,8 @@ bool DitherIsAnchoredToDeviceCoordinates(PixelFormat format) {
 
 bool RunTests() {
   return AntialiasesLinesAndRoundCaps() && AntialiasesRoundedCornersAndBorderTransitions() &&
-         RoundRectScanlinesMatchReference() && AntialiasesArcRadiusAndAngularEnds() &&
+         RoundRectScanlinesMatchReference() && OpaqueRoundRectBordersMatchReference() &&
+         AntialiasesArcRadiusAndAngularEnds() &&
          ArcScanlinesMatchOnRoundScreen() && ArcScanlinesMatchAtGeometryLimits() &&
          ArcScanlinesMatchAcrossPaintModes() && PartialArcBoundsContainAntialiasing() &&
          ColorLerpClampsAndRounds() &&

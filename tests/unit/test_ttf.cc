@@ -34,6 +34,16 @@ constexpr Rect kScreen{0, 0, 320, 72};
 constexpr int16_t kStripHeight = 16;
 constexpr Color kInk{247, 176, 78, 221};
 constexpr Color kTransparent{0, 0, 0, 0};
+constexpr uint16_t kAGlyphIndex = 1;
+constexpr uint16_t kBGlyphIndex = 2;
+
+bool MatchesTtfDiag(const SoftwareRasterizer& rasterizer, const TtfPrepareDiag& expected) {
+  const auto& diag = rasterizer.LastTtfDiag();
+  return diag.last_failure == expected.last_failure && diag.glyph_index == expected.glyph_index &&
+         diag.glyph_width == expected.glyph_width && diag.glyph_height == expected.glyph_height &&
+         diag.cell_width == expected.cell_width && diag.cell_height == expected.cell_height &&
+         diag.size_px_x4 == expected.size_px_x4;
+}
 
 class Backend final : public IDisplayBackend {
  public:
@@ -154,6 +164,75 @@ bool MatchesDirectAndStrip() {
   return true;
 }
 
+bool Rgb565TtfMatchesScalarBlend() {
+  constexpr Rect kTarget{6, 6, 18, 19};
+  constexpr Rect kCommandClip{10, 9, 12, 15};
+  constexpr Rect kReplayClip{8, 11, 10, 13};
+  constexpr int16_t kStride = 23;
+  constexpr uint16_t kBackground = 0x5b7a;
+  const auto expand5 = [](int channel) { return (channel << 3) | (channel >> 2); };
+  const int bg_r = expand5(kBackground >> 11);
+  const int bg_g = ((kBackground >> 3) & 0xfc) | ((kBackground >> 9) & 0x03);
+  const int bg_b = expand5(kBackground & 31);
+  const auto blend = [](int src, int dst, int alpha) {
+    return (src * alpha + dst * (255 - alpha) + 127) / 255;
+  };
+  TtfFont font;
+  CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 1));
+  Fixture<1> f;
+  f.canvas.SetClip(kCommandClip);
+  CHECK(f.canvas.TextTtf(1, {8, 7}, "A", font, 20, kInk) && f.list.Count() == 1);
+  CHECK(f.rasterizer.PrepareFrame(f.list, kTarget) == RenderStatus::kOk);
+  const auto* slot = f.cache.Find(1, 0, kAGlyphIndex, 80);
+  CHECK(slot != nullptr && slot->pinned && slot->width == 11 && slot->height == 13);
+  const auto* bitmap = f.cache.SlotPixels(0);
+  auto& cmd = f.commands[0];
+  const Rect visible = kTarget.Intersect(kReplayClip).Intersect(cmd.clip).Intersect(cmd.bounds);
+
+  for (auto format : {PixelFormat::kRgb565, PixelFormat::kRgb565Swapped}) {
+    const auto encode = [format](uint16_t pixel) {
+      return format == PixelFormat::kRgb565 ? pixel
+                                           : static_cast<uint16_t>((pixel << 8) | (pixel >> 8));
+    };
+    for (uint8_t alpha : {0, 121, 255}) {
+      cmd.color.a = alpha;
+      std::array<uint16_t, kStride * kTarget.height> pixels;
+      pixels.fill(encode(kBackground));
+      const Surface target{pixels.data(), kTarget.width, kTarget.height, kStride, format};
+      f.rasterizer.Draw(target, {kTarget.x, kTarget.y}, kReplayClip, cmd, nullptr);
+      bool has_partial = false;
+      bool has_clipped = false;
+      bool has_changed = false;
+      for (int16_t y = 0; y < kTarget.height; ++y) {
+        for (int16_t x = 0; x < kStride; ++x) {
+          const Rect pixel{static_cast<int16_t>(kTarget.x + x),
+                           static_cast<int16_t>(kTarget.y + y), 1, 1};
+          uint16_t expected = kBackground;
+          if (cmd.bounds.Contains(pixel)) {
+            const int glyph_x = pixel.x - cmd.bounds.x;
+            const int glyph_y = pixel.y - cmd.bounds.y;
+            const int coverage = bitmap[glyph_y * f.cache.CellWidth() + glyph_x];
+            if (visible.Contains(pixel)) {
+              has_partial |= coverage > 0 && coverage < 255;
+              const int opacity = (coverage * alpha + 127) / 255;
+              const int r = blend(kInk.r, bg_r, opacity);
+              const int g = blend(kInk.g, bg_g, opacity);
+              const int b = blend(kInk.b, bg_b, opacity);
+              expected = static_cast<uint16_t>(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+              has_changed |= expected != kBackground;
+            } else {
+              has_clipped |= coverage != 0;
+            }
+          }
+          CHECK(pixels[y * kStride + x] == encode(expected));
+        }
+      }
+      CHECK(has_partial && has_clipped && has_changed == (alpha != 0));
+    }
+  }
+  return true;
+}
+
 bool SrcLeavesUncoveredPixels() {
   TtfFont font;
   CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 1));
@@ -187,21 +266,37 @@ bool PreflightFailureAndRetry() {
   CHECK(comp.RenderFrame(f.list).status == RenderStatus::kScratchExhausted);
   CHECK(backend.begins == 0 && backend.presents == 0 && f.cache.PinnedSlots() == 4);
   CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 1);
+  CHECK(f.rasterizer.LastTtfDiag().last_failure == TtfFailureReason::kCacheSlotsExhausted);
   CHECK(RenderToSurface(f.rasterizer, target, f.list, kTransparent) ==
         RenderStatus::kScratchExhausted);
   CHECK(std::all_of(std::begin(pixels), std::end(pixels), [](auto x) { return x == 0xb5; }));
   f.list.Clear();
   CHECK(f.canvas.TextTtf(1, {}, "A", font, 100, kInk));
   CHECK(comp.RenderFrame(f.list).status == RenderStatus::kScratchExhausted);
+  CHECK(MatchesTtfDiag(f.rasterizer, {.last_failure = TtfFailureReason::kGlyphExceedsCell,
+                                     .glyph_index = kAGlyphIndex,
+                                     .glyph_width = 54,
+                                     .glyph_height = 61,
+                                     .cell_width = 32,
+                                     .cell_height = 32,
+                                     .size_px_x4 = 400}));
   f.list.Clear();
   CHECK(f.canvas.TextTtf(1, {}, "B", font, 19, kInk));
   f.rasterizer.SetTtfCache(&f.cache, {f.scratch, 1});
   CHECK(comp.RenderFrame(f.list).status == RenderStatus::kScratchExhausted);
+  CHECK(MatchesTtfDiag(f.rasterizer, {.last_failure = TtfFailureReason::kScratchExhausted,
+                                     .glyph_index = kBGlyphIndex,
+                                     .glyph_width = 10,
+                                     .glyph_height = 12,
+                                     .cell_width = 32,
+                                     .cell_height = 32,
+                                     .size_px_x4 = 76}));
   CHECK(backend.begins == 0 && backend.presents == 0);
   f.rasterizer.SetTtfCache(&f.cache, {f.scratch, sizeof(f.scratch)});
   CHECK(f.rasterizer.GetTtfOverflowPolicy() == TtfOverflowPolicy::kStrictFail);
   CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0 &&
         f.rasterizer.LastTtfScratchPeakBytes() == 0);
+  CHECK(MatchesTtfDiag(f.rasterizer, {}));
   CHECK(comp.RenderFrame(f.list).status == RenderStatus::kOk);
   CHECK(backend.begins == 1 && backend.presents == 1);
   return true;
@@ -218,12 +313,26 @@ void SetFontU16(uint8_t* bytes, uint16_t value) {
   bytes[1] = static_cast<uint8_t>(value);
 }
 
+bool ConvertsEmToPixelHeight() {
+  TtfFont font;
+  CHECK(font.PixelHeightForEm(16.0f) == 0.0f);
+  CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 1));
+  CHECK(font.PixelHeightForEm(16.0f) == 19.359375f);
+  for (float em : {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN(),
+                   std::numeric_limits<float>::infinity()}) {
+    CHECK(font.PixelHeightForEm(em) == 0.0f);
+  }
+  constexpr std::size_t kHeadOffset = 252;
+  auto bytes = std::to_array(kMediaFont);
+  SetFontU16(bytes.data() + kHeadOffset + 18, 0);
+  CHECK(font.Init(bytes.data(), bytes.size(), 1) && font.PixelHeightForEm(16.0f) == 0.0f);
+  return true;
+}
+
 constexpr std::size_t kLocaOffset = 1124;
 constexpr std::size_t kGlyfOffset = 1344;
 constexpr std::size_t kBGlyphOffset = 1398;
 constexpr uint16_t kFixtureGlyphCount = 108;
-constexpr uint16_t kAGlyphIndex = 1;
-constexpr uint16_t kBGlyphIndex = 2;
 
 bool ValidatesGlyphsLazily() {
   constexpr uint16_t kBGlyphSize = 122;
@@ -484,12 +593,20 @@ bool SkipsOversizedAndScratchExhaustedGlyphs() {
   CHECK(RenderToSurface(f.rasterizer, target, f.list, kTransparent) == RenderStatus::kOk);
   CHECK(pixels == expected && f.rasterizer.LastTtfDroppedGlyphs() == 2);
   CHECK(f.cache.PinnedSlots() == 1);
+  CHECK(MatchesTtfDiag(f.rasterizer, {.last_failure = TtfFailureReason::kGlyphExceedsCell,
+                                     .glyph_index = kBGlyphIndex,
+                                     .glyph_width = 44,
+                                     .glyph_height = 61,
+                                     .cell_width = 32,
+                                     .cell_height = 32,
+                                     .size_px_x4 = 400}));
 
   f.cache.Clear();
   f.list.Clear();
   CHECK(f.canvas.TextTtf(4, kTextOrigin, "BA", font, 20, kInk));
   CHECK(f.rasterizer.PrepareFrame(f.list, kScreen) == RenderStatus::kOk);
   CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0 && f.cache.PinnedSlots() == 2);
+  CHECK(MatchesTtfDiag(f.rasterizer, {}));
   f.rasterizer.SetTtfCache(&f.cache, {f.scratch, 1});
   f.list.Clear();
   CHECK(f.canvas.FillRect(1, kFill, kInk));
@@ -497,20 +614,34 @@ bool SkipsOversizedAndScratchExhaustedGlyphs() {
   CHECK(f.canvas.TextTtf(2, kTextOrigin, "A", font, 20, kInk));
   CHECK(RenderToSurface(f.rasterizer, target, f.list, kTransparent) == RenderStatus::kOk);
   CHECK(pixels == expected && f.rasterizer.LastTtfDroppedGlyphs() == 2);
+  CHECK(f.rasterizer.LastTtfDiag().last_failure == TtfFailureReason::kScratchExhausted);
   CHECK(f.cache.EvictionCount() == 1 && f.cache.UsedSlots() == 1 && f.cache.PinnedSlots() == 1);
   CHECK(!f.slots[0].occupied && !f.slots[0].pinned);
 
   f.rasterizer.SetTtfCache(nullptr, {f.scratch, sizeof(f.scratch)});
-  CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0);
+  CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0 && MatchesTtfDiag(f.rasterizer, {}));
+  constexpr TtfPrepareDiag kMissing{.last_failure = TtfFailureReason::kMissingCacheOrScratch,
+                                    .size_px_x4 = 80};
   CHECK(f.rasterizer.PrepareFrame(f.list, kScreen) == RenderStatus::kScratchExhausted);
-  TtfGlyphCache invalid_cache;
+  CHECK(MatchesTtfDiag(f.rasterizer, kMissing));
+  TtfGlyphSlot unused_slot{};
+  TtfGlyphCache invalid_cache(&unused_slot, 1, f.atlas, 1, 3, 5);
   f.rasterizer.SetTtfCache(&invalid_cache, {f.scratch, sizeof(f.scratch)});
   CHECK(f.rasterizer.PrepareFrame(f.list, kScreen) == RenderStatus::kScratchExhausted);
+  CHECK(MatchesTtfDiag(f.rasterizer, kMissing));
   f.rasterizer.SetTtfCache(&f.cache, {});
   CHECK(f.rasterizer.PrepareFrame(f.list, kScreen) == RenderStatus::kScratchExhausted);
+  CHECK(MatchesTtfDiag(f.rasterizer, {.last_failure = TtfFailureReason::kMissingCacheOrScratch,
+                                     .cell_width = 32,
+                                     .cell_height = 32,
+                                     .size_px_x4 = 80}));
+  CHECK(f.cache.PinnedSlots() == 1);
   f.rasterizer.SetTtfCache(&f.cache, {f.scratch, sizeof(f.scratch)});
   f.commands[1].payload.ttf_text.size_px_x4 = 0;
   CHECK(f.rasterizer.PrepareFrame(f.list, kScreen) == RenderStatus::kScratchExhausted);
+  CHECK(MatchesTtfDiag(f.rasterizer, {.last_failure = TtfFailureReason::kInvalidCommand,
+                                     .cell_width = 32,
+                                     .cell_height = 32}));
   CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0);
   return true;
 }
@@ -539,6 +670,13 @@ bool SkipsPinnedCacheOverflowAndRepaintsOnInvalidation() {
   CHECK(comp.RenderFrame(f.list).status == RenderStatus::kOk);
   CHECK(pixels == expected && f.rasterizer.LastTtfDroppedGlyphs() == 2);
   CHECK(f.cache.PinnedSlots() == 1);
+  CHECK(MatchesTtfDiag(f.rasterizer, {.last_failure = TtfFailureReason::kCacheSlotsExhausted,
+                                     .glyph_index = kBGlyphIndex,
+                                     .glyph_width = 10,
+                                     .glyph_height = 13,
+                                     .cell_width = 32,
+                                     .cell_height = 32,
+                                     .size_px_x4 = 80}));
 
   f.list.Clear();
   CHECK(f.canvas.FillRect(1, kFill, kInk));
@@ -546,6 +684,7 @@ bool SkipsPinnedCacheOverflowAndRepaintsOnInvalidation() {
   const auto second_frame = comp.RenderFrame(f.list);
   CHECK(second_frame.status == RenderStatus::kOk && !second_frame.full_frame);
   CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0);
+  CHECK(MatchesTtfDiag(f.rasterizer, {}));
   CHECK(f.cache.PinnedSlots() == 1);
   const auto second_bounds = f.list.Data()[1].bounds;
   for (int y = second_bounds.y; y < second_bounds.Bottom(); ++y) {
@@ -856,7 +995,8 @@ bool ExportsGlyphPath() {
 }
 
 bool RunTests() {
-  return LoadsAndMeasuresFonts() && MatchesDirectAndStrip() && SrcLeavesUncoveredPixels() &&
+  return LoadsAndMeasuresFonts() && ConvertsEmToPixelHeight() && MatchesDirectAndStrip() &&
+         Rgb565TtfMatchesScalarBlend() && SrcLeavesUncoveredPixels() &&
          PreflightFailureAndRetry() && ValidatesGlyphsLazily() &&
          ValidatesCompositeInstructionTail() && ValidatesCompositeDepthBoundary() &&
          ValidatesCompositePointBudgetBoundary() &&

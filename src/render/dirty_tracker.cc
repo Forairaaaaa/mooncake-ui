@@ -78,7 +78,7 @@ bool DrawsBefore(const DrawCmd& a, std::size_t a_index, const DrawCmd& b, std::s
 }
 
 Rect DirtyBounds(const DrawCmd& cmd) {
-  return cmd.alpha_mask == nullptr ? cmd.bounds : cmd.bounds.Intersect(cmd.clip);
+  return cmd.bounds.Intersect(cmd.clip);
 }
 
 #if MCUI_RENDER_EFFECTS

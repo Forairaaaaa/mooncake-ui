@@ -17,6 +17,7 @@ Do not force an entire product into one layer. Mix layers across screens — and
 
 - **Prematurely dropping L3 to L1 for speed**: Layout and widget recording in L3 is typically a tiny fraction of frame time compared to bus transfers and pixel rasterization. Always profile the display backend and raster hotspots before rewriting L3 views in L1.
 - **Leaking bespoke widget state into L2**: Keep L2 purely headless and visual-free. Store custom interactive widget state in app models, `CustomInteractive`, or L3 `KitStateStore`.
+- **Reusing the same logical `WidgetId` on an L3 container and its child**: Giving a `Card` or `ScrollView` the same `WidgetId` as an inner `Switch`/`Slider`/`Button` causes silent hit-registry, state-slot, or display-list collisions (appearing as missing or unresponsive widgets). Scope nested containers with `PushId(...)` or distinct `CombineId(...)` keys.
 - **Putting all screens into one giant `DisplayList`**: Size `DisplayList` and `HitRegistry` for the active screen (plus active modal layers), not the sum of every screen in the product.
 
 ## 2. Host Application Architectures (State Machine / MVP / MVVM)

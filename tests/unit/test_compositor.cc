@@ -1595,11 +1595,11 @@ bool AcceleratorReplaysNonzeroStripOrigins() {
   DeferredBlitFillAccelerator accelerator;
   SoftwareRasterizer rasterizer, software;
   rasterizer.SetAccelerator(&accelerator);
-  const auto config = [](uint16_t (&buffer)[2][kHeight * kStride]) {
+  const auto config = [caps = kCaps](uint16_t (&buffer)[2][kHeight * kStride]) {
     return CompositorConfig{
         .mode = RenderMode::kPartialStrip,
-        .primary_surface = {buffer[0], kCaps.width, kHeight, kStride, kCaps.format},
-        .secondary_surface = {buffer[1], kCaps.width, kHeight, kStride, kCaps.format},
+        .primary_surface = {buffer[0], caps.width, kHeight, kStride, caps.format},
+        .secondary_surface = {buffer[1], caps.width, kHeight, kStride, caps.format},
         .clear_color = kClear,
     };
   };

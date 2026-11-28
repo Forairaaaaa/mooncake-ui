@@ -23,6 +23,7 @@ class SoftwareRasterizer : public IRasterizer {
   void SetTtfOverflowPolicy(TtfOverflowPolicy policy);
   TtfOverflowPolicy GetTtfOverflowPolicy() const;
   uint32_t LastTtfDroppedGlyphs() const;
+  const TtfPrepareDiag& LastTtfDiag() const;
 #endif
 #if MCUI_RENDER_VECTOR || MCUI_RENDER_TTF
   RenderStatus PrepareFrame(const DisplayList& list, const Rect& viewport) override;
@@ -49,6 +50,7 @@ class SoftwareRasterizer : public IRasterizer {
 #endif
 
 #if MCUI_RENDER_TTF
+  void RecordMissingTtfResources(const DrawCmd& cmd);
   bool PrepareTtfText(const DrawCmd& cmd);
   void DrawTtfText(const Surface& target, Point origin, const Rect& clip, const DrawCmd& cmd,
                    const IMaskSpanProvider* mask);
@@ -58,6 +60,7 @@ class SoftwareRasterizer : public IRasterizer {
   std::size_t last_ttf_scratch_peak_bytes_ = 0;
   TtfOverflowPolicy ttf_overflow_policy_ = TtfOverflowPolicy::kSkipGlyph;
   uint32_t last_ttf_dropped_glyphs_ = 0;
+  TtfPrepareDiag last_ttf_diag_{};
 #endif
 };
 

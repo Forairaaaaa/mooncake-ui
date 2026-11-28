@@ -36,6 +36,13 @@ python3 -m http.server 8080 -d build/wasm
 
 - Inspect live dirty-rect overlays and custom device bezels (rectangular, wide, or circular) without waiting for flash cycles.
 - Wire `WasmBackend::Channels()` (`ChannelBus`) and `window.__mcui` hooks to drive automated browser screenshot tests and state transitions.
+- **Emscripten 4+ ES module (`-sMODULARIZE=1 -sEXPORT_ES6=1`)**: Explicitly export `HEAPU8` (`-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8`) when JS reads `WasmBackend` RGBA pixels directly, and re-read `module.HEAPU8` on every frame draw if `-sALLOW_MEMORY_GROWTH=1` is enabled (cached typed-array views detach when WASM memory grows).
+
+### Cross-Framework Migration Verification (e.g. LVGL -> MooncakeUI)
+
+- **Convert font sizes accurately**: MooncakeUI TTF `size_px` measures `ascent - descent`, whereas LVGL TinyTTF and CSS use `em` height. Use `TtfFont::PixelHeightForEm(em_px)` instead of visual guessing, and position baseline-aligned text at `origin.y = target_baseline_y - font.Metrics(size_px).ascent`.
+- **Audit side-by-side screenshots**: Export old and new frames at identical resolutions across light/dark themes and portrait/landscape orientations, checking actual rendered text pixel height, line spacing, container heights, and clipping boundaries.
+- **Isolate deterministic vs stochastic scenes**: Lock RNG seeds or separate randomized animation scenes from pixel-hash regression gates, and track `dirty_pixels` alongside pixel hashes to catch hidden over-invalidation regressions.
 
 ## 3. Deterministic Hardware-in-the-Loop (HIL) Profiling
 

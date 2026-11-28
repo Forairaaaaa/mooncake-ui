@@ -1057,6 +1057,19 @@ TtfMetrics TtfFont::Metrics(float size_px) const {
   return {metric(ascent), metric(descent), metric(gap), metric(ascent - descent + gap)};
 }
 
+float TtfFont::PixelHeightForEm(float em_px) const {
+  if (!Valid() || !std::isfinite(em_px) || em_px <= 0.0f) {
+    return 0.0f;
+  }
+  const uint16_t units_per_em = U16(data_ + head_ + 18);
+  if (units_per_em == 0) {
+    return 0.0f;
+  }
+  const auto* hhea = data_ + hhea_;
+  const int height = I16(hhea + 4) - I16(hhea + 6);
+  return static_cast<float>(double{em_px} * height / units_per_em);
+}
+
 int16_t TtfFont::MeasureTextWidth(const char* utf8, float size_px) const {
   if (!Valid() || utf8 == nullptr || !std::isfinite(size_px) || size_px <= 0) {
     return 0;
@@ -1186,6 +1199,7 @@ void SoftwareRasterizer::SetTtfCache(TtfGlyphCache* cache, TtfScratch scratch) {
   ttf_scratch_ = scratch;
   last_ttf_scratch_peak_bytes_ = 0;
   last_ttf_dropped_glyphs_ = 0;
+  last_ttf_diag_ = {};
 }
 
 std::size_t SoftwareRasterizer::LastTtfScratchPeakBytes() const {
@@ -1200,18 +1214,45 @@ TtfOverflowPolicy SoftwareRasterizer::GetTtfOverflowPolicy() const { return ttf_
 
 uint32_t SoftwareRasterizer::LastTtfDroppedGlyphs() const { return last_ttf_dropped_glyphs_; }
 
+const TtfPrepareDiag& SoftwareRasterizer::LastTtfDiag() const { return last_ttf_diag_; }
+
+void SoftwareRasterizer::RecordMissingTtfResources(const DrawCmd& cmd) {
+  last_ttf_diag_ = {.last_failure = TtfFailureReason::kMissingCacheOrScratch,
+                    .size_px_x4 = cmd.payload.ttf_text.size_px_x4};
+  if (ttf_cache_ != nullptr && ttf_cache_->Valid()) {
+    last_ttf_diag_.cell_width = ttf_cache_->CellWidth();
+    last_ttf_diag_.cell_height = ttf_cache_->CellHeight();
+  }
+}
+
 bool SoftwareRasterizer::PrepareTtfText(const DrawCmd& cmd) {
   const auto& text = cmd.payload.ttf_text;
-  if (ttf_cache_ == nullptr || !ttf_cache_->Valid() || !ttf_scratch_.Valid() ||
-      text.font == nullptr || !text.font->Valid() || text.size_px_x4 == 0 ||
-      (text.utf8 == nullptr && text.text_len != 0) || text.ellipsis_dots > 3) {
+  if (ttf_cache_ == nullptr || !ttf_cache_->Valid() || !ttf_scratch_.Valid()) {
+    RecordMissingTtfResources(cmd);
     return false;
   }
-  const auto drop_glyph = [this] {
+  auto& cache = *ttf_cache_;
+  if (text.font == nullptr || !text.font->Valid() || text.size_px_x4 == 0 ||
+      (text.utf8 == nullptr && text.text_len != 0) || text.ellipsis_dots > 3) {
+    last_ttf_diag_ = {.last_failure = TtfFailureReason::kInvalidCommand,
+                      .cell_width = cache.CellWidth(),
+                      .cell_height = cache.CellHeight(),
+                      .size_px_x4 = text.size_px_x4};
+    return false;
+  }
+  const auto drop_glyph = [&](TtfFailureReason reason, const detail::TtfPlacement& glyph) {
+    last_ttf_diag_ = {
+        .last_failure = reason,
+        .glyph_index = static_cast<uint32_t>(glyph.glyph),
+        .glyph_width = static_cast<uint16_t>(std::clamp<int>(glyph.width, 0, UINT16_MAX)),
+        .glyph_height = static_cast<uint16_t>(std::clamp<int>(glyph.height, 0, UINT16_MAX)),
+        .cell_width = cache.CellWidth(),
+        .cell_height = cache.CellHeight(),
+        .size_px_x4 = text.size_px_x4,
+    };
     ++last_ttf_dropped_glyphs_;
     return ttf_overflow_policy_ == TtfOverflowPolicy::kStrictFail;
   };
-  auto& cache = *ttf_cache_;
   detail::TtfGlyphRun run(*text.font, text.utf8, text.text_len, text.size_px_x4 * 0.25f,
                           text.origin, text.ellipsis_dots);
   int glyph_index, x, y;
@@ -1232,7 +1273,7 @@ bool SoftwareRasterizer::PrepareTtfText(const DrawCmd& cmd) {
         glyph.x_off < INT16_MIN || glyph.x_off > INT16_MAX || glyph.y_off < INT16_MIN ||
         glyph.y_off > INT16_MAX ||
         int64_t{glyph.height - 1} * cache.CellWidth() + glyph.width > INT_MAX) {
-      if (drop_glyph()) {
+      if (drop_glyph(TtfFailureReason::kGlyphExceedsCell, glyph)) {
         return false;
       }
       continue;
@@ -1252,7 +1293,7 @@ bool SoftwareRasterizer::PrepareTtfText(const DrawCmd& cmd) {
       }
     }
     if (choice == cache.slot_capacity_) {
-      if (drop_glyph()) {
+      if (drop_glyph(TtfFailureReason::kCacheSlotsExhausted, glyph)) {
         return false;
       }
       continue;
@@ -1265,7 +1306,7 @@ bool SoftwareRasterizer::PrepareTtfText(const DrawCmd& cmd) {
     uint8_t* pixels = cache.atlas_bytes_ + choice * cache.CellWidth() * cache.CellHeight();
     if (!detail::RasterizeTtf(*text.font, ttf_scratch_, pixels, cache.CellWidth(), glyph,
                               text.size_px_x4, last_ttf_scratch_peak_bytes_)) {
-      if (drop_glyph()) {
+      if (drop_glyph(TtfFailureReason::kScratchExhausted, glyph)) {
         return false;
       }
       continue;

@@ -232,6 +232,23 @@ canvas.CustomPixelPass(id, rect, &EffectsPassStackBlur, &params, params.radius, 
 
 ```cpp
 enum class TtfOverflowPolicy : uint8_t { kSkipGlyph = 0, kStrictFail = 1 };
+enum class TtfFailureReason : uint8_t {
+  kNone = 0,
+  kMissingCacheOrScratch = 1,
+  kInvalidCommand = 2,
+  kGlyphExceedsCell = 3,
+  kCacheSlotsExhausted = 4,
+  kScratchExhausted = 5,
+};
+struct TtfPrepareDiag {
+  TtfFailureReason last_failure = TtfFailureReason::kNone;
+  uint32_t glyph_index = 0;
+  uint16_t glyph_width = 0;
+  uint16_t glyph_height = 0;
+  uint16_t cell_width = 0;
+  uint16_t cell_height = 0;
+  uint16_t size_px_x4 = 0;
+};
 struct TtfScratch { void* data = nullptr; std::size_t size_bytes = 0; constexpr bool Valid() const; };
 struct TtfMetrics { int16_t ascent = 0, descent = 0, line_gap = 0, line_height = 0; };
 
@@ -241,6 +258,7 @@ class TtfFont {
             uint32_t font_version = 0);
   bool Valid() const;
   TtfMetrics Metrics(float size_px) const;
+  float PixelHeightForEm(float em_px) const;
   int16_t MeasureTextWidth(const char* utf8, float size_px) const;
 #if MCUI_RENDER_VECTOR
   bool BuildGlyphPath(uint32_t codepoint, float size_px, PathBuilder& out, PointF origin = {}) const;
@@ -266,6 +284,7 @@ class SoftwareRasterizer : public IRasterizer {
   void SetTtfOverflowPolicy(TtfOverflowPolicy policy);
   TtfOverflowPolicy GetTtfOverflowPolicy() const;
   uint32_t LastTtfDroppedGlyphs() const;
+  const TtfPrepareDiag& LastTtfDiag() const;
 };
 
 // Bind cache and scratch on SoftwareRasterizer:
@@ -281,9 +300,11 @@ DrawTtfTextLayout(canvas, id_gen, item_key, box, utf8, length, font, size_px, co
 
 `TtfFont::Init()` validates the font tables and checks that `loca` offsets are non-decreasing and within `glyf`. The font borrows the original bytes. Keep them alive and unchanged while using the font. Glyph outlines are validated on demand. Text treats a malformed glyph as empty and preserves its advance. `BuildGlyphPath()` returns `false` and leaves the path builder unchanged for that glyph.
 
-The default `TtfOverflowPolicy::kSkipGlyph` skips individual glyphs that exceed cache cell or coordinate limits, encounter a cache fully pinned for the frame, or exhaust rasterization scratch. `LastTtfDroppedGlyphs()` counts these failures per `PrepareFrame()` call, including the first failure in strict mode. Both `PrepareFrame()` and `SetTtfCache()` reset the count and the scratch peak. `SetTtfCache()` preserves the policy. Invalid cache or scratch configuration and invalid TTF commands return `RenderStatus::kScratchExhausted` under either policy.
+`size_px` is measured across the font's full ascent-to-descent pixel height (`ascent - descent`), not `em` height. When migrating `em`-sized typography (e.g. from LVGL TinyTTF or CSS), convert with `font.PixelHeightForEm(em_px)` (which returns `0.0f` for invalid inputs or uninitialized fonts). To align text to a target baseline `baseline_y`, pass `origin.y = baseline_y - font.Metrics(size_px).ascent` to `Canvas::TextTtf`.
 
-If `LastTtfDroppedGlyphs() > 0`, record the affected region before the next preflight resets the count. When cache pressure eases and the original `DrawCmd` is unchanged, call `Compositor::Invalidate(rect)` or `Compositor::InvalidateAll()` to repaint the skipped text. Use `TtfOverflowPolicy::kStrictFail` when the entire frame must fail before drawing so it can be retried after capacity is restored.
+The default `TtfOverflowPolicy::kSkipGlyph` skips individual glyphs that exceed cache cell or coordinate limits, encounter a cache fully pinned for the frame, or exhaust rasterization scratch. `LastTtfDroppedGlyphs()` counts these failures per `PrepareFrame()` call, including the first failure in strict mode, and `LastTtfDiag()` records the most recent failure's `TtfFailureReason`, glyph index, rasterized glyph size, cache cell size, and quantized `size_px_x4` under both policies. Both `PrepareFrame()` and `SetTtfCache()` reset the count, scratch peak, and `LastTtfDiag()`. `SetTtfCache()` preserves the policy. Invalid cache or scratch configuration (`kMissingCacheOrScratch`) and invalid TTF commands (`kInvalidCommand`) return `RenderStatus::kScratchExhausted` under either policy.
+
+If `LastTtfDroppedGlyphs() > 0`, inspect `LastTtfDiag()` to distinguish an oversized glyph (`kGlyphExceedsCell`) from slot saturation (`kCacheSlotsExhausted`) or scratch exhaustion (`kScratchExhausted`), and record the affected region before the next preflight resets the diagnostics. When cache pressure eases and the original `DrawCmd` is unchanged, call `Compositor::Invalidate(rect)` or `Compositor::InvalidateAll()` to repaint the skipped text. Use `TtfOverflowPolicy::kStrictFail` when the entire frame must fail before drawing so it can be retried after capacity is restored.
 
 ---
 
