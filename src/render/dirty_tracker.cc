@@ -185,8 +185,14 @@ void AddOrderChanges(const DisplayList& prev, const DisplayList& curr, const Add
 
 template <typename AddRect>
 void AddChanges(const DisplayList& prev, const DisplayList& curr, const AddRect& add) {
-  std::array<int32_t, 256> last_old_index;
-  last_old_index.fill(-1);
+  constexpr std::size_t kMaxTrackedLayers = 8;
+  struct LayerCursor {
+    int32_t last_old_index;
+    uint8_t z_layer;
+  };
+  std::array<LayerCursor, kMaxTrackedLayers> tracked_layers{};
+  static_assert(sizeof(tracked_layers) <= 64);
+  std::size_t tracked_count = 0;
   bool order_may_change = false;
   for (std::size_t i = 0; i < curr.Count(); ++i) {
     const DrawCmd& cmd = curr.Data()[i];
@@ -199,11 +205,26 @@ void AddChanges(const DisplayList& prev, const DisplayList& curr, const AddRect&
     }
 
     const DrawCmd& old = prev.Data()[old_index];
-    int32_t& last = last_old_index[cmd.z_layer];
-    if (old.z_layer != cmd.z_layer || old_index <= last) {
-      order_may_change = true;
-    } else {
-      last = old_index;
+    if (!order_may_change) {
+      if (old.z_layer != cmd.z_layer) {
+        order_may_change = true;
+      } else {
+        const auto end = tracked_layers.begin() + tracked_count;
+        const auto layer = std::find_if(tracked_layers.begin(), end, [&](const LayerCursor& entry) {
+          return entry.z_layer == cmd.z_layer;
+        });
+        if (layer == end) {
+          if (tracked_count < kMaxTrackedLayers) {
+            tracked_layers[tracked_count++] = {old_index, cmd.z_layer};
+          } else {
+            order_may_change = true;
+          }
+        } else if (old_index <= layer->last_old_index) {
+          order_may_change = true;
+        } else {
+          layer->last_old_index = old_index;
+        }
+      }
     }
     if (!DrawCmdContentEquals(old, cmd)) {
       if (cmd.dirty_hint.Empty() || UsesCompleteBounds(old.type) || UsesCompleteBounds(cmd.type) ||

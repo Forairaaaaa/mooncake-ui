@@ -269,6 +269,64 @@ DirtyResult BruteChanges(const DisplayList& prev, const DisplayList& curr, Displ
   return reference.Compute(curr, curr, caps);
 }
 
+bool MatchesDirtyResult(const DirtyResult& actual, const DirtyResult& expect) {
+  CHECK(actual.count == expect.count && actual.full_frame == expect.full_frame &&
+        IsRect(actual.union_rect, expect.union_rect.x, expect.union_rect.y,
+               expect.union_rect.width, expect.union_rect.height));
+  for (std::size_t i = 0; i < DirtyResult::kMaxCapacity; ++i) {
+    const Rect& rect = expect.rects[i];
+    CHECK(IsRect(actual.rects[i], rect.x, rect.y, rect.width, rect.height));
+  }
+  return true;
+}
+
+bool LayerCacheEditsMatchBruteChanges() {
+  constexpr std::array<uint8_t, 12> kLayers{0, 3, 7, 15, 64, 128, 200, 255, 21, 33, 100, 224};
+  constexpr std::size_t kCapacity = 2 * kLayers.size();
+  for (const std::size_t layer_count : {std::size_t{8}, kLayers.size()}) {
+    const std::size_t count = 2 * layer_count;
+    std::array<DrawCmd, kCapacity> baseline{};
+    StaticDisplayList<kCapacity> previous;
+    DisplayList& prev = previous.List();
+    for (std::size_t i = 0; i < count; ++i) {
+      const std::size_t layer_index = i % layer_count;
+      baseline[i] = Fill(static_cast<uint32_t>(i + 1),
+                         {static_cast<int16_t>(10 + 6 * layer_index),
+                          static_cast<int16_t>(10 + 2 * (i / layer_count)), 8, 8});
+      baseline[i].z_layer = kLayers[layer_index];
+      CHECK(prev.Push(baseline[i]));
+    }
+
+    auto commands = baseline;
+    const auto matches = [&](std::size_t dirty_count) {
+      StaticDisplayList<kCapacity> current;
+      DisplayList& curr = current.List();
+      for (std::size_t i = 0; i < count; ++i) {
+        CHECK(curr.Push(commands[i]));
+      }
+      const DirtyResult expect = BruteChanges(prev, curr, kCaps);
+      CHECK(expect.count == dirty_count);
+      DirtyTracker tracker(kSeparate);
+      return MatchesDirtyResult(tracker.Compute(prev, curr, kCaps), expect);
+    };
+
+    CHECK(matches(0));
+    std::swap(commands[0], commands[1]);
+    CHECK(matches(0));
+    commands = baseline;
+    std::swap(commands[layer_count - 1], commands[count - 1]);
+    CHECK(matches(1));
+    commands = baseline;
+    std::swap(commands[count - 2].z_layer, commands[count - 1].z_layer);
+    CHECK(matches(1));
+    commands = baseline;
+    commands[0] = Fill(100, {4, 54, 6, 6});
+    commands[0].z_layer = kLayers.front();
+    CHECK(matches(2));
+  }
+  return true;
+}
+
 bool LargeEditsMatchBruteOrderDiff() {
   constexpr std::size_t kCount = 256;
   constexpr DisplayCaps kLargeCaps{.width = 320, .height = 240};
@@ -337,14 +395,7 @@ bool LargeEditsMatchBruteOrderDiff() {
         DirtyTracker tracker(kSeparate);
         const DisplayList linear_copy(after);
         for (const DisplayList* input : {&after, &linear_copy}) {
-          const DirtyResult actual = tracker.Compute(before, *input, kLargeCaps);
-          CHECK(actual.count == expect.count && actual.full_frame == expect.full_frame &&
-                IsRect(actual.union_rect, expect.union_rect.x, expect.union_rect.y,
-                       expect.union_rect.width, expect.union_rect.height));
-          for (std::size_t i = 0; i < expect.count; ++i) {
-            const Rect& rect = expect.rects[i];
-            CHECK(IsRect(actual.rects[i], rect.x, rect.y, rect.width, rect.height));
-          }
+          CHECK(MatchesDirtyResult(tracker.Compute(before, *input, kLargeCaps), expect));
         }
         if (edit == Edit::kInterleaveLayers) {
           CHECK(expect.count == 0);
@@ -525,8 +576,9 @@ bool MergesByOverheadAndCapacity() {
 bool RunTests() {
   return GeometryAndSurface() && DisplayListRejectsInvalidPushes() &&
          IndexedDisplayListProbesAndFallsBack() && IndexedDisplayListTransfersBorrow() &&
-         NineSliceAppendKeepsIndexAndRejectsDuplicates() && LargeEditsMatchBruteOrderDiff() &&
-         DetectsMovesAndUsesHints() && TracksVisibleDamageWhileScrolling() &&
+         NineSliceAppendKeepsIndexAndRejectsDuplicates() && LayerCacheEditsMatchBruteChanges() &&
+         LargeEditsMatchBruteOrderDiff() && DetectsMovesAndUsesHints() &&
+         TracksVisibleDamageWhileScrolling() &&
          MovingClipErasesOldDamageAndSkipsInvisibleCommands() &&
          DetectsOnlyReversedDrawOrder() && AlignsAndRechecksOverlapBeforeThreshold() &&
          MergesByOverheadAndCapacity();
