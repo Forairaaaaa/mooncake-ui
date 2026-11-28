@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mooncake UI</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #10141c; }
+  mcui-screen { width: 320px; max-width: 100vw; }
+</style>
+<mcui-screen id="screen" width="320" height="240"></mcui-screen>
+<script src="./mcui-screen.js"></script>
+<script>
+  var Module = {
+    onRuntimeInitialized() {
+      if (!Module._mcui_init(320, 240)) throw new Error("Display initialization failed");
+      const screen = document.getElementById("screen");
+      const types = { down: 0, move: 1, up: 2 };
+      screen.addEventListener("mcui-pointer", ({ detail: { type, x, y } }) => {
+        Module._mcui_pointer(types[type], x, y);
+      });
+      let previous;
+      function frame(now) {
+        const dt = previous === undefined ? 0 : Math.max(0, Math.floor(now) - previous);
+        previous = Math.floor(now);
+        if (Module._mcui_step(dt)) {
+          const ptr = Module._mcui_rgba_ptr();
+          const len = Module._mcui_rgba_len();
+          const dirty = [];
+          const savedStack = Module.stackSave();
+          try {
+            const out = Module.stackAlloc(16);
+            const xywh = new Int32Array(Module.HEAPU8.buffer, out, 4);
+            for (let i = 0, count = Module._mcui_dirty_count(); i < count; ++i) {
+              if (Module._mcui_dirty_rect(i, out)) {
+                const [x, y, width, height] = xywh;
+                dirty.push({ x, y, width, height });
+              }
+            }
+          } finally {
+            Module.stackRestore(savedStack);
+          }
+          screen.updateFrame(new Uint8ClampedArray(Module.HEAPU8.buffer, ptr, len), dirty);
+        }
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+    },
+  };
+</script>
+<script src="./mcui_example.js"></script>
+</html>

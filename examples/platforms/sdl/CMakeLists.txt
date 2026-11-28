@@ -1,0 +1,33 @@
+cmake_minimum_required(VERSION 3.21)
+project(mcui_example_sdl LANGUAGES CXX)
+
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(MCUI_SDL_SUPPORTED_APPS l1_hello_world)
+set(MCUI_EXAMPLE_APP l1_hello_world CACHE STRING "Example app to build")
+set_property(CACHE MCUI_EXAMPLE_APP PROPERTY STRINGS ${MCUI_SDL_SUPPORTED_APPS})
+if(NOT MCUI_EXAMPLE_APP IN_LIST MCUI_SDL_SUPPORTED_APPS)
+  message(FATAL_ERROR
+    "Unsupported SDL example app '${MCUI_EXAMPLE_APP}'. Supported apps: ${MCUI_SDL_SUPPORTED_APPS}")
+endif()
+
+set(MCUI_BUILD_HEADLESS OFF CACHE BOOL "Build the headless backend" FORCE)
+set(MCUI_BUILD_WASM OFF CACHE BOOL "Build the WebAssembly backend" FORCE)
+set(BUILD_TESTING OFF CACHE BOOL "Build tests" FORCE)
+add_subdirectory(../../.. mooncake-ui EXCLUDE_FROM_ALL)
+add_subdirectory(../../apps/${MCUI_EXAMPLE_APP} example_app)
+
+find_package(SDL2 CONFIG QUIET)
+if(NOT SDL2_FOUND)
+  find_package(SDL2 REQUIRED)
+endif()
+
+add_executable(mcui_example_sdl main.cc)
+target_compile_features(mcui_example_sdl PRIVATE cxx_std_20)
+target_compile_options(mcui_example_sdl PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
+target_link_libraries(mcui_example_sdl PRIVATE mcui_example_${MCUI_EXAMPLE_APP})
+if(TARGET SDL2::SDL2)
+  target_link_libraries(mcui_example_sdl PRIVATE SDL2::SDL2)
+else()
+  target_include_directories(mcui_example_sdl SYSTEM PRIVATE ${SDL2_INCLUDE_DIRS})
+  target_link_libraries(mcui_example_sdl PRIVATE ${SDL2_LIBRARIES})
+endif()

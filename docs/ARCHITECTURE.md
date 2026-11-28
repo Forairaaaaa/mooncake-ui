@@ -147,6 +147,6 @@ mooncake-ui/
 ├── backends/                     # Display & simulation backends: m5gfx/, headless/, wasm/
 ├── docker/                       # Unified ESP-IDF + PlatformIO Docker environment
 ├── tools/                        # emsdk / dev_shell / flash_host / pio_build / asset_baker
-├── examples/                     # L1/L2/L3 headless, WASM, ESP-IDF, PlatformIO & Tab5 PPA demos
+├── examples/                     # Decoupled apps/ x platforms/ examples (common/ contract, SDL2 & WASM hosts)
 └── tests/unit/                   # Zero-dependency C++ unit tests and Python tool tests
 ```

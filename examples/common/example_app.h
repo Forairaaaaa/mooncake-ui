@@ -1,0 +1,31 @@
+#pragma once
+
+#include <cstdint>
+
+#include "mooncake_ui/core/input.h"
+#include "mooncake_ui/render/allocator.h"
+#include "mooncake_ui/render/canvas.h"
+#include "mooncake_ui/render/display_backend.h"
+
+namespace mcui::examples {
+
+struct ExampleHostContext {
+  mcui::render::DisplayCaps caps{};
+  mcui::render::IAllocator* allocator = nullptr;
+};
+
+class IExampleApp {
+ public:
+  virtual ~IExampleApp() = default;
+  virtual const char* Name() const = 0;
+  virtual bool Init(const ExampleHostContext& host) = 0;
+  virtual void Update(uint32_t dt_ms, uint32_t now_ms) = 0;
+  virtual void Render(mcui::render::Canvas& canvas) = 0;
+  virtual void OnInput(const mcui::core::InputEvent& event) { (void)event; }
+  virtual bool NeedsRedraw() const { return true; }
+  virtual void Shutdown() {}
+};
+
+IExampleApp& GetExampleApp();
+
+}
