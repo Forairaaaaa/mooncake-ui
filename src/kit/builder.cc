@@ -153,6 +153,11 @@ PageBuilder::PageBuilder(const PageContext& context)
     : context_(context),
       theme_(context.theme == nullptr ? DefaultDarkTheme() : *context.theme),
       styles_(context.styles == nullptr ? StyleHooks{} : *context.styles) {
+  if (context.seen_id_buffer != nullptr && context.seen_id_capacity > 0) {
+    seen_ids_ = context.seen_id_buffer;
+    seen_id_capacity_ = context.seen_id_capacity;
+    std::fill_n(seen_ids_, seen_id_capacity_, core::kInvalidWidgetId);
+  }
   if (context_.canvas != nullptr && context_.frame_arena != nullptr) {
     previous_arena_ = context_.canvas->GetFrameArena();
     context_.canvas->SetFrameArena(context_.frame_arena);
@@ -497,25 +502,25 @@ WidgetId PageBuilder::ResolveId(WidgetId id, bool track) {
   } else if (id_stack_.Depth() != 0) {
     resolved = core::CombineId(id_stack_.Current(), id);
   }
-  if (!track || measuring_ || resolved == core::kInvalidWidgetId) {
+  if (!track || measuring_ || resolved == core::kInvalidWidgetId || seen_ids_ == nullptr ||
+      seen_id_capacity_ == 0) {
     return resolved;
   }
 
-  constexpr std::size_t kMask = kSeenIdCapacity - 1;
-  std::size_t index = (resolved ^ (resolved >> 16)) & kMask;
-  for (std::size_t probe = 0; probe < kSeenIdCapacity; ++probe) {
+  std::size_t index = (resolved ^ (resolved >> 16)) % seen_id_capacity_;
+  for (std::size_t probe = 0; probe < seen_id_capacity_; ++probe) {
     auto& seen_id = seen_ids_[index];
     if (seen_id == resolved) {
       ++diagnostics_.duplicate_ids;
       diagnostics_.last_duplicate_id = resolved;
       break;
     }
-    if (seen_id == core::kInvalidWidgetId && seen_id_count_ < kSeenIdCapacity) {
+    if (seen_id == core::kInvalidWidgetId && seen_id_count_ < seen_id_capacity_) {
       seen_id = resolved;
       ++seen_id_count_;
       break;
     }
-    index = (index + 1) & kMask;
+    index = (index + 1 == seen_id_capacity_) ? 0 : index + 1;
   }
   return resolved;
 }

@@ -47,6 +47,7 @@ static_assert(!std::is_copy_constructible_v<PageBuilder> &&
               !std::is_copy_assignable_v<PageBuilder> &&
               !std::is_move_constructible_v<PageBuilder> &&
               !std::is_move_assignable_v<PageBuilder>);
+static_assert(sizeof(PageBuilder) <= 1600);
 
 bool SameRect(const Rect& a, const Rect& b) {
   return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
@@ -1533,7 +1534,9 @@ bool PageDiagnosticsTrackResolvedIds() {
   constexpr WidgetId kId = HashId("card");
   constexpr auto kScope = "settings";
   const auto check = [&](WidgetId child, bool scoped, bool duplicate) {
-    PageBuilder page({.viewport = kScreen});
+    std::array<WidgetId, 2> seen_ids;
+    PageBuilder page({.viewport = kScreen, .seen_id_buffer = seen_ids.data(),
+                      .seen_id_capacity = seen_ids.size()});
     bool scope_applied = true;
     page.Card({.id = kId}, [&] {
       if (scoped) {
@@ -1558,7 +1561,9 @@ bool PageDiagnosticsTrackResolvedIds() {
 bool PageDiagnosticsTrackAllWidgetKinds() {
   constexpr WidgetId kId = HashId("shared");
   const char* const options[]{"One"};
-  PageBuilder page({.viewport = kScreen});
+  std::array<WidgetId, 8> seen_ids;
+  PageBuilder page({.viewport = kScreen, .seen_id_buffer = seen_ids.data(),
+                    .seen_id_capacity = seen_ids.size()});
   page.Card({.id = kId}, [] {});
   page.ScrollView({.id = kId}, [] {});
   page.Label({.id = kId});
@@ -1584,7 +1589,9 @@ bool PageDiagnosticsTrackAllWidgetKinds() {
 bool PageDiagnosticsProbeFullIdTable() {
   constexpr int kTableCapacity = 256;
   constexpr int kWidgetCount = 300;
-  PageBuilder page({.viewport = {0, 0, 100, kWidgetCount}});
+  std::array<WidgetId, kTableCapacity> seen_ids;
+  PageBuilder page({.viewport = {0, 0, 100, kWidgetCount}, .seen_id_buffer = seen_ids.data(),
+                    .seen_id_capacity = seen_ids.size()});
   WidgetId retained = kInvalidWidgetId;
   WidgetId skipped = kInvalidWidgetId;
   page.VStack({.gap = 0}, [&] {
@@ -1606,6 +1613,71 @@ bool PageDiagnosticsProbeFullIdTable() {
   CHECK(page.Diagnostics().duplicate_ids == 0);
   page.Divider({.id = retained});
   CHECK(page.Diagnostics().duplicate_ids == 1 && page.Diagnostics().last_duplicate_id == retained);
+  return true;
+}
+
+bool PageDiagnosticsSkipDisabledIdTables() {
+  constexpr WidgetId kId = 10;
+  WidgetId unused = kId;
+  const PageContext contexts[] = {
+      {.viewport = kScreen},
+      {.viewport = kScreen, .seen_id_buffer = nullptr, .seen_id_capacity = 1},
+      {.viewport = kScreen, .seen_id_buffer = &unused, .seen_id_capacity = 0},
+  };
+  for (const auto& context : contexts) {
+    PageBuilder page(context);
+    page.Divider({.id = kId});
+    page.Divider({.id = kId});
+    CHECK(page.Diagnostics().duplicate_ids == 0 &&
+          page.Diagnostics().last_duplicate_id == kInvalidWidgetId && unused == kId);
+  }
+  return true;
+}
+
+bool PageDiagnosticsProbeSmallIdTables() {
+  constexpr WidgetId kSentinel = 99;
+  constexpr std::array<WidgetId, 6> kCollidingIds{4, 9, 14, 19, 24, 29};
+  for (const std::size_t capacity : {5u, 1u}) {
+    std::array<WidgetId, kCollidingIds.size()> seen_ids;
+    seen_ids.fill(kSentinel);
+    PageBuilder page({.viewport = kScreen, .seen_id_buffer = seen_ids.data(),
+                      .seen_id_capacity = capacity});
+    for (std::size_t i = 0; i < capacity; ++i) {
+      CHECK(seen_ids[i] == kInvalidWidgetId);
+    }
+    for (std::size_t i = 0; i < capacity; ++i) {
+      page.Divider({.id = kCollidingIds[i]});
+    }
+    page.Divider({.id = kCollidingIds[capacity]});
+    page.Divider({.id = kCollidingIds[capacity]});
+    CHECK(page.Diagnostics().duplicate_ids == 0 &&
+          page.Diagnostics().last_duplicate_id == kInvalidWidgetId);
+    for (std::size_t i = 0; i < capacity; ++i) {
+      page.Divider({.id = kCollidingIds[i]});
+      CHECK(page.Diagnostics().duplicate_ids == i + 1 &&
+            page.Diagnostics().last_duplicate_id == kCollidingIds[i]);
+    }
+    CHECK(seen_ids[capacity] == kSentinel);
+  }
+  return true;
+}
+
+bool PageDiagnosticsResetReusedIdTable() {
+  constexpr WidgetId kId = 12;
+  WidgetId seen_id = kInvalidWidgetId;
+  const PageContext context{.viewport = kScreen, .seen_id_buffer = &seen_id, .seen_id_capacity = 1};
+  {
+    PageBuilder page(context);
+    page.Divider({.id = kId});
+    CHECK(page.Diagnostics().duplicate_ids == 0);
+  }
+  CHECK(seen_id == kId);
+  PageBuilder page(context);
+  page.Divider({.id = kId});
+  CHECK(page.Diagnostics().duplicate_ids == 0 &&
+        page.Diagnostics().last_duplicate_id == kInvalidWidgetId);
+  page.Divider({.id = kId});
+  CHECK(page.Diagnostics().duplicate_ids == 1 && page.Diagnostics().last_duplicate_id == kId);
   return true;
 }
 
@@ -1973,12 +2045,16 @@ bool ImmediateScrollRevealPreservesIdsAndHandlesInputOnce() {
     frame.list.Clear();
     body_calls = draws = interactions = clicks = 0;
     canvas_id = kInvalidWidgetId;
+    std::array<WidgetId, 8> seen_ids;
+    bool measured_without_id_writes = true;
     PageBuilder page({.canvas = &frame.canvas,
                       .viewport = kViewport,
                       .state_store = &frame.state,
                       .next_hits = &frame.hits,
                       .focus = &focus,
-                      .input = input});
+                      .input = input,
+                      .seen_id_buffer = seen_ids.data(),
+                      .seen_id_capacity = seen_ids.size()});
     page.PushId("scope");
     page.ScrollView({.gap = 0, .height = 40, .show_scrollbar = false,
                      .immediate_focus_reveal = immediate}, [&] {
@@ -1998,11 +2074,15 @@ bool ImmediateScrollRevealPreservesIdsAndHandlesInputOnce() {
         ++info.slot->hold_elapsed_ms;
       });
       page.PopId();
+      if (immediate && body_calls == 1) {
+        measured_without_id_writes = seen_ids == std::array<WidgetId, 8>{};
+      }
     });
     page.PopId();
     page.Button({.label = "After", .height = 14});
     const auto& diagnostics = page.Diagnostics();
-    return diagnostics.dropped_hits == 0 && diagnostics.dropped_slots == 0 &&
+    return measured_without_id_writes && diagnostics.dropped_hits == 0 &&
+           diagnostics.dropped_slots == 0 &&
            diagnostics.duplicate_ids == 0 && diagnostics.last_duplicate_id == kInvalidWidgetId;
   };
 
@@ -4971,6 +5051,8 @@ bool RunTests() {
          CustomInteractiveScrollCancelsPointerPress() && PageDrawIdsAreStableAndUnique() &&
          ScrollViewCancelsSliderDragOnTakeover() && PageDiagnosticsTrackResolvedIds() &&
          PageDiagnosticsTrackAllWidgetKinds() && PageDiagnosticsProbeFullIdTable() &&
+         PageDiagnosticsSkipDisabledIdTables() && PageDiagnosticsProbeSmallIdTables() &&
+         PageDiagnosticsResetReusedIdTable() &&
          ScrollViewClipsDrawingAndTouch() && ScrollViewSliderUsesFullTrack(Axis::kHorizontal) &&
          ScrollViewSliderUsesFullTrack(Axis::kVertical) &&
          ScrollViewTracksRealDragThroughDirectionChanges() &&

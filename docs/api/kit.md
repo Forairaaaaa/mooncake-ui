@@ -80,6 +80,8 @@ struct PageContext {
   uint8_t min_z_layer = 0;            // Bind from L2 LayerStack::MinInteractiveZLayer()
   KitStateStore* kit_state = nullptr; // Managed state store for Roller / NumberFlow
   render::FrameArena* frame_arena = nullptr;
+  core::WidgetId* seen_id_buffer = nullptr; // Optional caller-owned table for duplicate ID diagnostics
+  std::size_t seen_id_capacity = 0;         // Slot count (any positive integer; 0 disables tracking)
 };
 
 struct PageDiagnostics {
@@ -91,7 +93,7 @@ struct PageDiagnostics {
 };
 ```
 
-> **Diagnostics**: `PageBuilder` tracks resolved `WidgetId`s per frame in a fixed 256-slot zero-heap table (excluding `immediate_focus_reveal` measurement pre-passes). Any container/widget ID collision increments `duplicate_ids` and records `last_duplicate_id`.
+> **Diagnostics**: Duplicate `WidgetId` tracking is opt-in (zero stack overhead when `seen_id_buffer == nullptr` or `seen_id_capacity == 0`). When a caller supplies a buffer, `PageBuilder` clears it on construction (allowing sequential builders to reuse the same buffer) and tracks resolved IDs per frame (excluding `immediate_focus_reveal` measurement pre-passes). Any container/widget ID collision increments `duplicate_ids` and records `last_duplicate_id`.
 
 ### Containers & Scoped Overrides
 ```cpp

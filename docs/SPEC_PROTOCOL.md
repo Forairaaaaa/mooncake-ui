@@ -43,7 +43,7 @@ Architect 起草或更新任何 `docs/specs/NN-<name>.md` 时，必须按以下 
 ## 5. Implementer 冷启动与交付契约
 
 ### 5.1 冷启动必读顺序
-1. `AGENTS.md`（全局硬红线：Google C++20、非 `examples/` 零注释、零堆分配、MIT 协议）
+1. `AGENTS.md`（全局硬红线：Google C++20、非 `examples/` 极简不变量注释、L1/L2 热路径零隐式堆分配与 L3 效果/易用优先且严禁大栈数组、MIT 协议）
 2. `docs/SPEC_PROTOCOL.md`（本协作协议）
 3. 当前任务目标 `docs/specs/NN-<name>.md`
 4. 相关既有头文件与构建配置

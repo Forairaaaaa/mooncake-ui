@@ -68,6 +68,8 @@ struct PageContext {
   uint8_t min_z_layer = 0;
   KitStateStore* kit_state = nullptr;
   render::FrameArena* frame_arena = nullptr;
+  core::WidgetId* seen_id_buffer = nullptr;
+  std::size_t seen_id_capacity = 0;
 };
 
 struct PageDiagnostics {
@@ -290,15 +292,14 @@ class PageBuilder {
   Interaction PrepareInteraction(core::WidgetId id, const LayoutRect& rect, bool enabled,
                                  bool needs_slot = true, bool focusable = true);
 
-  static constexpr std::size_t kSeenIdCapacity = 256;
-
   PageContext context_;
   render::FrameArena* previous_arena_ = nullptr;
   bool restore_arena_ = false;
   Theme theme_;
   StyleHooks styles_;
   PageDiagnostics diagnostics_{};
-  core::WidgetId seen_ids_[kSeenIdCapacity]{};
+  core::WidgetId* seen_ids_ = nullptr;
+  std::size_t seen_id_capacity_ = 0;
   std::size_t seen_id_count_ = 0;
   LayoutFrame layouts_[kMaxLayoutDepth]{};
   std::size_t depth_ = 0;
