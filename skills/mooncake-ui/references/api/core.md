@@ -339,10 +339,11 @@ struct RangeConfig {
 struct RangeResult {
   float value = 0.0f, normalized = 0.0f;
   bool dragging = false, focused = false, changed = false;
+  bool committed = false, cancelled = false;
 };
 RangeResult UpdateRange(const RangeConfig& config, WidgetStateSlot* slot,
                         const Binding<float>& value, const InputEvent* input,
                         const GestureEvent* gesture, bool is_focused);
 ```
 
-> **Contract**: If `RangeConfig::hit_bounds != nullptr` and points to an empty rect (e.g. clipped out of a `ScrollView`), `UpdateRange` never falls back to `bounds` and rejects pointer starts. Once dragging starts inside `*hit_bounds`, value normalization always uses the full logical `bounds`.
+> **Contract**: If `RangeConfig::hit_bounds != nullptr` and points to an empty rect (e.g. clipped out of a `ScrollView`), `UpdateRange` never falls back to `bounds` and rejects pointer starts. Once dragging starts inside `*hit_bounds`, value normalization always uses the full logical `bounds`. `committed` and `cancelled` are mutually exclusive single-frame edge flags fired only when an active pointer drag transitions `dragging: true -> false` (`committed` on normal `kPointerUp`/`kDragEnd` release; `cancelled` on disable, invalid range, outside `kPointerDown`, or L3 modal/`ScrollView` preemption). `cancelled` never rolls back `value`.

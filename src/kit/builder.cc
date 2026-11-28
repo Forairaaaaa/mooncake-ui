@@ -261,7 +261,7 @@ void PageBuilder::MeasureScrollView(const ScrollViewProps& props, void* body,
     return;
   }
   const uint32_t saved_seq = auto_seq_;
-  auto* slot = context_.state_store->GetOrCreate(ResolveId(props.id));
+  auto* slot = context_.state_store->GetOrCreate(ResolveId(props.id, false));
   auto_seq_ = saved_seq;
   if (slot == nullptr || slot->scroll.dragging) {
     return;
@@ -488,12 +488,36 @@ PageBuilder::LayoutRect PageBuilder::AllocateRect(int req_w, int req_h, bool int
   return inner.Intersect(rect);
 }
 
-WidgetId PageBuilder::ResolveId(WidgetId id) {
+WidgetId PageBuilder::ResolveId(WidgetId id, bool track) {
+  WidgetId resolved = id;
   if (id == core::kInvalidWidgetId) {
     const WidgetId base = core::CombineId(id_stack_.Current(), kFirstAutoId + auto_seq_++);
-    return context_.z_layer == 0 ? base : core::CombineId(base, kLayerSeedTag ^ context_.z_layer);
+    resolved =
+        context_.z_layer == 0 ? base : core::CombineId(base, kLayerSeedTag ^ context_.z_layer);
+  } else if (id_stack_.Depth() != 0) {
+    resolved = core::CombineId(id_stack_.Current(), id);
   }
-  return id_stack_.Depth() == 0 ? id : core::CombineId(id_stack_.Current(), id);
+  if (!track || measuring_ || resolved == core::kInvalidWidgetId) {
+    return resolved;
+  }
+
+  constexpr std::size_t kMask = kSeenIdCapacity - 1;
+  std::size_t index = (resolved ^ (resolved >> 16)) & kMask;
+  for (std::size_t probe = 0; probe < kSeenIdCapacity; ++probe) {
+    auto& seen_id = seen_ids_[index];
+    if (seen_id == resolved) {
+      ++diagnostics_.duplicate_ids;
+      diagnostics_.last_duplicate_id = resolved;
+      break;
+    }
+    if (seen_id == core::kInvalidWidgetId && seen_id_count_ < kSeenIdCapacity) {
+      seen_id = resolved;
+      ++seen_id_count_;
+      break;
+    }
+    index = (index + 1) & kMask;
+  }
+  return resolved;
 }
 
 bool PageBuilder::AcceptsPointer(WidgetId id, render::Point pos) const {
@@ -558,6 +582,8 @@ PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const Layo
   if (blocked) {
     auto* existing = route.slot != nullptr ? route.slot : GetStateSlot(id, false);
     if (existing != nullptr) {
+      route.pointer_cancelled = existing->pressed &&
+                                existing->press_source == core::PressSource::kPointer;
       ClearPress(*existing);
     }
     return route;
@@ -570,6 +596,7 @@ PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const Layo
   }
   if (scroll_ != nullptr && scroll_->consumes_pointer) {
     if (route.slot != nullptr && route.slot->press_source == core::PressSource::kPointer) {
+      route.pointer_cancelled = route.slot->pressed;
       ClearPress(*route.slot);
     }
     if (route.input != nullptr &&
@@ -815,11 +842,14 @@ core::RangeResult PageBuilder::Slider(const SliderProps& props) {
   if (measuring_) {
     return {};
   }
-  const auto state = core::UpdateRange(
+  auto state = core::UpdateRange(
       {id, rect, props.min_value, props.max_value, props.step, props.axis, props.enabled,
        &route.hit_rect},
       route.slot, props.value, route.input, route.gesture,
       props.enabled ? route.focused : HasFocus(id));
+  if (route.pointer_cancelled && !state.committed) {
+    state.cancelled = true;
+  }
   auto visual_state = state;
   const bool animate = !state.dragging && ResolveMotion(props.motion);
   visual_state.normalized =

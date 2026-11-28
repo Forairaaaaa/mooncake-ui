@@ -86,8 +86,12 @@ struct PageDiagnostics {
   uint32_t dropped_cmds = 0;
   uint32_t dropped_hits = 0;
   uint32_t dropped_slots = 0;
+  uint32_t duplicate_ids = 0;
+  core::WidgetId last_duplicate_id = core::kInvalidWidgetId;
 };
 ```
+
+> **Diagnostics**: `PageBuilder` tracks resolved `WidgetId`s per frame in a fixed 256-slot zero-heap table (excluding `immediate_focus_reveal` measurement pre-passes). Any container/widget ID collision increments `duplicate_ids` and records `last_duplicate_id`.
 
 ### Containers & Scoped Overrides
 ```cpp

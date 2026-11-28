@@ -245,11 +245,14 @@ bool RangeHandlesDragStepsAndReadback() {
 
   const InputEvent encoder{.type = InputEventType::kEncoderDelta, .encoder_delta = -2};
   result = UpdateRange(config, &slot, direct, &encoder, nullptr, true);
-  CHECK(result.focused && result.changed && result.value == 65.0f);
+  CHECK(result.focused && result.changed && result.value == 65.0f && !result.dragging &&
+        !result.committed && !result.cancelled);
   config.axis = Axis::kVertical;
   config.step = 0.0f;
   const InputEvent up{.type = InputEventType::kKeyDown, .key = KeyCode::kUp};
-  CHECK(UpdateRange(config, nullptr, direct, &up, nullptr, true).value == 60.0f);
+  result = UpdateRange(config, &slot, direct, &up, nullptr, true);
+  CHECK(result.value == 60.0f && result.changed && !result.dragging && !result.committed &&
+        !result.cancelled);
   const auto getter = [](const void* ctx) { return *static_cast<const float*>(ctx); };
   const auto read_only = Binding<float>::FromCallbacks(&number, getter);
   result = UpdateRange(config, nullptr, read_only, &up, nullptr, true);
@@ -333,11 +336,87 @@ bool RangeSeparatesHitBoundsFromValueBounds() {
   return true;
 }
 
+bool RangeCommitsPointerSessionsOnce() {
+  float number = 0.0f;
+  const auto binding = Binding<float>::FromPointer(&number);
+  const RangeConfig config{.bounds = kBounds};
+  WidgetStateSlot slot;
+  const InputEvent down{.type = InputEventType::kPointerDown, .pos = {60, 15}};
+  auto result = UpdateRange(config, &slot, binding, &down, nullptr, false);
+  CHECK(result.dragging && result.changed && number == 50.0f && !result.committed &&
+        !result.cancelled);
+  result = UpdateRange(config, &slot, binding, &kUp, nullptr, false);
+  CHECK(result.committed && !result.cancelled && !result.dragging && !result.changed &&
+        result.value == 50.0f && number == 50.0f && !slot.pressed);
+  result = UpdateRange(config, &slot, binding, &kUp, nullptr, false);
+  CHECK(!result.committed && !result.cancelled && !result.dragging);
+
+  GestureEvent drag{.type = GestureType::kDragStart, .start_pos = down.pos, .pos = {85, 15}};
+  result = UpdateRange(config, &slot, binding, nullptr, &drag, false);
+  CHECK(result.dragging && result.changed && number == 75.0f && !result.committed &&
+        !result.cancelled);
+  drag.type = GestureType::kDragMove;
+  drag.pos = {35, 15};
+  result = UpdateRange(config, &slot, binding, nullptr, &drag, false);
+  CHECK(result.dragging && result.changed && number == 25.0f && !result.committed &&
+        !result.cancelled);
+  drag.pos = drag.start_pos;
+  result = UpdateRange(config, &slot, binding, nullptr, &drag, false);
+  CHECK(result.dragging && result.changed && number == 50.0f && !result.committed &&
+        !result.cancelled);
+  drag.type = GestureType::kDragEnd;
+  result = UpdateRange(config, &slot, binding, nullptr, &drag, false);
+  CHECK(result.committed && !result.cancelled && !result.dragging && !result.changed &&
+        result.value == 50.0f && number == 50.0f && !slot.pressed);
+  result = UpdateRange(config, &slot, binding, nullptr, &drag, false);
+  CHECK(!result.committed && !result.cancelled && !result.dragging);
+
+  result = UpdateRange(config, nullptr, binding, &down, nullptr, false);
+  CHECK(!result.committed && !result.cancelled);
+  result = UpdateRange(config, nullptr, binding, &kUp, &drag, false);
+  CHECK(!result.committed && !result.cancelled);
+  return true;
+}
+
+bool RangeCancelsWithoutRestoringValue() {
+  constexpr mcui::render::Rect kHit{30, 10, 31, 41};
+  const RangeConfig config{.bounds = kBounds, .hit_bounds = &kHit};
+  const InputEvent down{.type = InputEventType::kPointerDown, .pos = {60, 15}};
+  CHECK(kBounds.Contains({kDown.pos.x, kDown.pos.y, 1, 1}) &&
+        !kHit.Contains({kDown.pos.x, kDown.pos.y, 1, 1}));
+  const auto check = [&](const RangeConfig& interrupt_config, const InputEvent* interrupt) {
+    float number = 10.0f;
+    const auto binding = Binding<float>::FromPointer(&number);
+    WidgetStateSlot slot;
+    const auto started = UpdateRange(config, &slot, binding, &down, nullptr, false);
+    CHECK(started.dragging && started.changed && number == 50.0f);
+    const auto cancelled = UpdateRange(interrupt_config, &slot, binding, interrupt, nullptr, false);
+    CHECK(cancelled.cancelled && !cancelled.committed && !cancelled.dragging &&
+          !cancelled.changed && cancelled.value == 50.0f && number == 50.0f &&
+          !slot.pressed && slot.press_source == PressSource::kNone);
+    const auto quiet = UpdateRange(config, &slot, binding, &kUp, nullptr, false);
+    CHECK(!quiet.cancelled && !quiet.committed && !quiet.dragging);
+    return true;
+  };
+
+  auto interrupted = config;
+  interrupted.enabled = false;
+  CHECK(check(interrupted, &kUp));
+  interrupted.enabled = true;
+  interrupted.max_value = interrupted.min_value;
+  CHECK(check(interrupted, nullptr));
+  interrupted.max_value = std::numeric_limits<float>::infinity();
+  CHECK(check(interrupted, nullptr));
+  CHECK(check(config, &kDown));
+  return true;
+}
+
 }
 
 bool RunTests() {
   return SpringSettlesAndReportsFinalChange() && ScrollCoastsAndBounces() &&
          SlotsRecycleAndBothAnimationsStep() && ClicksAndConfirmsOnlyOnce() &&
          CancelsSelectHoldWhenFocusLeaves() && ToggleUsesActualBindingReadback() &&
-         RangeHandlesDragStepsAndReadback() && RangeSeparatesHitBoundsFromValueBounds();
+         RangeHandlesDragStepsAndReadback() && RangeSeparatesHitBoundsFromValueBounds() &&
+         RangeCommitsPointerSessionsOnce() && RangeCancelsWithoutRestoringValue();
 }

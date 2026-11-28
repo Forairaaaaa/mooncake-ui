@@ -74,6 +74,8 @@ struct PageDiagnostics {
   uint32_t dropped_cmds = 0;
   uint32_t dropped_hits = 0;
   uint32_t dropped_slots = 0;
+  uint32_t duplicate_ids = 0;
+  core::WidgetId last_duplicate_id = core::kInvalidWidgetId;
 };
 
 struct CustomInteractiveProps {
@@ -231,6 +233,7 @@ class PageBuilder {
     const core::InputEvent* input;
     const core::GestureEvent* gesture;
     bool focused;
+    bool pointer_cancelled = false;
   };
 
   struct LayoutScope {
@@ -278,7 +281,7 @@ class PageBuilder {
   LayoutRect AllocateRect(int req_w, int req_h, bool intrinsic_width = false);
   void TrackFocusedChild(const LayoutRect& rect);
   bool IsVisible(const render::Rect& rect) const;
-  core::WidgetId ResolveId(core::WidgetId id);
+  core::WidgetId ResolveId(core::WidgetId id, bool track = true);
   bool AcceptsPointer(core::WidgetId id, render::Point pos) const;
   bool HasFocus(core::WidgetId id) const;
   bool ResolveMotion(MotionMode motion) const;
@@ -287,12 +290,16 @@ class PageBuilder {
   Interaction PrepareInteraction(core::WidgetId id, const LayoutRect& rect, bool enabled,
                                  bool needs_slot = true, bool focusable = true);
 
+  static constexpr std::size_t kSeenIdCapacity = 256;
+
   PageContext context_;
   render::FrameArena* previous_arena_ = nullptr;
   bool restore_arena_ = false;
   Theme theme_;
   StyleHooks styles_;
   PageDiagnostics diagnostics_{};
+  core::WidgetId seen_ids_[kSeenIdCapacity]{};
+  std::size_t seen_id_count_ = 0;
   LayoutFrame layouts_[kMaxLayoutDepth]{};
   std::size_t depth_ = 0;
   ScrollFrame* scroll_ = nullptr;

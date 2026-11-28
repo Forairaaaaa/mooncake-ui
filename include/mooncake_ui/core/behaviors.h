@@ -64,6 +64,8 @@ struct RangeResult {
   bool dragging = false;
   bool focused = false;
   bool changed = false;
+  bool committed = false;
+  bool cancelled = false;
 };
 
 RangeResult UpdateRange(const RangeConfig& config, WidgetStateSlot* slot,

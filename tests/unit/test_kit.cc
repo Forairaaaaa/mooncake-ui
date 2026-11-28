@@ -504,7 +504,11 @@ bool OnlyTopSliderHandlesOverlappingGestures() {
   CHECK(frame.hits.Register({1, {0, 0, 160, 28}, 0, true, true}));
   gesture.type = GestureType::kDragEnd;
   const auto end = build();
-  CHECK(!end[0].dragging && !end[1].dragging && upper_value == 100.0f);
+  CHECK(!end[0].dragging && !end[0].committed && !end[0].cancelled);
+  CHECK(!end[1].dragging && end[1].committed && !end[1].cancelled && !end[1].changed &&
+        upper_value == 100.0f);
+  const auto repeated = build();
+  CHECK(!repeated[1].dragging && !repeated[1].committed && !repeated[1].cancelled);
   return true;
 }
 
@@ -829,6 +833,16 @@ bool ModalLayerFiltersControlsAndPreservesHits() {
   result = draw_lower(&down, nullptr, &frame.hits, layers.MinInteractiveZLayer());
   CHECK(result.button.pressed && result.button.focused);
   CHECK(draw_lower(&up, nullptr, &frame.hits, 0).button.clicked);
+
+  const auto started = draw_lower(nullptr, &slider_drag, &previous, 0).slider;
+  CHECK(started.dragging && started.changed && !started.committed && !started.cancelled);
+  auto slider_release = slider_drag;
+  slider_release.type = GestureType::kDragEnd;
+  const auto cancelled = draw_lower(nullptr, &slider_release, &previous, min_z_layer).slider;
+  CHECK(cancelled.cancelled && !cancelled.committed && !cancelled.dragging && !cancelled.changed &&
+        cancelled.value == started.value && value == started.value);
+  const auto repeated = draw_lower(nullptr, &slider_release, &previous, min_z_layer).slider;
+  CHECK(!repeated.cancelled && !repeated.committed && !repeated.dragging);
   return true;
 }
 
@@ -1515,6 +1529,86 @@ bool PageDrawIdsAreStableAndUnique() {
   return true;
 }
 
+bool PageDiagnosticsTrackResolvedIds() {
+  constexpr WidgetId kId = HashId("card");
+  constexpr auto kScope = "settings";
+  const auto check = [&](WidgetId child, bool scoped, bool duplicate) {
+    PageBuilder page({.viewport = kScreen});
+    bool scope_applied = true;
+    page.Card({.id = kId}, [&] {
+      if (scoped) {
+        scope_applied = page.PushId(kScope);
+      }
+      page.Switch({.id = child});
+      if (scoped) {
+        scope_applied &= page.PopId();
+      }
+    });
+    const auto& diagnostics = page.Diagnostics();
+    CHECK(scope_applied && diagnostics.duplicate_ids == (duplicate ? 1u : 0u) &&
+          diagnostics.last_duplicate_id == (duplicate ? kId : kInvalidWidgetId));
+    return true;
+  };
+  CHECK(check(kId, false, true));
+  CHECK(check(kId, true, false));
+  CHECK(check(CombineId(HashId(kScope), kId), false, false));
+  return true;
+}
+
+bool PageDiagnosticsTrackAllWidgetKinds() {
+  constexpr WidgetId kId = HashId("shared");
+  const char* const options[]{"One"};
+  PageBuilder page({.viewport = kScreen});
+  page.Card({.id = kId}, [] {});
+  page.ScrollView({.id = kId}, [] {});
+  page.Label({.id = kId});
+  page.Divider({.id = kId});
+  page.ProgressBar({.id = kId});
+  page.ProgressArc({.id = kId});
+  page.Icon({.id = kId});
+  page.Image({.id = kId});
+  page.Backdrop({.id = kId});
+  page.Button({.id = kId});
+  page.SegmentedControl({.id = kId, .options = options, .option_count = std::size(options)});
+  page.ListItem({.id = kId});
+  page.Switch({.id = kId});
+  page.Slider({.id = kId});
+  page.Roller({.id = kId, .options = options, .option_count = std::size(options)});
+  page.NumberFlow({.id = kId});
+  page.CustomCanvas({.id = kId}, [](Canvas&, const Rect&, WidgetId) {});
+  page.CustomInteractive({.id = kId}, [](Canvas*, const CustomInteraction&) {});
+  CHECK(page.Diagnostics().duplicate_ids == 17 && page.Diagnostics().last_duplicate_id == kId);
+  return true;
+}
+
+bool PageDiagnosticsProbeFullIdTable() {
+  constexpr int kTableCapacity = 256;
+  constexpr int kWidgetCount = 300;
+  PageBuilder page({.viewport = {0, 0, 100, kWidgetCount}});
+  WidgetId retained = kInvalidWidgetId;
+  WidgetId skipped = kInvalidWidgetId;
+  page.VStack({.gap = 0}, [&] {
+    for (int i = 0; i < kWidgetCount; ++i) {
+      page.CustomInteractive({.needs_slot = false, .height = 1},
+                             [&](Canvas*, const CustomInteraction& info) {
+        if (i == kTableCapacity - 1) {
+          retained = info.id;
+        } else if (i == kTableCapacity) {
+          skipped = info.id;
+        }
+      });
+    }
+  });
+  CHECK(retained != kInvalidWidgetId && skipped != kInvalidWidgetId &&
+        page.Diagnostics().duplicate_ids == 0 &&
+        page.Diagnostics().last_duplicate_id == kInvalidWidgetId);
+  page.Divider({.id = skipped});
+  CHECK(page.Diagnostics().duplicate_ids == 0);
+  page.Divider({.id = retained});
+  CHECK(page.Diagnostics().duplicate_ids == 1 && page.Diagnostics().last_duplicate_id == retained);
+  return true;
+}
+
 constexpr WidgetId kScrollId = 80;
 constexpr WidgetId kFirstRowId = 81;
 constexpr uint8_t kIconBytes[]{0xff, 0x80};
@@ -1620,6 +1714,40 @@ bool CustomInteractiveScrollCancelsPointerPress() {
   build(&up, &end);
   CHECK(!scroll.dragging && observed.input == nullptr && observed.gesture == nullptr &&
         !result.clicked && !result.pressed);
+  return true;
+}
+
+bool ScrollViewCancelsSliderDragOnTakeover() {
+  FrameStorage frame;
+  float value = 0.0f;
+  const SliderProps slider{.id = kFirstRowId, .value = Binding<float>::FromPointer(&value),
+                           .height = 30};
+  const auto build = [&](const InputEvent& input, const GestureEvent* gesture = nullptr) {
+    PageBuilder page({.viewport = {0, 0, 101, 40},
+                      .state_store = &frame.state, .input = &input, .gesture = gesture});
+    RangeResult result;
+    page.ScrollView({.id = kScrollId, .gap = 0}, [&] {
+      result = page.Slider(slider);
+      page.Spacer(80);
+    });
+    return result;
+  };
+
+  const InputEvent down{.type = InputEventType::kPointerDown, .pos = {40, 20}};
+  const auto started = build(down);
+  CHECK(started.dragging && started.changed && value == 40.0f);
+  const InputEvent move{.type = InputEventType::kPointerMove, .pos = {40, 8}};
+  const GestureEvent start{
+      .type = GestureType::kDragStart, .start_pos = down.pos, .pos = move.pos, .delta = {0, -12}};
+  const auto cancelled = build(move, &start);
+  const auto* scroll = frame.state.Find(kScrollId);
+  CHECK(scroll != nullptr && scroll->scroll.dragging && scroll->scroll.offset == 12.0f);
+  CHECK(cancelled.cancelled && !cancelled.committed && !cancelled.dragging && !cancelled.changed &&
+        cancelled.value == started.value && value == started.value);
+  const InputEvent up{.type = InputEventType::kPointerUp, .pos = move.pos};
+  const GestureEvent end{.type = GestureType::kDragEnd, .start_pos = down.pos, .pos = up.pos};
+  const auto released = build(up, &end);
+  CHECK(!released.cancelled && !released.committed && !released.dragging);
   return true;
 }
 
@@ -1873,7 +2001,9 @@ bool ImmediateScrollRevealPreservesIdsAndHandlesInputOnce() {
     });
     page.PopId();
     page.Button({.label = "After", .height = 14});
-    return page.Diagnostics().dropped_hits == 0 && page.Diagnostics().dropped_slots == 0;
+    const auto& diagnostics = page.Diagnostics();
+    return diagnostics.dropped_hits == 0 && diagnostics.dropped_slots == 0 &&
+           diagnostics.duplicate_ids == 0 && diagnostics.last_duplicate_id == kInvalidWidgetId;
   };
 
   CHECK(build(false) && body_calls == 1 && frame.hits.Count() == 3);
@@ -4839,6 +4969,8 @@ bool RunTests() {
          AlphaMaskVersionTracksSameAddressPixelChanges() && BackdropLayoutTintAndStyleOverride() &&
          CustomInteractiveScrollFollowsKeyboardAndEncoder() &&
          CustomInteractiveScrollCancelsPointerPress() && PageDrawIdsAreStableAndUnique() &&
+         ScrollViewCancelsSliderDragOnTakeover() && PageDiagnosticsTrackResolvedIds() &&
+         PageDiagnosticsTrackAllWidgetKinds() && PageDiagnosticsProbeFullIdTable() &&
          ScrollViewClipsDrawingAndTouch() && ScrollViewSliderUsesFullTrack(Axis::kHorizontal) &&
          ScrollViewSliderUsesFullTrack(Axis::kVertical) &&
          ScrollViewTracksRealDragThroughDirectionChanges() &&

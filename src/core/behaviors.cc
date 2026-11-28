@@ -51,11 +51,6 @@ int RangeSteps(const InputEvent& input, Axis axis) {
 
 bool UpdateRangePointer(const RangeConfig& config, const InputEvent* input,
                         const GestureEvent* gesture, render::Point& pos, bool& dragging) {
-  if ((input != nullptr && input->type == InputEventType::kPointerUp) ||
-      (gesture != nullptr && gesture->type == GestureType::kDragEnd)) {
-    dragging = false;
-    return false;
-  }
   const render::Rect& hit = config.hit_bounds != nullptr ? *config.hit_bounds : config.bounds;
   if (gesture != nullptr) {
     if (gesture->type == GestureType::kDragStart && ContainsPoint(hit, gesture->start_pos)) {
@@ -168,14 +163,21 @@ ToggleableResult UpdateToggleable(const ClickableConfig& config, WidgetStateSlot
 RangeResult UpdateRange(const RangeConfig& config, WidgetStateSlot* slot,
                         const Binding<float>& value, const InputEvent* input,
                         const GestureEvent* gesture, bool is_focused) {
+  const bool was_dragging = slot != nullptr && slot->pressed;
   RangeResult result{.value = value.Get(), .focused = is_focused};
   const double span = static_cast<double>(config.max_value) - config.min_value;
   if (!std::isfinite(span) || span <= 0 || !config.enabled) {
     SetPressSource(slot, PressSource::kNone);
+    result.cancelled = was_dragging;
   } else {
-    result.dragging = slot != nullptr && slot->pressed;
+    const bool released = (input != nullptr && input->type == InputEventType::kPointerUp) ||
+                          (gesture != nullptr && gesture->type == GestureType::kDragEnd);
+    result.dragging = was_dragging && !released;
     render::Point pos;
-    const bool pointer = UpdateRangePointer(config, input, gesture, pos, result.dragging);
+    const bool pointer =
+        !released && UpdateRangePointer(config, input, gesture, pos, result.dragging);
+    result.committed = was_dragging && released;
+    result.cancelled = was_dragging && !released && !result.dragging;
     SetPressSource(slot, result.dragging ? PressSource::kPointer : PressSource::kNone);
 
     const int steps = is_focused && input != nullptr ? RangeSteps(*input, config.axis) : 0;
