@@ -1,46 +1,40 @@
-# Hardware Integration, Memory Domains & 2D Acceleration
+# Hardware Integration Router & Shared Fundamentals
 
-This reference covers connecting displays, choosing rendering modes, partitioning MCU memory domains, and adding hardware 2D/SIMD acceleration without forking MooncakeUI.
+Start here whenever bringing up MooncakeUI on a new board, tuning display throughput, partitioning memory, or adding 2D hardware acceleration. Match a verified board profile first for the fastest path; if your hardware is not listed, route by display bus and platform below.
 
-## 1. Display Bus & Backend Architecture
+## 1. Fast Path: Verified Board & Archetype Profiles
 
-Keep all board-specific pins, bus initialization, panel commands, and tear-effect (TE) interrupts in the host project, exposed to MooncakeUI through `mcui::render::IDisplayBackend`.
+Many embedded boards share the same MCU, display bus, RAM tier, and driver stack. Before designing a backend from scratch, check `hardware/boards/` for an exact or structurally similar board (same MCU family + bus class + driver stack), reuse its verified settings, and adjust only pins, resolution, and panel init.
 
-| Display / Bus Class | Recommended `RenderMode` | Backend Strategy |
+| Board / Archetype | MCU & Display Bus | Driver Stack | Core Strategy | Recipe |
+| :--- | :--- | :--- | :--- | :--- |
+| **M5Stack StopWatch (C152)** *(round QSPI AMOLED watches/wearables)* | ESP32-S3 + 80 MHz Octal PSRAM + CO5300 QSPI AMOLED (`468×466`, TE) | ESP-IDF + M5GFX / custom `DmaStripBackend` | `kPartialStrip`, `2×32`-row internal DMA SRAM strips, `align_x/y=2`, `kRgb565Swapped`, TE scanline `380`, off-core I2C touch task | [m5stack-stopwatch-c152.md](hardware/boards/m5stack-stopwatch-c152.md) |
+| **M5Stack Tab5** *(high-res MIPI-DSI tablets/wall panels)* | ESP32-P4 (360 MHz) + 200 MHz Hex PSRAM + MIPI-DSI (`720×1280` / `1280×720`) | ESP-IDF 5.5+ + M5GFX (`Panel_DSI`) + PPA SRM | `kDirectBuffer` offscreen 128B-aligned canvas, DPI double-buffer (`on_frame_buf_complete` + `prev ∪ curr`), PPA 32B burst + 16-px align, `kRgb565`, `full_frame_threshold=85%`, L2 256K/128B + XIP | [m5stack-tab5-esp32p4.md](hardware/boards/m5stack-tab5-esp32p4.md) |
+| *(Add new verified boards here)* | — | — | — | [Template](hardware/boards/_template.md) |
+
+When adding a newly tuned board, copy [hardware/boards/_template.md](hardware/boards/_template.md), keep it concise and delta-focused (link back to the bus modules below instead of repeating general theory), and register a one-line row in the table above.
+
+## 2. General Path: Route by Display Bus, Driver & Acceleration
+
+If no board profile matches your hardware, load only the module(s) that match your target:
+
+| Target Display / Platform / Goal | Recommended `RenderMode` | Read |
 | :--- | :--- | :--- |
-| **Command-mode SPI / QSPI panels** (OLED / IPS / AMOLED) | `RenderMode::kPartialStrip` | Disable any intermediate full-screen PSRAM framebuffer in the panel driver. Allocate two DMA-capable internal-SRAM strips (typically 16-48 rows) so CPU rasterization overlaps bus DMA. |
-| **Video-mode RGB / MIPI-DSI panels** (large resolutions, external RAM) | `RenderMode::kDirectBuffer` | Render into the display framebuffer (or double buffer with VSYNC swap). Combine with hardware 2D acceleration (PPA / DMA2D / PXP) when pixel counts are high. |
-| **Quick bring-up / desktop simulation** | `kPartialStrip` or `kDirectBuffer` | Use built-in `M5GfxBackend` (for LovyanGFX/M5GFX), `HeadlessBackend` (CI/CLI), or `WasmBackend` (browser). |
+| **Command-mode SPI / QSPI panels** (OLED / IPS / AMOLED) | `RenderMode::kPartialStrip` | [hardware/spi-qspi-cmd.md](hardware/spi-qspi-cmd.md) |
+| **Video-mode RGB / MIPI-DSI panels** (high-res, external RAM) | `RenderMode::kDirectBuffer` | [hardware/rgb-dsi-video.md](hardware/rgb-dsi-video.md) |
+| **LovyanGFX / M5GFX quick bring-up** (`M5GfxBackend`) | `kPartialStrip` or `kDirectBuffer` | [hardware/m5gfx-lovyangfx.md](hardware/m5gfx-lovyangfx.md) |
+| **Embedded Linux / SBC** (Raspberry Pi, DRM/KMS, fbdev, SDL2) | `RenderMode::kDirectBuffer` | [hardware/linux-sbc.md](hardware/linux-sbc.md) |
+| **Zero-fork 2D HW acceleration & SIMD** (PPA, DMA2D, PXP, NEON, Helium, PIE) | Any | [hardware/hw-accel-simd.md](hardware/hw-accel-simd.md) |
 
-### High-Throughput Async Dual-Strip Pipeline vs DMA Staging
+## 3. Shared Cross-Platform Fundamentals
 
-Choose the strip/DMA strategy that matches your actual framebuffer ownership:
+These rules apply across all MCU and SBC targets regardless of bus type.
 
-- **Direct dual internal-SRAM strips (`kPartialStrip`, preferred when no PSRAM framebuffer is needed)**: Render directly into two DMA-capable internal-SRAM strips and stream straight to the SPI/QSPI panel while CPU rasterizes the next strip.
-- **`M5GfxBackend` DMA staging (`kDirectBuffer` + `dma_staging_pixels`)**: Use when the host already renders into a strided PSRAM framebuffer and needs to pack narrow dirty sub-rects into contiguous internal-SRAM bursts for DMA transfer.
+### Host Ownership Boundary
 
-`M5GfxBackend` is intentionally conservative (it waits for DMA at `Present()` entry and `EndFrame()`, without TE sync). When targeting smooth high-FPS updates on SPI/QSPI panels, implement a host `IDisplayBackend`:
+Keep all board-specific pins, bus initialization, panel init commands, and tear-effect (TE) / VSYNC interrupts in the host project, exposed to MooncakeUI strictly through `mcui::render::IDisplayBackend`. Never fork `mooncake-ui` to embed board drivers.
 
-1. **Wait only on slot collision**: In `WaitSurfaceReady(surface)`, block only when that exact strip buffer is still in flight on DMA. Never drain the pipeline unconditionally at the start of `Present()`.
-2. **Overlap strip 0 with TE sync**: If the panel exposes a TE pin, let the CPU rasterize the first strip during the previous scanout, then wait on the TE semaphore (always with a bounded timeout) right before submitting the first `Present()`. Tune the panel's tear-effect scanline register based on measured `render_us`.
-3. **Optional trailing-DMA deferral**: `EndFrame()` may return without blocking on the last strip's DMA so the CPU can advance app logic and record the next frame. If you defer trailing DMA, explicitly flush and verify all four lifecycle paths:
-   - Same-slot reuse inside `WaitSurfaceReady()`
-   - Idle polling when no frame is rendered
-   - Next frame's `BeginFrame()`
-   - Screen teardown or strip buffer deallocation
-4. **Hardware window alignment & masks**: Set `DisplayCaps::align_x` / `align_y` to match panel addressing constraints (e.g. 2-pixel alignment on QSPI AMOLEDs). For circular or non-rectangular displays, attach a static per-row `IMaskSpanProvider` LUT on `DisplayCaps::mask` so rasterization and clears automatically skip invisible pixels.
-
-### Video-Mode RGB / MIPI-DSI Double-Buffer Ownership & Dirty-Rect Replay
-
-Never push dirty rects directly into a video-mode framebuffer that the display controller is actively scanning out—Headless pixel CRCs will pass while physical hardware exhibits tearing and stutter. Structure video-mode backends around three explicit ownership roles:
-
-1. **Map ownership clearly**: Separate the logical canvas (or compositor target), the **front scanout buffer** (owned by the panel controller), and the **back writable buffer** (owned by the UI task). Collect dirty rects for the frame, write only to the back buffer, and submit a single flip once compositing finishes.
-2. **Distinguish copy completion from scanout handoff**: A DMA/PPA copy completing only means pixels reached the back buffer—not that the old front buffer is safe to overwrite. Track the driver's real frame-boundary swap event (for example, ESP-IDF DPI `on_frame_buf_complete`) before recycling the previously scanned buffer.
-3. **Compensate alternating-buffer dirty rects**: When alternating buffers A and B, if frame N updates the left side in A and frame N+1 updates the right side in B, buffer B still holds stale pixels on the left. Replay `prev_frame_dirty ∪ curr_frame_dirty` from the latest logical surface (or keep both frames' dirty lists) so both buffers stay pixel-coherent across swaps.
-4. **Guard external-RAM bandwidth & underruns**: High-resolution RGB/MIPI-DSI panels scanning directly from external PSRAM can hit bus underruns (solid-color flashes or corruption) when CPU/DMA traffic saturates PSRAM. Verify L2 cache size/line alignment, PSRAM clock/XIP configuration, and native UART underrun logs on real hardware.
-5. **Verify timing on real glass**: Pair Headless pixel equivalence checks with on-device HIL playback logging input-to-present latency, UI build, raster, copy, scanout wait, panel `scanout` rate, and achieved commit FPS.
-
-## 2. Partitioning MCU Memory Domains
+### Partitioning MCU Memory Domains (`IAllocator`)
 
 Implement a host `mcui::render::IAllocator` mapping `MemoryDomain` to your platform's physical memory tiers:
 
@@ -48,37 +42,18 @@ Implement a host `mcui::render::IAllocator` mapping `MemoryDomain` to your platf
 - **`MemoryDomain::kDefault` (internal SRAM preferred)**: `DisplayList` arrays, `UiStateStore`, `FrameArena`, and small UI state.
 - **`MemoryDomain::kPsramPreferred` / `kPsramRequired` (external PSRAM / SDRAM)**: Large low-frequency `OwnedSurface` caches (static dial plates, page transition snapshots), decoded photos, `GifPlayer` canvases, and large video-mode framebuffers.
 
-### Platform Memory Pitfalls
+### Platform Memory & Pixel-Format Pitfalls
 
 - **Slow external RAM (e.g. SPI/OPI PSRAM)**: Avoid rasterizing every-frame CPU UI directly into external PSRAM. CPU read-modify-write blending over external buses is dramatically slower than rasterizing into internal SRAM strips and DMA-transferring out.
 - **Cache-coherent DMA (e.g. Cortex-M7, RISC-V ESP32-P4)**: Align DMA buffers and strip strides to the hardware cache line size (query dynamically at runtime where supported, e.g. `esp_cache_get_alignment`). Never clean/invalidate partial unaligned cache lines that overlap unrelated heap allocations.
-- **Byte-order alignment**: On big-endian SPI/QSPI RGB565 buses, configure `DisplayCaps::format`, strip `Surface::format`, and baked opaque assets identically to `PixelFormat::kRgb565Swapped` so blits stay pure `memcpy` with zero per-pixel byte swapping.
+- **End-to-end byte-order alignment**: On big-endian SPI/QSPI RGB565 buses, configure `DisplayCaps::format`, strip `Surface::format`, and baked opaque assets identically to `PixelFormat::kRgb565Swapped` so blits stay pure `memcpy` with zero per-pixel byte swapping. Changing only one side shifts byte-swapping into software blit inner loops and can regress frame time.
 
-## 3. Zero-Fork Hardware 2D & SIMD Acceleration
+## 4. Unlisted Hardware Bring-Up Checklist (Fallback)
 
-MooncakeUI supports hardware 2D engines (PPA, DMA2D, PXP) and CPU SIMD (NEON, Helium, Xtensa PIE) through two zero-fork hooks:
+When integrating a board not covered by an existing profile in `hardware/boards/`:
 
-1. **Fine-grained delegation (`IBlitFillAccelerator` + `SoftwareRasterizer::SetAccelerator`)**: Preferred for PPA / DMA2D / SIMD fills and blits. Implement `TryFillRect`, `TryBlitSurface`, and `FinishSurface` (defaulting to `false`/no-op). `SoftwareRasterizer` handles clipping, row/alpha mask guards, rounded-rect interior splitting (CPU corners/borders first, then HW middle fill), and automatic `FinishSurface(target)` before any CPU fallback write.
-2. **Full `IRasterizer` decorator (`IRasterizer::FinishSurface`)**: Wrap `SoftwareRasterizer` when you need full command-stream interception.
-
-```cpp
-virtual void FinishSurface(const Surface& target) {}
-```
-
-`Compositor` and `RenderToSurface` call `FinishSurface(target)` at every write-then-read or present boundary (before `Present`, before `Effects` input snapshots, before borrowing `CustomPixelPass` output, and at `RenderToSurface` completion).
-
-### Implementing a Host Accelerator or `IRasterizer` Decorator
-
-Wrap `SoftwareRasterizer` in your host project without modifying `mooncake-ui`:
-
-1. **Copy command data by value**: Enqueue into a fixed-capacity command ring; never store `&cmd` pointers (clear paths pass stack temporaries).
-2. **Forward `PrepareFrame`**: Delegate `PrepareFrame(list, viewport)` to the wrapped `SoftwareRasterizer`.
-3. **Preserve strict ordering**: Whenever falling back to `SoftwareRasterizer::Draw()` on a target that has pending async HW operations, call `FinishSurface(target)` first.
-4. **Manage cache & ownership safely**:
-   - Track parent allocations and ensure every cache-aligned HW transfer window lies strictly inside its allocation.
-   - Distinguish read-only sources from read-write targets so read-only textures do not incur redundant cache invalidations.
-   - Use non-blocking HW submission with bounded timeouts (never infinite waits that trigger watchdogs).
-5. **Separate exact vs approximate verification**:
-   - Verify fills, 1:1 blits, and orthogonal rotations as **bit-exact** (`0` mismatched pixels against `SoftwareRasterizer`).
-   - Verify alpha blends, A8 tinting, and bilinear scaling with explicit per-channel LSB error bounds.
-6. **Profile before writing SIMD/HW code**: If `render_us` is already shorter than DMA transfer time under `-O2`, CPU rasterization is already hidden behind the bus and hardware acceleration will not raise FPS.
+1. **Classify the display pipeline**: Command-mode SPI/QSPI -> `kPartialStrip` with dual internal-SRAM strips; video-mode RGB/DSI or Linux -> `kDirectBuffer` with double-buffer swap.
+2. **Audit the real pixel path**: Inspect the underlying panel driver to verify there is no hidden intermediate PSRAM framebuffer copy or unconditional blocking DMA wait.
+3. **Set exact `DisplayCaps`**: Match `width`/`height`, `format` (`kRgb565` vs `kRgb565Swapped`), hardware window alignment (`align_x`/`align_y`), and circular/bezel `IMaskSpanProvider` if applicable.
+4. **Wire `IDisplayBackend` & `IAllocator`**: Follow the matching module under `hardware/` for DMA synchronization, TE/VSYNC handoff, and memory tiering.
+5. **Verify before optimizing**: Pass Headless incremental vs full-frame pixel CRCs in the exact target `PixelFormat`, then run deterministic three-bucket HIL profiling (`render_us`, `present_wait_us`, `end_frame_us`) per [simulator-and-hil-testing.md](simulator-and-hil-testing.md) and [performance-and-caching.md](performance-and-caching.md).

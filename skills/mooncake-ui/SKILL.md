@@ -30,7 +30,7 @@ Before designing layouts, map the real target hardware:
 2. **Input Modalities**: Touch, rotary encoder, physical keys, or mixed navigation (which determines focus-ring design and key/encoder bindings).
 3. **Memory & Acceleration**: Internal SRAM vs external PSRAM/SDRAM bandwidth, and whether a 2D accelerator (PPA, DMA2D, PXP) or CPU SIMD is available.
 
-Read [references/hardware-and-acceleration.md](references/hardware-and-acceleration.md) for backend architecture, memory domain partitioning, and zero-fork 2D acceleration (`IBlitFillAccelerator` and `IRasterizer::FinishSurface`).
+Read [references/hardware-and-acceleration.md](references/hardware-and-acceleration.md) first: it routes directly to verified typical board profiles (`references/hardware/boards/`) when your target matches a known or similar board, or to the matching bus/platform/acceleration module (`references/hardware/*.md`) alongside shared memory-domain rules.
 
 ### Phase 2: Decompose by Layer & Host Architecture
 
@@ -76,7 +76,7 @@ Before writing any C++ includes, type names, enum values, or method signatures, 
 
 | When your task involves... | Read |
 | :--- | :--- |
-| Display bring-up, SPI/QSPI/RGB/DSI backends, SRAM vs PSRAM, PPA/DMA2D/SIMD | [references/hardware-and-acceleration.md](references/hardware-and-acceleration.md) |
+| Board bring-up, typical board profiles, SPI/QSPI/RGB/DSI/Linux backends, SRAM vs PSRAM, PPA/DMA2D/SIMD | [references/hardware-and-acceleration.md](references/hardware-and-acceleration.md) (routes to `hardware/` & `hardware/boards/`) |
 | Layer selection, MVP/MVVM/state-machine wiring, sensor decoupling, 3rd-party libs | [references/architecture-and-layering.md](references/architecture-and-layering.md) |
 | Profiling low FPS, memory bandwidth, byte-order alignment, offscreen cache ROI | [references/performance-and-caching.md](references/performance-and-caching.md) |
 | Motion-phase LOD/proxies, snapshot transitions, list virtualization, fast plots/gauges | [references/rendering-tricks.md](references/rendering-tricks.md) |
