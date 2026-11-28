@@ -81,6 +81,7 @@ MooncakeUI is **MIT License** and bundles only permissive kernels (`stb_truetype
 | Display & bus drivers | **LovyanGFX / M5GFX** (MIT), **ESP-IDF `esp_lcd`** (Apache-2.0), vendor HALs | Keep all hardware bus code in host HAL behind `IDisplayBackend`. |
 | Typography | **Google Fonts (SIL OFL 1.1)** baked via `tools/asset_baker/bake_font.py` (in the `mooncake-ui` repository) | Prefer 4-bit `BitmapFont` for predictable Flash/RAM and fast rendering; enable `MCUI_RENDER_TTF` when dynamic font sizes or large glyph sets (e.g. CJK) are needed. |
 | Iconography | **Tabler Icons** / **Lucide** (MIT / ISC) baked via `tools/asset_baker/bake_icon.py` (in the `mooncake-ui` repository) | Bake uniform-weight 4-bit `AlphaMaskAsset` icons; tint dynamically via `Color`. |
+| Static color bitmaps | PNG / PAM / PPM baked via `tools/asset_baker/bake_image.py` (stdlib-only, in `mooncake-ui`) | Bake offline `SurfaceView` headers directly in `kRgb565`, `kRgb565Swapped` (matching SPI/QSPI bus byte order), or premultiplied `kArgb8888`. |
 | Image / animation decoding | Built-in `MCUI_RENDER_CODEC_QOI` / `PNG` / `JPEG` / `GIF` | Enable only the formats you actually decode. Use `QOI` for lossless compressed built-in assets. If user-uploaded legacy files require Adam7 interlaced or 16-bit PNG, keep a permissive fallback decoder (e.g. LodePNG, Zlib) in the host app on `kUnsupportedFormat`. |
 | Config / IPC / DSP | **ArduinoJson** (MIT), **nanopb** (Zlib), **esp-dsp** (Apache-2.0), **kissfft** (BSD-3) | Run parsing and DSP off the render loop; hand ready-to-draw arrays to L1/L3. |
 
