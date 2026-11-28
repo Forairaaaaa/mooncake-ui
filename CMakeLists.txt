@@ -201,42 +201,19 @@ if(MCUI_BUILD_HEADLESS)
   mcui_compile_settings(mcui_headless)
 endif()
 
-option(MCUI_BUILD_WASM "Build the WebAssembly component gallery" OFF)
+option(MCUI_BUILD_WASM "Build the WebAssembly backend" OFF)
 if(MCUI_BUILD_WASM OR (PROJECT_IS_TOP_LEVEL AND MCUI_BUILD_HEADLESS))
   add_library(mcui_wasm backends/wasm/wasm_backend.cc)
   target_include_directories(mcui_wasm PUBLIC backends/wasm)
   target_link_libraries(mcui_wasm PUBLIC mcui::render)
   mcui_compile_settings(mcui_wasm)
-
-  add_library(gallery_app STATIC examples/gallery/app/gallery_app.cc)
-  target_include_directories(gallery_app PUBLIC examples/gallery/app)
-  target_link_libraries(gallery_app PUBLIC mcui::kit)
-  mcui_compile_settings(gallery_app)
-endif()
-
-if(MCUI_BUILD_WASM)
-  add_executable(gallery_wasm examples/gallery/platform/wasm/main.cc)
-  target_link_libraries(gallery_wasm PRIVATE gallery_app mcui_wasm)
-  mcui_compile_settings(gallery_wasm)
-  target_link_options(gallery_wasm PRIVATE
-    --no-entry
-    -sMODULARIZE=1
-    -sEXPORT_ES6=1
-    -sALLOW_MEMORY_GROWTH=1
-    -sABORTING_MALLOC=0
-    -sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8
-  )
-  set_target_properties(gallery_wasm PROPERTIES SUFFIX ".js")
-  foreach(file IN ITEMS index.html workbench.js)
-    configure_file(examples/gallery/platform/wasm/${file} ${file} COPYONLY)
-  endforeach()
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)
   include(CTest)
   if(BUILD_TESTING AND MCUI_BUILD_HEADLESS)
     foreach(test IN ITEMS dirty_tracker compositor ergonomics font m5gfx_backend wasm_backend
-                          raster_quality gallery_app)
+                          raster_quality)
       add_executable(test_${test} tests/unit/test_main.cc tests/unit/test_${test}.cc)
       mcui_compile_settings(test_${test})
       add_test(NAME test_${test} COMMAND test_${test})
@@ -249,7 +226,6 @@ if(PROJECT_IS_TOP_LEVEL)
     target_link_libraries(test_m5gfx_backend PRIVATE mcui::render)
     target_link_libraries(test_wasm_backend PRIVATE mcui_wasm)
     target_link_libraries(test_raster_quality PRIVATE mcui_headless)
-    target_link_libraries(test_gallery_app PRIVATE gallery_app mcui_wasm)
 
     foreach(test IN ITEMS observable input_gesture focus_hit animator_behaviors layer_transition)
       add_executable(test_${test} tests/unit/test_main.cc tests/unit/test_${test}.cc)
