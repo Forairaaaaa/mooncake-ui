@@ -40,7 +40,7 @@
 - **Touch & Control Ergonomics**:
   - Reject out-of-bounds or invalid touch samples as `cancelled` so noise never emits a phantom click at the last valid position.
   - Coalesce 16 ms touch backlogs in order through `GestureRecognizer` / `PageBuilder`, then compose and submit **once** per batch.
-  - Use MooncakeUI v1.11's `RangeResult` commit/cancel edges (e.g. play volume confirmation sound only on valid release) and built-in duplicate L3 `WidgetId` diagnostics when nesting `Card` + `Switch`.
+  - Use MooncakeUI's `RangeResult` commit/cancel edges (e.g. play volume confirmation sound only on valid release) and opt-in duplicate L3 `WidgetId` diagnostics (via `PageContext::seen_id_buffer` / `seen_id_capacity`, stored outside the UI task stack) when nesting `Card` + `Switch`.
 
 ## 4. Board-Specific Gotchas
 
@@ -48,7 +48,7 @@
 - **PPA 128B / 64B Burst Corruption**: Always keep `PPA_DATA_BURST_LENGTH_32` and 16-px alignment on Tab5 / P4 v1. Validate all 4 rotations with odd-sized rects against a full-frame CPU reference (checking pixels *outside* the dirty rect too).
 - **MIPI-DSI Blue-Flash Underruns & Hidden Logs**: PSRAM bandwidth starvation triggers DPI underruns (`can't fetch data from external memory fast enough, underrun happens`), flashing the screen blue. Enabling `CONFIG_SPIRAM_XIP_FROM_PSRAM=y`, `L2 256 KiB / 128 B line`, and 128 B buffer alignment cleared observed blue flashes. Note that IDF DRAM underrun logs print via **UART0 ROM output**, not `vprintf` log hooks or USB Serial/JTAG.
 - **M5GFX `rgb565_2Byte` Trap**: Forgetting `rgb565_nonswapped` swaps colors between M5GFX and P4 DSI / MooncakeUI native RGB565.
-- **Upstream v1.11+ Includes Tab5's Core Fixes**: `DirtyBounds` viewport clipping (`bounds ∩ clip`), RGB565 opaque rounded-rect & TTF hotpaths, `LastTtfDiag()` / `PixelHeightForEm()` (Spec 40), `RangeResult` commit/cancel & duplicate L3 `WidgetId` diagnostics (Spec 41), and 64 B `DirtyTracker` stack frames (Spec 42) are built into MooncakeUI v1.11+—no host library patches are required on current revisions.
+- **Upstream Spec 40–44 Includes Tab5's Core Fixes**: `DirtyBounds` viewport clipping (`bounds ∩ clip`), RGB565 opaque rounded-rect & TTF hotpaths, `LastTtfDiag()` / `PixelHeightForEm()` (Spec 40), `RangeResult` commit/cancel & opt-in duplicate L3 `WidgetId` diagnostics via `PageContext::seen_id_buffer` (Spec 41 + Spec 44), and 64 B `DirtyTracker` stack frames (Spec 42) are built into current MooncakeUI—no host library patches are required.
 
 ## 5. Measured Baseline (Tab5 P4 rev 1.3, ST7123 `1280×720` Landscape, `-O2`, DPI Double-Buffer)
 
