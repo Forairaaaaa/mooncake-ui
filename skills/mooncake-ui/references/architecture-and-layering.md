@@ -52,11 +52,13 @@ MooncakeUI does not dictate your app loop, routing, or state management.
 
 ### Mandatory Concurrency Boundary
 
-**Never poll slow I2C/SPI peripherals, flash filesystems, or network sockets synchronously inside the UI render loop.** Offload touch controllers, encoders, IMUs, audio DSP, and storage I/O to dedicated tasks or DMA interrupts and pass atomic snapshots or bounded queues to the UI thread.
+**Never poll slow I2C/SPI peripherals, flash filesystems, or network sockets synchronously inside the UI render loop.** Offload touch controllers, encoders, IMUs, audio DSP, and storage I/O to dedicated tasks or DMA interrupts and pass timestamped atomic snapshots or bounded queues to the UI thread. On dual-core MCUs (e.g. ESP32-S3), pin the peripheral polling task to the **other** CPU core from the UI task, expire stale touch samples (e.g. older than ~50 ms), and keep a synchronous fallback only if task creation fails.
 
-### Input Coalescing, Idle-Skip & Screen-Off Wake Discipline
+### Input Coalescing, Stack-Scope Hygiene, Idle-Skip & Screen-Off Wake Discipline
 
 - **Coalesce input backlogs without dropping gesture paths**: When multiple pointer samples arrive during a slow frame, feed every queued sample in order into `GestureRecognizer` / `PageBuilder` logic (preserving intermediate points so drags are not lost), but compose and `Present()` **once** at the end of the batch rather than rendering stale intermediate frames.
+- **Clear `next_hits` before every page rebuild**: Always call `next_hits.Clear()` before recording a frame (especially inside scrolled lists or modal menus) so stale pre-scroll hit regions cannot continue receiving taps.
+- **End `PageBuilder` scope before `Compositor::RenderFrame()`**: On MCUs with tight FreeRTOS task stacks (8–10 KiB), wrap `PageBuilder` recording in an inner `{ ... }` block so its stack frame is reclaimed before `Compositor::RenderFrame()` / `DirtyTracker::Compute()` runs.
 - **Skip idle frame building**: When no input arrived, no model snapshot changed, and `!HasActiveAnimations()`, skip `DisplayList` recording and `RenderFrame()` altogether.
 - **Guard screen-off wake gestures**: During sleep/screen-off states, halt UI presents and cut backlight/amp power while keeping touch/key polling active; consume the **entire** first wake gesture inside the protection state machine so releasing a wake tap never clicks an underlying control.
 

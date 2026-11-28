@@ -12,7 +12,12 @@ Keep all board-specific pins, bus initialization, panel commands, and tear-effec
 | **Video-mode RGB / MIPI-DSI panels** (large resolutions, external RAM) | `RenderMode::kDirectBuffer` | Render into the display framebuffer (or double buffer with VSYNC swap). Combine with hardware 2D acceleration (PPA / DMA2D / PXP) when pixel counts are high. |
 | **Quick bring-up / desktop simulation** | `kPartialStrip` or `kDirectBuffer` | Use built-in `M5GfxBackend` (for LovyanGFX/M5GFX), `HeadlessBackend` (CI/CLI), or `WasmBackend` (browser). |
 
-### High-Throughput Async Dual-Strip Pipeline
+### High-Throughput Async Dual-Strip Pipeline vs DMA Staging
+
+Choose the strip/DMA strategy that matches your actual framebuffer ownership:
+
+- **Direct dual internal-SRAM strips (`kPartialStrip`, preferred when no PSRAM framebuffer is needed)**: Render directly into two DMA-capable internal-SRAM strips and stream straight to the SPI/QSPI panel while CPU rasterizes the next strip.
+- **`M5GfxBackend` DMA staging (`kDirectBuffer` + `dma_staging_pixels`)**: Use when the host already renders into a strided PSRAM framebuffer and needs to pack narrow dirty sub-rects into contiguous internal-SRAM bursts for DMA transfer.
 
 `M5GfxBackend` is intentionally conservative (it waits for DMA at `Present()` entry and `EndFrame()`, without TE sync). When targeting smooth high-FPS updates on SPI/QSPI panels, implement a host `IDisplayBackend`:
 

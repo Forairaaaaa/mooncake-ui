@@ -54,7 +54,7 @@ Manual touch or encoder gestures are non-repeatable and hide regressions. For re
    - `commit_interval_us` (actual wall-clock interval between consecutive commits)
    - On video-mode RGB/MIPI-DSI displays: also log panel `scanout` completion rate (Hz) and `work_max` (single-frame peak of UI + compose + copy) alongside the input polling period so you can separate scanout cadence, input sampling rate, and frame-work overrun.
    - `dirty_pixels`, `replayed_pixels`, `present_calls`, `sent_pixels`
-   - `free_internal_sram`, `free_external_ram`
+   - `free_internal_sram`, `free_external_ram`, and task stack high-water mark (e.g. FreeRTOS `uxTaskGetStackHighWaterMark()`) to catch stack-frame regressions on 8–10 KiB UI tasks during library upgrades
    - Optional framebuffer/strip CRC (disable during timing runs or subtract measured CRC overhead)
 3. **Aggregate P50 and P95 by phase**: Parse logs on the host, separating active interaction, inertial coast, and settled idle phases, and excluding cross-phase boundary intervals.
 4. **Run same-binary A/B tests**: Compare candidate optimizations on the same board under identical compiler flags (`-O2`), bus clocks, and input scripts before keeping any complexity.
