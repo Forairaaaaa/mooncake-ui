@@ -1,6 +1,6 @@
 # mooncake-ui architecture overview
 
-`mooncake-ui` is a three-layer progressive C++20 graphics and UI library (MIT License, `-fno-exceptions -fno-rtti`) with zero OS dependencies. It targets embedded devices with color displays, including MCUs (ESP32, ESP32-S3, ESP32-P4, RP2350, STM32H7), Embedded Linux single-board computers (such as Raspberry Pi), and host desktop or browser simulation.
+`mooncake-ui` is an embedded C++20 graphics library (MIT License, `-fno-exceptions -fno-rtti`, zero OS dependencies) centered on a 2D compositing engine (`mcui::render`), with an optional headless interaction core (`mcui::core`) and a lightweight widget kit (`mcui::kit`). It targets color-display MCUs (ESP32, ESP32-S3, ESP32-P4, RP2350, STM32H7), Embedded Linux SBCs (such as Raspberry Pi), and host desktop or browser simulation.
 
 Related documentation:
 
@@ -10,15 +10,15 @@ Related documentation:
 * Build, simulation, and flashing guide: [`docs/DEVELOPMENT.md`](DEVELOPMENT.md)
 * Accepted specification archive: [`docs/specs/archive/`](specs/archive/)
 
-## 1. Core design: a layered library
+## 1. Core design: 2D engine with optional upper layers
 
-`mooncake-ui` ships as three composable libraries rather than a monolithic application framework. Each layer compiles and links on its own, leaving application architecture (bare state machine, Mooncake, MVP, MVVM, or event loop) to the host.
+`mooncake-ui` ships as three independent libraries rather than a monolithic GUI framework, leaving application architecture (state machine, Mooncake, MVP, MVVM, or event loop) to the host.
 
-### Independent layers
+### Layer roles
 
-* Use L1 (`mcui::render`) alone for high-FPS dials, gauges, spectrum analyzers, or custom animations.
-* Add L2 (`mcui::core`) when a screen needs structured gestures, focus navigation, modal stacks, or reactive bindings with a custom visual style.
-* Add L3 (`mcui::kit`) to assemble settings pages, lists, forms, and dialogs declaratively, dropping back to L1/L2 via `CustomCanvas` or `CustomInteractive` for bespoke regions.
+* **L1 (`mcui::render`)**: Standalone 2D compositing renderer and the primary surface for custom visuals and motion — dials, gauges, robot faces, audio visualizations, vector paths, filters, and transitions.
+* **L2 (`mcui::core`)**: Headless interaction and physics core — unified touch, key, and encoder input, gestures, focus rings, modal layer stacks, zero-copy page transitions, spring/inertial motion, and zero-heap `Observable<T>`/`Binding<T>`. Contains no visual styling and no layout tree.
+* **L3 (`mcui::kit`)**: Lightweight, single-pass widget collection for straightforward small-screen settings, lists, and dialogs. It deliberately omits a multi-pass Flexbox/Grid layout engine; when a screen needs complex responsive layout, compute rectangles in the host application and render them through L1/L2.
 
 ### Backend integration without driver lock-in
 
@@ -43,24 +43,24 @@ Dependencies are strictly one-way: **`mcui::kit` -> `mcui::core` -> `mcui::rende
 
 ```text
 +-----------------------------------------------------------------------+
-|  Host Application Architecture (state machine / Mooncake / MVVM)      |
+|  Host Application (state machine / Mooncake / MVP / MVVM)             |
 +-------------------+---------------------------+-----------------------+
-                    | High-FPS dials / visuals  | Custom UI + input     | Declarative pages
+                    | Visuals & motion          | Custom UI + input     | Simple small-screen pages
                     v                           v                       v
 +-----------------------------------------------------------------------+
-|  L3  mcui::kit : Declarative widget kit and replaceable default theme |
-|      - Single-pass PageBuilder (VStack / HStack / ZStack / Card /     |
-|        ScrollView / Spacer) + scoped overrides (WithTheme/WithStyles) |
-|      - 14 widgets + StyleHooks + CustomCanvas / CustomInteractive     |
+|  L3  mcui::kit : Lightweight single-pass widget kit                   |
+|      - PageBuilder (VStack / HStack / ZStack / Card / ScrollView /    |
+|        Spacer), no multi-pass Flex/Grid layout engine                 |
+|      - Built-in widgets + StyleHooks + CustomCanvas/CustomInteractive |
 |      - L3-only KitStateStore (type-erased, O(log N), zero L2 leakage) |
 +-----------------------------------------------------------------------+
                                     | depends on
                                     v
 +-----------------------------------------------------------------------+
-|  L2  mcui::core : Headless interaction & reactive core (zero styling) |
+|  L2  mcui::core : Headless interaction & physics core (no style)      |
 |      - WidgetId / IdStack / HitRegistry / FocusManager (modal filter) |
 |      - Zero-heap LayerStack (nested modal focus restore / outside tap)|
-|      - SnapshotTransition (7 zero-copy page transitions)              |
+|      - SnapshotTransition (zero-copy page transitions)                |
 |      - Unified touch, physical key & encoder input + GestureRecognizer|
 |      - Intrusive zero-heap Observable<T> / Binding<T>                 |
 |      - SpringState / ScrollState / UiStateStore / Headless Behaviors  |
@@ -68,12 +68,12 @@ Dependencies are strictly one-way: **`mcui::kit` -> `mcui::core` -> `mcui::rende
                                     | depends on
                                     v
 +-----------------------------------------------------------------------+
-|  L1  mcui::render : Standalone 2D compositing renderer (no UI types)  |
+|  L1  mcui::render : Core 2D compositing renderer                      |
 |      - DisplayList + O(N) deterministic DirtyTracker + Z-order cull   |
 |      - kDirectBuffer / kPartialStrip (async dual-strip) /             |
 |        RenderToSurface                                                |
 |      - Multi-format Surface / SDF AA / transform stack / Alpha8 mask  |
-|      - 7 optional extensions (Vector / Effects / TTF / QOI/PNG/JPG/GIF|
+|      - Optional extensions (Vector / Effects / TTF / QOI/PNG/JPG/GIF) |
 +-----------------------------------------------------------------------+
                       | BeginFrame / WaitSurfaceReady / Present / EndFrame
                       v
@@ -87,9 +87,9 @@ Dependencies are strictly one-way: **`mcui::kit` -> `mcui::core` -> `mcui::rende
 
 ### Layer selection rules
 
-* Use L1 (`mcui::render`) only for high-FPS dials, custom animations, audio spectra, splash screens, and fully bespoke visuals.
-* Use L2 + L1 (`mcui::core` + `mcui::render`) when a screen needs gestures, focus rings, inertial scrolling, modal stacks, or reactive bindings with completely custom rendering.
-* Use L3 (`mcui::kit`) for settings pages, lists, forms, dialogs, and multi-page applications, dropping into `CustomCanvas` or `CustomInteractive` for local high-FPS or custom sub-regions.
+* Use **L1 (`mcui::render`)** for high-FPS dials, robot expressions, custom animations, audio spectra, splash screens, and bespoke visual surfaces.
+* Use **L2 + L1 (`mcui::core` + `mcui::render`)** when a custom-rendered screen needs gestures, rotary or key focus rings, inertial scrolling, modal stacks, or reactive bindings.
+* Use **L3 (`mcui::kit`)** for straightforward fixed-size settings, lists, and confirmation dialogs, dropping back to `CustomCanvas` or `CustomInteractive` for custom regions.
 
 ## 3. Layer boundaries and modules
 
@@ -113,7 +113,7 @@ See [`docs/L1_ARCHITECTURE.md`](L1_ARCHITECTURE.md) for the full 6D pipeline, tr
 
 ### 3.3 L3: `mcui::kit`
 
-`mcui::kit` composes L1 and L2 into a themeable declarative UI layer without bypassing lower public APIs or pushing L3 state into L2:
+`mcui::kit` composes L1 and L2 into a lightweight widget kit for fixed-size small-screen pages without adding a multi-pass layout engine, bypassing lower public APIs, or pushing L3 state into L2:
 
 * Declarative layout and scopes (`builder.h`): single-pass `PageBuilder` (`VStack`, `HStack`, `ZStack`, `Card`, `ScrollView` with opt-in `ScrollViewProps::immediate_focus_reveal` zero-side-effect measurement pre-pass to eliminate 1-frame focus reveal lag, `Spacer`), `min_z_layer` modal isolation, RAII scoped overrides (`WithTheme`, `WithStyles`, `WithAlphaMask`, `WithAccent`, `WithRadius`, `WithMotion`), `PageContext::frame_arena` RAII forwarding to `Canvas`, zero-heap `PageDiagnostics`, and `CustomCanvas` / `CustomInteractive` escape hatches.
 * Widgets and state (`roller.h`, `number_flow.h`, `state_store.h`): 14 built-in widgets (`Label`, `Image`, `Backdrop`, `Divider`, `ProgressBar`, `ProgressArc`, `Icon`, `ListItem`, `Button`, `SegmentedControl`, `Switch`, `Slider`, `Roller`, `NumberFlow`). `KitStateStore` uses `KitStateOps` type erasure with a `WidgetId`-sorted array (O(log N) binary search, order-preserving `PruneStale`, failure rollback, and reentrancy guards) for both built-in and custom widget states, while `Roller` and `NumberFlow` live in dedicated translation units with their `KitStateStore` wrappers for link-time stripping.

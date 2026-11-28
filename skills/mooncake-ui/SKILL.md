@@ -1,6 +1,6 @@
 ---
 name: mooncake-ui
-description: Design, architect, build, simulate, and optimize embedded C++20 graphics and UI applications with MooncakeUI (mcui::render, mcui::core, mcui::kit). Use when building interfaces for embedded color displays (smart home panels, industrial HMIs, instruments, audio gear, handhelds, desktop robots, wearables) on MCUs (ESP32, STM32, RP2350) or Embedded Linux / SBCs (such as Raspberry Pi); integrating LovyanGFX/M5GFX/esp_lcd or Linux fbdev/DRM/SDL backends; migrating from LVGL; optimizing SRAM/PSRAM/DMA performance; setting up Headless/WASM simulation; or designing intentional, non-slop embedded UI and motion.
+description: Design, architect, build, simulate, and optimize embedded C++20 graphics and UI applications with MooncakeUI (mcui::render, mcui::core, mcui::kit). Use when building interfaces for embedded color displays (desktop robots, rotary displays, portable instruments, audio gear, handhelds, wearables) on MCUs (ESP32, STM32, RP2350) or Embedded Linux / SBCs (such as Raspberry Pi); integrating LovyanGFX/M5GFX/esp_lcd or Linux fbdev/DRM/SDL backends; optimizing SRAM/PSRAM/DMA performance; setting up Headless/WASM simulation; or crafting intentional embedded visuals and motion.
 license: MIT
 ---
 
@@ -10,11 +10,11 @@ Build fast, expressive, hardware-grade embedded C++20 interfaces on `mooncake-ui
 
 ## Core Mental Model
 
-MooncakeUI is a **progressive 3-layer library**, not a monolithic GUI framework:
+MooncakeUI is centered on a 2D compositing engine with two optional upper layers:
 
-- **L1 (`mcui::render`)**: Standalone 2D compositing renderer with zero UI concepts. Use alone for instruments, waveforms, dials, vector/GIF animations, camera overlays, and high-FPS bespoke visuals.
-- **L2 (`mcui::core`)**: Zero-style interaction and reactive core (`WidgetId`, `Observable<T>`, `Binding<T>`, `GestureRecognizer`, `HitRegistry`, `FocusManager`, `LayerStack`, `SpringState`, `ScrollState`, `SnapshotTransition`, headless behaviors). Combine L2 + L1 when interaction is structured but visual identity is completely custom.
-- **L3 (`mcui::kit`)**: Single-pass declarative `PageBuilder` (`VStack`/`HStack`/`ZStack`/`Card`/`ScrollView`), 14 widgets, `StyleHooks`, replaceable `Theme`, and `CustomCanvas`/`CustomInteractive` escape hatches back to L1/L2.
+- **L1 (`mcui::render`)**: Standalone 2D compositing renderer with zero UI concepts. Primary surface for custom visuals and motion — robot faces, instruments, waveforms, dials, vector/GIF animations, and camera overlays.
+- **L2 (`mcui::core`)**: Zero-style, zero-layout-tree interaction and physics core (`WidgetId`, `Observable<T>`, `Binding<T>`, `GestureRecognizer`, `HitRegistry`, `FocusManager`, `LayerStack`, `SpringState`, `ScrollState`, `SnapshotTransition`, headless behaviors). Pair L2 + L1 when interaction is structured and visuals are custom.
+- **L3 (`mcui::kit`)**: Single-pass `PageBuilder` (`VStack`/`HStack`/`ZStack`/`Card`/`ScrollView`), built-in widgets, `StyleHooks`, `KitStateStore`, and `CustomCanvas`/`CustomInteractive` escape hatches. Use for routine fixed-size settings, lists, and dialogs; compute complex multi-pass layouts in the host app and render through L1/L2.
 
 Dependencies are strictly one-way (`L3 -> L2 -> L1 -> IDisplayBackend`). Targets C++20 with `-fno-exceptions -fno-rtti`. L1 and L2 hot paths perform zero implicit heap allocation.
 
@@ -34,11 +34,11 @@ Read [references/hardware-and-acceleration.md](references/hardware-and-accelerat
 
 ### Phase 2: Decompose by Layer & Host Architecture
 
-Choose the lightest layer per screen or sub-region instead of forcing one layer everywhere:
+Choose the lightest layer per screen or sub-region, starting from **L1** or **L2 + L1** for custom visual screens:
 
-- Bespoke high-FPS visuals, live plots, gauges, animated characters -> **L1**.
-- Custom-skinned interactive screens needing gestures, focus rings, or modal stacks -> **L2 + L1**.
-- Standard lists, settings, forms, dialogs, pickers -> **L3** (dropping to `CustomCanvas` / `CustomInteractive` for specialized sub-regions).
+- Robot faces, live plots, gauges, dials, custom animations -> **L1**.
+- Custom-skinned interactive screens needing gestures, rotary/key focus rings, inertial scroll, or modal stacks -> **L2 + L1**.
+- Routine fixed-size settings, lists, and confirmation dialogs -> **L3** (drop to `CustomCanvas` / `CustomInteractive` for custom sub-regions).
 - Keep application architecture (state machine, MVP, MVVM, event-driven controller) outside MooncakeUI; decouple slow peripheral polling (I2C/SPI sensors, network, storage) into background tasks publishing snapshots.
 
 Read [references/architecture-and-layering.md](references/architecture-and-layering.md).
@@ -87,10 +87,12 @@ Before writing any C++ includes, type names, enum values, or method signatures, 
 ## Non-Negotiable API & Runtime Gotchas
 
 - **Exact header & symbol hygiene**: Public headers live under `#include "mooncake_ui/<render|core|kit>/<name>.h"` (never `mcui/...hpp`). Verify exact names in `references/api/` before coding: `IDisplayBackend::Present(const Rect&, const Surface&)` (not `PresentStrip`), `Color::FromHex` / `Color::FromRgb` (not `FromRgb888`), `mcui::core::HashId("name")` (not `WidgetId::FromLiteral`), `CodecStatus::kScratchExhausted` (not `kOutOfMemory`), and spring-driven `TransitionConfig::spring` (no `duration_ms` field).
-- **Verify the real display pipeline**: `RenderMode::kPartialStrip` alone does not guarantee async DMA or zero intermediate framebuffer copies. Inspect the underlying panel driver first.
-- **`Canvas::PushTransform` scope**: Transforms affect `BlitSurface`, `BlitSubSurface`, `BlitTransform`, `BlitNineSlice`, `AlphaMaskTransform`, `FillPath`/`StrokePath`, and `CustomPixelPass` bounds. Core primitives (`FillRect`, `RoundRect`, `Line`, `Arc`, `Text`, `Blit`, `AlphaMask`, clip rects, `AlphaMaskDesc::origin`) stay in screen space.
-- **`Canvas::Text` 24-byte inline cap**: Use `DrawBitmapTextLayout` or L3 `Label` for longer, aligned, wrapped, or ellipsized strings.
-- **`FrameArena` lifetime**: Reset `FrameArena` only after the frame's final `RenderFrame` / `RenderToSurface` returns.
+- **Verify the real display pipeline**: `RenderMode::kPartialStrip` alone does not guarantee async DMA or zero intermediate framebuffer copies. Inspect the underlying panel driver first; in `kDirectBuffer` on `M5GfxBackend`, supply `dma_staging_pixels` (and optional `dma_staging_pixels_alt`) to burst strided narrow dirty rects over async DMA.
+- **`Canvas::PushTransform` scope**: Full affine transforms apply to `BlitSurface`, `BlitSubSurface`, `BlitTransform`, `BlitNineSlice`, `AlphaMaskTransform`, `FillPath`/`StrokePath`, and `CustomPixelPass` bounds. Pure integer translations also apply automatically to the 8 core primitives (`FillRect`, `RoundRect`, `Line`, `Arc`, `Text`, `TextTtf`/`TextTtfN`, `Blit`, `AlphaMask` and non-empty `dirty_hint`). Calling those 8 primitives under a non-translation affine transform leaves them untransformed and increments `Canvas::IgnoredTransformCount()` (surfaced in `ExportStatsJson` as `ignored_transform_cmds`). Clip rects and `AlphaMaskDesc::origin` stay in screen space.
+- **`Canvas::Text` & `FrameArena` ownership**: Bind an optional `FrameArena*` (`Canvas(..., arena)` / `PageContext::frame_arena`) to store `Text` strings longer than 24 bytes and deep-copy `TextTtf`/`TextTtfN` strings safely without dangling stack pointers. Without an arena, `Canvas::Text` truncates at a UTF-8 codepoint boundary and increments `Canvas::TruncatedTextCount()`. Use `DrawBitmapTextLayout` or L3 `Label` for wrapped, aligned, or ellipsized text.
+- **`FrameArena` lifetime**: Reset `FrameArena` only after the frame's final `RenderFrame` / `RenderFrameSwap` / `RenderToSurface` returns.
+- **TTF overflow policy**: `SoftwareRasterizer` defaults to `TtfOverflowPolicy::kSkipGlyph` (skipping individual overflow glyphs and recording `LastTtfDroppedGlyphs()` instead of failing the whole frame); opt into `kStrictFail` when strict all-or-nothing preflight is required.
+- **O(N) display lists & Ping-Pong swap**: Use `StaticDisplayList<N>` (or supply an index table sized via `DisplayList::RecommendedIndexCapacity(N)`) and `Compositor::RenderFrameSwap(curr)` for O(1) ID lookup and zero per-frame history `memmove`.
 - **In-place surface mutations**: Increment `content_version` (or call `OwnedSurface::MarkDirty()`) whenever mutating pixels inside an existing `SurfaceView`.
 - **Gesture output slots**: Supply at least 2 slots to `GestureRecognizer::ProcessPointer` (`DragStart` + `DragMove` or `DragEnd` + `Swipe` can emit together).
 - **Streaming image sizing**: Call zero-scratch `ProbePngHeader` / `ProbeJpegHeader` to read dimensions before allocating decode scratch, then reopen or `seek(0)` before decoding.

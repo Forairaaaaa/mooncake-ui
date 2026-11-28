@@ -4,7 +4,7 @@
 
 ## 1. 项目定位与工作流（Spec-Driven）
 
-* **项目定位**：`mooncake-ui` 是 MIT 协议的嵌入式 C++20 三层渐进式图形与 UI 库（`mcui::render` → `mcui::core` → `mcui::kit`），不绑架宿主应用架构，不替代底层 GFX 库的板级生态位。
+* **项目定位**：`mooncake-ui` 是 MIT 协议的嵌入式 C++20 图形库，以 2D 合成渲染引擎（`mcui::render`）为核心，附带无样式交互骨架（`mcui::core`）与面向固定小屏常规页面的轻量控件层（`mcui::kit`），不绑架宿主应用架构，不替代底层 GFX 库的板级生态位。
 * **角色与流程**：
   1. 编码前必须先完整阅读 `docs/SPEC_PROTOCOL.md`、`docs/ARCHITECTURE.md`、以及当前任务对应的 `docs/specs/<spec>.md`（涉及 L3 默认主题样式或示例时须同时阅读 `docs/L3_DEFAULT_THEME.md`）。
   2. 严格按 `docs/SPEC_PROTOCOL.md` 的角色边界、熔断上报（`[SPEC_BLOCKER]`）与交付报告（`[HANDOFF]`）契约执行；严格按 Spec 实现公开 API、数据结构、约束边界与验收项，**禁止擅自新增 Spec 之外的公开接口、跨层依赖或第三方库**。
@@ -18,15 +18,15 @@
 | 层级 | Target | 职责边界 | 禁止事项 |
 | :--- | :--- | :--- | :--- |
 | **L1 渲染层** | `mcui::render` | `DisplayList`、帧间脏区 Diff/合并/对齐、双缓冲渲染模式、圆屏裁剪、资源缓存、`IDisplayBackend` | 严禁出现 `Widget`、事件、手势、`Observable` 等任何 UI 概念 |
-| **L2 骨架层** | `mcui::core` | `WidgetId`、输入与手势路由、零堆分配 `Observable<T>`、动画/滚动状态槽、图层栈与快照转场 | 严禁硬编码具体视觉皮肤或绑定特定应用架构（如强制 MVVM） |
-| **L3 UI 层** | `mcui::kit` | 基于 L1+L2 组合的可换肤控件、声明式页面构建器、`CustomCanvas` 降层逃生舱及 L3 专属复杂组件状态/配置 | 严禁绕过 L1/L2 公共接口访问下层私有实现；严禁为单一 L3 组件向 L2 渗透或膨胀 `mcui::core` |
+| **L2 骨架层** | `mcui::core` | `WidgetId`、输入与手势路由、零堆分配 `Observable<T>`、动画/滚动状态槽、图层栈与快照转场（不含布局树） | 严禁硬编码具体视觉皮肤、内置布局树或绑定特定应用架构（如强制 MVVM） |
+| **L3 控件层** | `mcui::kit` | 面向固定小屏常规页面的单遍 `PageBuilder`、基础控件、`StyleHooks`、`CustomCanvas`/`CustomInteractive` 逃生舱及 `KitStateStore` | 严禁绕过 L1/L2 公共接口访问下层私有实现；严禁为单一 L3 组件向 L2 渗透；严禁向 L3 引入多遍 Flexbox/Grid 布局引擎 |
 | **后端层** | `backends/` | 仅保留通用生态后端（`m5gfx/`）与双轨仿真后端（`headless/`、`wasm/`） | 严禁在仓库内写入具体板卡/总线的 MCU 硬件驱动（如 `esp_lcd_qspi`） |
 
 ### 选层决策规则
 
-* 高频表盘、自定义动效、极简画面 → 仅使用 **L1（`mcui::render`）**。
-* 需要自定义交互/手势/焦点/响应式绑定但外观完全定制 → 使用 **L2 + L1**。
-* 常规设置页、列表、弹窗、多页应用 → 使用 **L3（`mcui::kit`）**，局部高频自定义区域用 `CustomCanvas` 降回 L1。
+* 高频表盘、机器人表情与动效、音频可视化、自定义视觉 → 使用 **L1（`mcui::render`）**。
+* 需要手势、旋钮/按键焦点环、惯性滚动、模态栈或响应式绑定且视觉定制 → 使用 **L2 + L1**（若需要复杂多遍自适应布局，在应用层计算矩形后交由 L1/L2 渲染）。
+* 固定小屏下的常规设置页、列表与确认弹窗 → 使用 **L3（`mcui::kit`）**，局部高频自定义区域用 `CustomCanvas` / `CustomInteractive` 降回 L1/L2。
 
 ## 3. 代码风格与克制注释规范（CRITICAL）
 

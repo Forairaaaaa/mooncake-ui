@@ -8,10 +8,10 @@ Do not force an entire product into one layer. Mix layers across screens — and
 
 | Feature / Region Category | Best Layer | Rationale |
 | :--- | :--- | :--- |
-| Live oscilloscopes, audio spectrums, analog gauges, camera HUDs, animated faces/mascots, boot logos | **L1 (`mcui::render`)** | Full control over `DrawId` granularity, offscreen baking, transforms, and zero widget overhead. |
-| Bespoke launchers, media players, radial menus, photo viewers with gesture navigation | **L2 + L1** | Reuses `GestureRecognizer`, `FocusManager`, `LayerStack`, `SpringState`, `ScrollState`, and `SnapshotTransition` while keeping 100% custom visuals. |
-| Settings screens, device onboarding, Wi-Fi/BLE forms, alarm/schedule lists, confirmation modals | **L3 (`mcui::kit`)** | Single-pass `PageBuilder` layout, built-in `ScrollView`, focus auto-scroll, `Roller`, `NumberFlow`, and `StyleHooks` theming. |
-| Structured L3 page with one high-FPS plot, live gauge, or custom interactive control | **L3 + `CustomCanvas` / `CustomInteractive`** | Preserves declarative layout and focus navigation while giving the hot region a clipped, z-layered L1/L2 sandbox. |
+| Live oscilloscopes, audio spectrums, analog gauges, camera HUDs, animated robot faces/mascots, boot logos | **L1 (`mcui::render`)** | Full control over `DrawId` granularity, offscreen baking, transforms, and zero widget overhead. |
+| Bespoke launchers, rotary menus, media players, portable instruments with gesture/encoder navigation | **L2 + L1** | Reuses `GestureRecognizer`, `FocusManager`, `LayerStack`, `SpringState`, `ScrollState`, and `SnapshotTransition` while keeping custom visuals. |
+| Simple fixed-size settings screens, Wi-Fi/BLE lists, alarm/schedule lists, confirmation modals | **L3 (`mcui::kit`)** | Single-pass `PageBuilder`, `ScrollView` (with optional `immediate_focus_reveal`), `Roller`, `NumberFlow`, and `StyleHooks`. |
+| Simple L3 page with one high-FPS plot, live gauge, or custom interactive control | **L3 + `CustomCanvas` / `CustomInteractive`** | Preserves declarative layout and focus navigation while giving the hot region a clipped, z-layered L1/L2 sandbox. |
 
 ### Anti-Patterns to Avoid
 
@@ -41,8 +41,8 @@ MooncakeUI does not dictate your app loop, routing, or state management.
 
 ### Choosing a Host Pattern
 
-- **State Machine / Screen Controller**: Ideal for appliances, instruments, and wearables with discrete modes. Each screen owns its state struct and exposes `OnInput(...)`, `Update(dt_ms)`, and `Render(Canvas& / PageContext&)`.
-- **MVP (Model-View-Presenter)**: Ideal for multi-page industrial HMIs or testable desktop-simulated UIs.
+- **State Machine / Screen Controller**: Ideal for desktop robots, instruments, audio gear, and wearables with discrete modes. Each screen owns its state struct and exposes `OnInput(...)`, `Update(dt_ms)`, and `Render(Canvas& / PageContext&)`.
+- **MVP (Model-View-Presenter)**: Ideal for multi-page instruments, handheld controllers, or testable desktop-simulated UIs.
   - **View** is a pure render function taking `const ViewModel&` and returning user intents (clicked IDs, changed values).
   - **Presenter** translates intents into hardware/service calls and updates state.
 - **MVVM (Model-View-ViewModel)**: Ideal for reactive settings panels and smart-home controls.

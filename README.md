@@ -2,62 +2,89 @@ English | [中文](README.zh-CN.md)
 
 # MooncakeUI
 
-An AI-native, agent-ready C++20 graphics and UI toolkit for embedded systems.
+An Agent-native C++20 graphics engine and UI development toolkit for embedded devices.
 
-## Explore with an AI agent
+## Agent-native Development Experience
 
-### TL;DR
+From architecture comprehension and technical evaluation to UI implementation and simulation, MooncakeUI ships agent-oriented documentation and engineering skills so AI agents understand the library accurately and participate in the full embedded UI workflow.
 
-```text
-Read:
-https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
+### Quick Overview
 
-In under 200 words, explain what MooncakeUI is, how its layered architecture
-is organized, and when to use each layer. Use only what the document says,
-and say so when something is not covered.
-```
-
-*Paste into any AI agent that can read URLs.*
-
-### Evaluate on your project
+Paste the prompt below into any AI agent that can read URLs to evaluate the library's design trade-offs, practical value, and boundaries.
 
 ```text
-Read:
+Read the following MooncakeUI documents:
+
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
+- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/skills/mooncake-ui/SKILL.md
 
-Inspect this project's display driver, memory budget, and UI screens.
-Identify the top 3 places where MooncakeUI would simplify the code or reduce
-overhead, recommend the right layer combination for each, and sketch the
-simplest screen in your reply using only documented APIs.
-Do not modify any project files.
+From an embedded developer's perspective, briefly explain:
+
+- **Core positioning**: What it is and what problem it solves.
+- **Layered architecture**: Each layer's responsibilities and best-fit scenarios.
+- **Design value**: How it balances rendering efficiency, visual freedom, and resource control.
+- **Agent-native**: How it supports a closed loop across design, implementation, and simulator verification.
+- **Boundaries**: When it is worth adopting and when it is not a good fit.
+
+End with one short paragraph giving an overall assessment that distills MooncakeUI's core differentiating value instead of repeating the points above.
+
+Use 1-2 sentences per bullet, and keep the entire response under 250 words.
+
+Focus on design trade-offs and practical engineering value; do not list APIs or implementation details. Read only the files above without crawling the repo or source code, and do not speculate on undocumented capabilities.
 ```
 
-*Paste into a coding agent open in your repo.*
+### Evaluate on Your Existing Project
 
-### Install the bundled skill
+Paste the prompt below into a coding agent with access to your repository to assess MooncakeUI's integration value and adoption path under real engineering constraints.
 
-Install [`mooncake-ui`](skills/mooncake-ui/SKILL.md) to equip coding agents with MooncakeUI's end-to-end embedded UI workflow — hardware and memory budgeting, layering, visual/motion craft, exact APIs, simulation, and performance tuning:
+```text
+Read the following MooncakeUI documents:
+
+- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
+- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
+- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/skills/mooncake-ui/SKILL.md
+
+Based on this project's hardware platform, display driver, resource constraints, and current UI implementation, provide a concise integration assessment:
+
+- **Project fit**: How well MooncakeUI matches this project's requirements.
+- **Integration opportunities**: Recommend at most 2 specific modules, covering current issues, recommended layers, and expected gains.
+- **Adoption path**: Outline the minimal viable integration path.
+- **Engineering risks**: Highlight the most critical resource constraints and migration risks.
+
+End with one short paragraph giving an overall recommendation: whether it is worth adopting, the primary decision basis, and the most valuable next step. If the gains are unclear, state directly that adoption is not recommended or requires further validation.
+
+Keep the entire response under 300 words. Do not recap the library overview, do not output full migration code, and do not modify any project files.
+
+Consult specific API or reference docs only when necessary — do not perform a full scan. Do not force a recommendation, and do not invent APIs or performance numbers.
+```
+
+### Install the Agent Skill for Production Workflows
+
+Install the bundled [`mooncake-ui`](skills/mooncake-ui/SKILL.md) skill to equip coding agents with MooncakeUI's end-to-end engineering workflow — hardware and memory budgeting, layer selection, visual and motion implementation, exact API usage, simulator verification, and performance tuning.
 
 ```sh
 npx skills add Forairaaaaa/mooncake-ui --skill mooncake-ui
 ```
 
+This lets agents move beyond code generation to design, implement, verify, and iterate under explicit engineering constraints.
+
 ## Highlights
 
-* **Three independent layers**: Use the rendering layer, interaction core, or declarative widget kit independently without locking into a host app architecture; zero implicit heap allocation on hot paths avoids both raw GFX boilerplate and heavy framework overhead.
-* **2D compositing renderer**: Built-in automatic dirty-rect diffing, full-frame and async dual-strip DMA scheduling, SDF anti-aliasing, multiline text layout, nine-slice scaling, and general alpha masking.
-* **Opt-in extensions**: Vector paths, blur and shadow filters, runtime TTF, and image/GIF codecs are off by default and only compiled in when enabled.
-* **Multi-input interaction and motion physics**: Unified touch, physical key, and rotary encoder focus navigation with a modal layer stack, page transitions, reactive bindings, and spring/inertial motion.
-* **Zero-fork extensibility**: Pairs with LovyanGFX, SDL, or any custom display backend, exposing hardware 2D acceleration hooks, style overrides, and lower-layer escape hatches.
-* **Host simulation and diagnostics**: Zero-dependency headless simulator exporting rendered PNGs, dirty-rect overlays, and JSON diagnostics alongside a browser WASM workbench for off-device verification and tuning.
-* **Agent-ready skills**: Ships with the cross-agent [`mooncake-ui`](skills/mooncake-ui/SKILL.md) skill covering hardware/accelerator integration, layer selection, performance tuning, rendering techniques, simulation, and visual review workflows with third-party skills like `$impeccable`.
-* **Multi-ecosystem and permissive licensing**: Supports CMake, ESP-IDF, and PlatformIO under permissive open-source licenses across the library and bundled dependencies.
+Built on fast 2D compositing with flexible visual and motion customization, pairing an Agent-native workflow with a closed-loop simulator for bespoke embedded UI design and development.
+
+* **Fast 2D compositing engine (`mcui::render`)**: Supports O(N) automatic dirty-rect diffing, O(1) Ping-Pong display-list swapping, and full-frame, narrow-rect DMA staging, and async dual-strip scheduling. Includes SDF anti-aliasing, multiline text layout, nine-slice scaling, and `Alpha8` masking with zero implicit heap allocation on hot paths.
+* **Opt-in rendering extensions**: Provides vector paths, blur and shadow filters, runtime TTF rendering (with lazy validation and per-glyph overflow skip), and QOI / PNG / JPEG / GIF decoding. All extensions default to `OFF` and compile in only when enabled to keep resource usage controlled.
+* **Style-agnostic interaction core (`mcui::core`)**: Unifies touch, physical key, and rotary encoder focus navigation, with a modal layer stack, zero-copy snapshot transitions, zero-heap reactive bindings, and spring and inertial physics. Imposes no visual styles and no layout tree, leaving visual design unconstrained.
+* **Lightweight widget kit (`mcui::kit`)**: Provides a single-pass `PageBuilder` and common widgets to simplify settings pages, lists, and dialogs on fixed-size small screens. Avoids a heavy multi-pass layout engine while exposing lower L1/L2 layers through `CustomCanvas` and `CustomInteractive`.
+* **Pluggable display backends and open hooks**: Supports LovyanGFX, M5GFX, SDL, and custom display backends, exposing `IRasterizer::FinishSurface` for 2D hardware synchronization and `StyleHooks` for custom draw overrides.
+* **Cross-platform simulation and observability**: Ships a zero-dependency `HeadlessBackend` and a browser-based `WasmBackend` workbench exporting rendered PNGs, dirty-rect overlays, and JSON stats. Explicit diagnostic counters (`TruncatedTextCount`, `IgnoredTransformCount`, `LastTtfDroppedGlyphs`, `FrameStats`) support a tight build-verify-iterate loop.
+* **Multi-ecosystem integration and permissive licensing**: Works with CMake, ESP-IDF, and PlatformIO under MIT and compatible permissive open-source licenses across the library and bundled dependencies.
 
 ## Documentation
 
-* [API Reference Index](docs/api/index.md) — Public C++20 API reference for L1 / L2 / L3 and backends
-* [Architecture Overview](docs/ARCHITECTURE.md) — Three-layer boundaries and repository structure
+* [API Reference Index](docs/api/index.md) — Public C++20 API reference for L1, L2, L3, and backends
+* [Architecture Overview](docs/ARCHITECTURE.md) — Layer responsibilities, boundaries, and repository structure
 * [L1 Render Engine Reference](docs/L1_ARCHITECTURE.md) — Rendering pipeline, memory model, and hardware acceleration hook
 * [L3 Default Theme Guide](docs/L3_DEFAULT_THEME.md) — Design tokens and widget geometry for the `mcui::kit` default skin
 * [Development & Simulation Guide](docs/DEVELOPMENT.md) — Headless CLI, WASM workbench, Docker builds, and device flashing
