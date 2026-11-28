@@ -30,7 +30,7 @@ Before designing layouts, map the real target hardware:
 2. **Input Modalities**: Touch, rotary encoder, physical keys, or mixed navigation (which determines focus-ring design and key/encoder bindings).
 3. **Memory & Acceleration**: Internal SRAM vs external PSRAM/SDRAM bandwidth, and whether a 2D accelerator (PPA, DMA2D, PXP) or CPU SIMD is available.
 
-Read [references/hardware-and-acceleration.md](references/hardware-and-acceleration.md) for backend architecture, memory domain partitioning, and zero-fork `IRasterizer::FinishSurface` acceleration.
+Read [references/hardware-and-acceleration.md](references/hardware-and-acceleration.md) for backend architecture, memory domain partitioning, and zero-fork 2D acceleration (`IBlitFillAccelerator` and `IRasterizer::FinishSurface`).
 
 ### Phase 2: Decompose by Layer & Host Architecture
 
