@@ -237,6 +237,35 @@ bool ClearsZeroMask(BlendMode blend) {
   return blend == BlendMode::kSrc;
 }
 
+struct ClipEdges {
+  int left;
+  int top;
+  int right;
+  int bottom;
+
+  ClipEdges Intersect(int x0, int y0, int x1, int y1) const {
+    return {std::max(left, x0), std::max(top, y0), std::min(right, x1), std::min(bottom, y1)};
+  }
+
+  bool Empty() const { return left >= right || top >= bottom; }
+
+  bool FitsRect() const {
+    constexpr int kMin = std::numeric_limits<int16_t>::min();
+    constexpr int kMax = std::numeric_limits<int16_t>::max();
+    return left >= kMin && top >= kMin && right <= kMax && bottom <= kMax;
+  }
+
+  Rect ToRect() const {
+    return {static_cast<int16_t>(left), static_cast<int16_t>(top),
+            static_cast<int16_t>(right - left), static_cast<int16_t>(bottom - top)};
+  }
+};
+
+ClipEdges ClipToTarget(const Rect& clip, const Surface& target, Point origin) {
+  return ClipEdges{clip.x, clip.y, clip.x + clip.width, clip.y + clip.height}.Intersect(
+      origin.x, origin.y, origin.x + target.width, origin.y + target.height);
+}
+
 template <bool Legacy>
 struct RasterArea {
   const Surface& target;
@@ -459,13 +488,27 @@ Color RoundRectColor(Color fill, Color border, int outer_coverage, int inner_cov
                         static_cast<uint8_t>(alpha));
 }
 
-template <bool Legacy>
+struct RoundRectGeometry {
+  explicit RoundRectGeometry(const DrawCmd& cmd)
+      : width(cmd.bounds.width),
+        height(cmd.bounds.height),
+        radius(std::clamp<int>(cmd.payload.round_rect.radius, 0, std::min(width, height) / 2)),
+        border(std::max<int>(cmd.payload.round_rect.border_width, 0)) {}
+
+  bool HasInterior() const { return width > 2 * border && height > 2 * border; }
+  int MiddleInset() const { return std::max(radius, border); }
+
+  int width;
+  int height;
+  int radius;
+  int border;
+};
+
+template <bool SkipMiddleFill = false, bool Legacy>
 void DrawRoundRect(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
-  const int width = cmd.bounds.width;
-  const int height = cmd.bounds.height;
+  const RoundRectGeometry geometry(cmd);
+  const auto& [width, height, radius, border] = geometry;
   const auto& shape = cmd.payload.round_rect;
-  const int radius = std::clamp<int>(shape.radius, 0, std::min(width, height) / 2);
-  const int border = std::max<int>(shape.border_width, 0);
   if (radius == 0 && border == 0 && cmd.color.a == 255) {
     Fill(area, cmd.color);
     return;
@@ -474,10 +517,10 @@ void DrawRoundRect(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
   const RoundedRect outer{width * 0.5f, height * 0.5f, static_cast<float>(radius)};
   const RoundedRect inner{outer.half_width - border, outer.half_height - border,
                           static_cast<float>(std::max(0, radius - border))};
-  const bool has_interior = inner.half_width > 0.0f && inner.half_height > 0.0f;
+  const bool has_interior = geometry.HasInterior();
   const float center_x = cmd.bounds.x + outer.half_width;
   const float center_y = cmd.bounds.y + outer.half_height;
-  const int middle_inset = std::max(radius, border);
+  const int middle_inset = geometry.MiddleInset();
 
   area.VisitRows([&](auto* pixels, int first, int last, int y) {
     const int row = y - cmd.bounds.y;
@@ -486,7 +529,10 @@ void DrawRoundRect(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
       const int fill_first = std::clamp(cmd.bounds.x + border, first, last);
       const int fill_last = std::clamp(cmd.bounds.x + width - border, first, last);
       area.PaintRow(pixels, first, fill_first, y, shape.border_color);
-      area.PaintRow(area.Advance(pixels, fill_first - first), fill_first, fill_last, y, cmd.color);
+      if constexpr (!SkipMiddleFill) {
+        area.PaintRow(area.Advance(pixels, fill_first - first), fill_first, fill_last, y,
+                      cmd.color);
+      }
       area.PaintRow(area.Advance(pixels, fill_last - first), fill_last, last, y,
                     shape.border_color);
       return;
@@ -557,6 +603,54 @@ void DrawRoundRect(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
                                    std::min(coverage, inner_coverage)));
     }
   });
+}
+
+template <bool Legacy>
+void DrawRoundRectWithAccelerator(const RasterArea<Legacy>& area, const DrawCmd& cmd,
+                                  const Rect& middle, IBlitFillAccelerator& accelerator) {
+  DrawRoundRect<true>(area, cmd);
+  if (!accelerator.TryFillRect(area.target, area.origin, middle, cmd.color, cmd.blend_mode)) {
+    auto middle_area = area;
+    middle_area.clip = middle;
+    Fill(middle_area, cmd.color);
+  }
+}
+
+bool TryDrawRoundRect(IBlitFillAccelerator& accelerator, const Surface& target,
+                      const Point& origin, const ClipEdges& clip, const DrawCmd& cmd) {
+  if (cmd.color.a != 255) {
+    return false;
+  }
+  const Rect effective_clip = clip.ToRect();
+  const RoundRectGeometry geometry(cmd);
+  if (geometry.radius == 0 && geometry.border == 0) {
+    return accelerator.TryFillRect(target, origin, effective_clip, cmd.color, cmd.blend_mode);
+  }
+  if (!geometry.HasInterior()) {
+    return false;
+  }
+
+  const int x = cmd.bounds.x;
+  const int y = cmd.bounds.y;
+  const int inset = geometry.MiddleInset();
+  const int border = geometry.border;
+  const ClipEdges middle = clip.Intersect(x + border, y + inset, x + geometry.width - border,
+                                           y + geometry.height - inset);
+  if (middle.Empty() || !middle.FitsRect()) {
+    return false;
+  }
+
+  const Rect mid_rect = middle.ToRect();
+  accelerator.FinishSurface(target);
+  if (BytesPerPixel(target.format) == 2 && cmd.blend_mode == BlendMode::kSrcOver) {
+    DrawRoundRectWithAccelerator(RasterArea<true>{target, origin, effective_clip, nullptr}, cmd,
+                                 mid_rect, accelerator);
+  } else {
+    DrawRoundRectWithAccelerator(
+        RasterArea<false>{target, origin, effective_clip, nullptr, cmd.blend_mode}, cmd,
+        mid_rect, accelerator);
+  }
+  return true;
 }
 
 template <bool Legacy>
@@ -729,13 +823,19 @@ void DrawAlphaMask(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
                  });
 }
 
+bool SkipsBlit(const DrawCmd& cmd) {
+  const auto& blit = cmd.payload.blit;
+  return blit.pixels == nullptr || blit.src_w <= 0 || blit.src_h <= 0 ||
+         blit.src_stride < blit.src_w ||
+         (cmd.blend_mode == BlendMode::kSrcOver && cmd.color.a == 0);
+}
+
 template <bool Legacy>
 void DrawBlit(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
-  const auto& blit = cmd.payload.blit;
-  if (blit.pixels == nullptr || blit.src_w <= 0 || blit.src_h <= 0 ||
-      blit.src_stride < blit.src_w || area.SkipsColor(cmd.color)) {
+  if (SkipsBlit(cmd)) {
     return;
   }
+  const auto& blit = cmd.payload.blit;
   const bool swapped = area.Swapped();
   RasterArea<Legacy> blit_area = area;
   blit_area.clip = area.clip.Intersect({blit.dst.x, blit.dst.y, blit.src_w, blit.src_h});
@@ -982,12 +1082,17 @@ void DrawTransformedSurface(const SurfacePaint& paint, const Matrix2D& inverse) 
   });
 }
 
-void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
+bool SkipsBlitSurface(const DrawCmd& cmd) {
   const auto& blit = cmd.payload.blit_surface;
-  const SurfaceView& src = blit.src;
-  if (!src.Valid() || (blit.opacity == 0 && cmd.blend_mode == BlendMode::kSrcOver)) {
+  return (blit.opacity == 0 && cmd.blend_mode == BlendMode::kSrcOver) || !blit.src.Valid();
+}
+
+void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
+  if (SkipsBlitSurface(cmd)) {
     return;
   }
+  const auto& blit = cmd.payload.blit_surface;
+  const SurfaceView& src = blit.src;
   const SurfacePaint paint{src, area, cmd};
   if (detail::IsIntegerTranslation(blit.transform)) {
     DrawTranslatedSurface(paint, blit.transform);
@@ -1001,6 +1106,48 @@ void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
     DrawTransformedSurface<true>(paint, inverse);
   } else {
     DrawTransformedSurface<false>(paint, inverse);
+  }
+}
+
+bool TryDrawAccelerated(IBlitFillAccelerator& accelerator, const Surface& target,
+                         const Point& origin, const ClipEdges& clip, const DrawCmd& cmd) {
+  switch (cmd.type) {
+    case CmdType::kFillRect:
+      return accelerator.TryFillRect(target, origin, clip.ToRect(), cmd.color, cmd.blend_mode);
+    case CmdType::kRoundRect:
+      return TryDrawRoundRect(accelerator, target, origin, clip, cmd);
+    case CmdType::kBlit: {
+      bool equivalent_blend = cmd.color.a == 255 || BytesPerPixel(target.format) != 2;
+#if MCUI_RENDER_EFFECTS
+      equivalent_blend = equivalent_blend || cmd.blend_mode > BlendMode::kSrc;
+#endif
+      if (!equivalent_blend) {
+        return false;
+      }
+      const auto& blit = cmd.payload.blit;
+      const auto src =
+          SurfaceView::FromRgb565(blit.pixels, blit.src_w, blit.src_h, blit.src_stride);
+      const ByteRange src_bytes = src.ByteSpan();
+      if (src_bytes.Empty()) {
+        return true;
+      }
+      if (src_bytes.Overlaps(target.ByteSpan())) {
+        return false;
+      }
+      return accelerator.TryBlitSurface(target, origin, clip.ToRect(),
+                                        {.src = src,
+                                         .transform = Matrix2D::Translate(blit.dst.x, blit.dst.y),
+                                         .opacity = cmd.color.a,
+                                         .blend_mode = cmd.blend_mode});
+    }
+    case CmdType::kBlitSurface: {
+      const auto& blit = cmd.payload.blit_surface;
+      return accelerator.TryBlitSurface(target, origin, clip.ToRect(),
+                                        {blit.src, blit.transform, blit.opacity, cmd.blend_mode,
+                                         blit.sample_mode, blit.edge_mode, cmd.color});
+    }
+    default:
+      return false;
   }
 }
 
@@ -1522,6 +1669,18 @@ struct VectorPaintRows {
 
 }
 
+void SoftwareRasterizer::SetAccelerator(IBlitFillAccelerator* accelerator) {
+  accelerator_ = accelerator;
+}
+
+IBlitFillAccelerator* SoftwareRasterizer::Accelerator() const { return accelerator_; }
+
+void SoftwareRasterizer::FinishSurface(const Surface& target) {
+  if (accelerator_ != nullptr) {
+    accelerator_->FinishSurface(target);
+  }
+}
+
 #if MCUI_RENDER_VECTOR
 void SoftwareRasterizer::SetVectorScratch(VectorScratch scratch) {
   vector_scratch_ = scratch;
@@ -1664,8 +1823,25 @@ void SoftwareRasterizer::DrawTtfText(const Surface& target, Point origin, const 
 void SoftwareRasterizer::FillRectRaw(const Surface& target, const Point& target_origin,
                                      const Rect& clip_screen, Color color,
                                      const IMaskSpanProvider* mask) {
-  if (BytesPerPixel(target.format) == 2) {
+  const bool rgb565 = BytesPerPixel(target.format) == 2;
+  if (rgb565) {
     color.a = 255;
+  }
+  if (accelerator_ != nullptr) {
+    if (!target.Valid()) {
+      return;
+    }
+    const ClipEdges clip = ClipToTarget(clip_screen, target, target_origin);
+    if (clip.Empty()) {
+      return;
+    }
+    if (mask == nullptr && clip.FitsRect() &&
+        accelerator_->TryFillRect(target, target_origin, clip.ToRect(), color, BlendMode::kSrc)) {
+      return;
+    }
+    accelerator_->FinishSurface(target);
+  }
+  if (rgb565) {
     Fill(RasterArea<true>{target, target_origin, clip_screen, mask}, color);
   } else {
     Fill(RasterArea<false>{target, target_origin, clip_screen, mask, BlendMode::kSrc}, color);
@@ -1679,6 +1855,27 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
   const Rect clip = clip_screen.Intersect(bounds);
   if (clip.Empty() || (cmd.alpha_mask != nullptr && !cmd.alpha_mask->Valid())) {
     return;
+  }
+  if (accelerator_ != nullptr) {
+    if (!target.Valid()) {
+      return;
+    }
+    const ClipEdges effective_clip = ClipToTarget(clip, target, target_origin);
+    if (effective_clip.Empty() ||
+        (cmd.type == CmdType::kFillRect && cmd.blend_mode == BlendMode::kSrcOver &&
+         cmd.color.a == 0)) {
+      return;
+    }
+    const bool skips_blit = (cmd.type == CmdType::kBlit && SkipsBlit(cmd)) ||
+                            (cmd.type == CmdType::kBlitSurface && SkipsBlitSurface(cmd));
+    if (skips_blit && (cmd.alpha_mask == nullptr || !ClearsZeroMask(cmd.blend_mode))) {
+      return;
+    }
+    if (mask == nullptr && cmd.alpha_mask == nullptr && !cmd.dither && effective_clip.FitsRect() &&
+        TryDrawAccelerated(*accelerator_, target, target_origin, effective_clip, cmd)) {
+      return;
+    }
+    accelerator_->FinishSurface(target);
   }
   const RasterArea<false> area{
       target, target_origin, clip, mask, cmd.blend_mode, cmd.dither, cmd.alpha_mask};

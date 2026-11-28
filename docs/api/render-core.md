@@ -473,6 +473,67 @@ class IRasterizer {
 };
 ```
 
+### Optional fill and blit acceleration
+
+```cpp
+struct BlitSurfaceRequest {
+  SurfaceView src{};
+  Matrix2D transform = Matrix2D::Identity();
+  uint8_t opacity = 255;
+  BlendMode blend_mode = BlendMode::kSrcOver;
+  SampleMode sample_mode = SampleMode::kNearest;
+  EdgeMode edge_mode = EdgeMode::kClamp;
+  Color tint_color{};
+};
+
+class IBlitFillAccelerator {
+ public:
+  virtual ~IBlitFillAccelerator() = default;
+  virtual bool TryFillRect(const Surface& target, const Point& target_origin,
+                           const Rect& clip_screen, Color color, BlendMode blend_mode);
+  virtual bool TryBlitSurface(const Surface& target, const Point& target_origin,
+                              const Rect& clip_screen, const BlitSurfaceRequest& request);
+  virtual void FinishSurface(const Surface& target);
+};
+
+class SoftwareRasterizer : public IRasterizer {
+ public:
+  void SetAccelerator(IBlitFillAccelerator* accelerator);
+  IBlitFillAccelerator* Accelerator() const;
+  void FinishSurface(const Surface& target) override;
+};
+```
+
+`SoftwareRasterizer` borrows the accelerator and defaults to `nullptr`. Complete pending work
+on each submitted view before detaching or replacing the accelerator or releasing its storage.
+The default `Try*` methods return `false`, and the default `FinishSurface` is a no-op.
+
+`clip_screen` is a nonempty half-open rectangle in screen coordinates, clipped to the target.
+Subtract `target_origin` to get local coordinates, including when drawing a strip. `TryFillRect`
+paints that rectangle with the supplied straight color and blend mode. Raw fills use `kSrc`
+with full alpha on RGB565 targets. A rounded rectangle with an opaque interior can send its
+solid middle to the accelerator after the CPU paints the corners and border. A blit request
+maps source coordinates to the screen with `transform`, limits writes to `clip_screen`, and
+uses `tint_color` for Alpha8 sources. Preserve the software pixel semantics for every accepted
+format, blend mode, and sampling mode. Extended blend modes are available with Effects enabled.
+
+Row masks, alpha masks, dithering, and clips that cannot be represented without truncation use
+the software path. Raw RGB565 blits also use software when source and target byte ranges overlap
+or when drawing with alpha below 255 into an RGB565 target using `kSrcOver` or `kSrc`. For surface
+blits with overlapping byte ranges, the accelerator may decline or implement overlap-safe output
+with software-equivalent pixels.
+
+A `true` result means the accelerator has accepted responsibility for producing the pixels in
+submission order. A `false` result leaves the target unchanged by that request and queues no
+work for it. For deferred work, copy request values and keep borrowed source pixels valid and
+stable through completion. Identify each target view by `(BytesData(), width, height, EffectiveStrideBytes(),
+format)`. `FinishSurface` completes work for that view and makes it CPU-visible. It is an O(1)
+no-op for a view with no pending work or cache maintenance. The rasterizer calls it before
+software writes, and the compositor calls it before consuming or presenting the view. Custom
+callers of `Draw` or `FillRectRaw` must finish the submitted view before reading, reusing, or
+accessing it through an overlapping view. Follow the existing DMA and cache ownership contract
+when integrating a device. [L1 hardware acceleration contract](../L1_ARCHITECTURE.md)
+
 ### `Compositor` & Offscreen `RenderToSurface`
 ```cpp
 enum class RenderMode : uint8_t {

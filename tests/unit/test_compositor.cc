@@ -631,6 +631,585 @@ class DeferredRasterizer : public IRasterizer {
   std::size_t pending_ = 0;
 };
 
+class DeferredBlitFillAccelerator : public IBlitFillAccelerator {
+ public:
+  bool TryFillRect(const Surface& target, const Point& origin, const Rect& clip, Color color,
+                   BlendMode blend) override {
+    Record(target, origin, clip);
+    ++fill_calls;
+    last_color = color;
+    last_blend = blend;
+    return !reject_fills && Enqueue(target, origin, clip,
+                                    {.bounds = clip, .color = color, .blend_mode = blend});
+  }
+
+  bool TryBlitSurface(const Surface& target, const Point& origin, const Rect& clip,
+                      const BlitSurfaceRequest& request) override {
+    Record(target, origin, clip);
+    ++blit_calls;
+    last_blit = request;
+    saw_blit_row_offset |= origin.y != 0;
+    return !reject_blits && !request.src.ByteSpan().Overlaps(target.ByteSpan()) &&
+           Enqueue(target, origin, clip,
+                   {.type = CmdType::kBlitSurface,
+                    .bounds = clip,
+                    .color = request.tint_color,
+                    .payload = {.blit_surface = {request.src, request.transform,
+                                                 request.sample_mode, request.opacity,
+                                                 request.edge_mode}},
+                    .blend_mode = request.blend_mode});
+  }
+
+  void FinishSurface(const Surface& target) override {
+    ++finish_calls;
+    std::size_t remaining = 0;
+    for (std::size_t i = 0; i < pending_; ++i) {
+      const Work& work = queue_[i];
+      const Surface& submitted = work.target;
+      if (submitted.BytesData() == target.BytesData() && submitted.width == target.width &&
+          submitted.height == target.height && submitted.format == target.format &&
+          submitted.EffectiveStrideBytes() == target.EffectiveStrideBytes()) {
+        software_.Draw(submitted, work.origin, work.clip, work.cmd, nullptr);
+      } else {
+        queue_[remaining++] = work;
+      }
+    }
+    pending_ = remaining;
+  }
+
+  std::size_t pending() const { return pending_; }
+
+  Rect last_clip{};
+  Color last_color{};
+  BlendMode last_blend = BlendMode::kSrcOver;
+  BlitSurfaceRequest last_blit{};
+  int fill_calls = 0;
+  int blit_calls = 0;
+  int finish_calls = 0;
+  bool reject_fills = false;
+  bool reject_blits = false;
+  bool saw_blit_row_offset = false;
+
+ private:
+  struct Work {
+    Surface target;
+    Point origin;
+    Rect clip;
+    DrawCmd cmd;
+  };
+
+  void Record(const Surface& target, Point origin, const Rect& clip) {
+    const Rect bounds{origin.x, origin.y, target.width, target.height};
+    if (!target.Valid() || !bounds.Contains(clip) || clip.Right() != clip.x + clip.width ||
+        clip.Bottom() != clip.y + clip.height) {
+      std::abort();
+    }
+    last_clip = clip;
+  }
+
+  bool Enqueue(const Surface& target, Point origin, const Rect& clip, const DrawCmd& cmd) {
+    if (pending_ == queue_.size()) {
+      std::abort();
+    }
+    queue_[pending_++] = {target, origin, clip, cmd};
+    return true;
+  }
+
+  SoftwareRasterizer software_;
+  std::array<Work, 24> queue_{};
+  std::size_t pending_ = 0;
+};
+
+bool EqualRect(const Rect& lhs, const Rect& rhs) {
+  return lhs.x == rhs.x && lhs.y == rhs.y && lhs.width == rhs.width && lhs.height == rhs.height;
+}
+
+bool AcceleratorFillsPreserveOrderAndMasks() {
+  constexpr Point kOrigin{4, 7};
+  constexpr Rect kArea{4, 7, 4, 3};
+  constexpr Rect kOutside{0, 0, 3, 3};
+  constexpr Rect kWideClip{2, 6, 8, 5};
+  constexpr Color kTransparentRed{255, 0, 0, 0};
+  std::array<uint32_t, 15> pixels, expected;
+  pixels.fill(0x12345678);
+  expected = pixels;
+  const auto target = Surface::FromArgb8888(pixels.data(), 4, 3, 5);
+  const auto reference = Surface::FromArgb8888(expected.data(), 4, 3, 5);
+  DeferredBlitFillAccelerator accelerator;
+  SoftwareRasterizer software, rasterizer;
+  CHECK(rasterizer.Accelerator() == nullptr);
+  rasterizer.SetAccelerator(&accelerator);
+  CHECK(rasterizer.Accelerator() == &accelerator);
+
+  const auto clear = [&](Color color) {
+    software.FillRectRaw(reference, kOrigin, kWideClip, color, nullptr);
+    rasterizer.FillRectRaw(target, kOrigin, kWideClip, color, nullptr);
+  };
+  const auto draw = [&](const DrawCmd& cmd, const IMaskSpanProvider* mask = nullptr) {
+    software.Draw(reference, kOrigin, kWideClip, cmd, mask);
+    rasterizer.Draw(target, kOrigin, kWideClip, cmd, mask);
+  };
+  clear(Color::FromHex(0x0000ff, 200));
+  CHECK(accelerator.fill_calls == 1 && accelerator.last_blend == BlendMode::kSrc &&
+        accelerator.last_color.a == 200 && EqualRect(accelerator.last_clip, kArea));
+  draw({.bounds = {3, 8, 4, 1}, .color = Color::FromHex(0xffffff, 96)});
+  CHECK(accelerator.pending() == 2 && accelerator.finish_calls == 0);
+  CHECK(EqualRect(accelerator.last_clip, {4, 8, 3, 1}));
+
+  auto different_width = target;
+  auto different_height = target;
+  auto different_stride = target;
+  auto different_format = target;
+  --different_width.width;
+  --different_height.height;
+  different_stride.stride_bytes += 4;
+  different_format.format = PixelFormat::kAlpha8;
+  for (const auto& other : {reference, different_width, different_height, different_stride,
+                            different_format}) {
+    rasterizer.FinishSurface(other);
+    CHECK(accelerator.pending() == 2 && pixels.front() == 0x12345678);
+  }
+  rasterizer.FinishSurface(target);
+  CHECK(accelerator.pending() == 0 && pixels == expected);
+
+  const int finishes = accelerator.finish_calls;
+  rasterizer.FillRectRaw({}, kOrigin, kArea, kClear, nullptr);
+  rasterizer.FillRectRaw(target, kOrigin, kOutside, kClear, nullptr);
+  rasterizer.Draw({}, kOrigin, kArea, {.bounds = kArea, .color = kBlue}, nullptr);
+  draw({.bounds = kOutside, .color = kBlue});
+  draw({.bounds = kArea, .color = kTransparentRed});
+  CHECK(accelerator.fill_calls == 2 && accelerator.finish_calls == finishes && pixels == expected);
+
+  draw({.bounds = kArea, .color = kTransparentRed, .blend_mode = BlendMode::kSrc});
+  CHECK(accelerator.pending() == 1 && accelerator.last_blend == BlendMode::kSrc &&
+        accelerator.last_color.a == 0 && pixels.front() != 0);
+  rasterizer.FinishSurface(target);
+  CHECK(pixels == expected && pixels.front() == 0 && pixels[4] == 0x12345678);
+
+  clear(kRed);
+  const uint8_t coverage[] = {255, 128};
+  const AlphaMaskDesc alpha_mask{SurfaceView::FromAlpha8(coverage, 2, 1, 2), {5, 8}};
+  draw({.bounds = kArea, .clip = kArea, .color = kBlue, .blend_mode = BlendMode::kSrc,
+        .alpha_mask = &alpha_mask});
+  CHECK(accelerator.fill_calls == 4 && accelerator.pending() == 0 && pixels == expected);
+  CHECK(pixels.front() == 0 && pixels[6] == kBlue.ToPremulArgb8888());
+
+  class FirstColumn : public IMaskSpanProvider {
+   public:
+    Span RowSpan(int16_t) const override { return {4, 5}; }
+  } mask;
+  clear(kBlue);
+  draw({.bounds = kArea, .color = kRed}, &mask);
+  CHECK(accelerator.fill_calls == 5 && accelerator.pending() == 0 && pixels == expected);
+  clear(kRed);
+  draw({.bounds = kArea, .color = kBlue, .dither = true});
+  CHECK(accelerator.fill_calls == 6 && accelerator.pending() == 0 && pixels == expected);
+
+  clear(kBlue);
+  accelerator.reject_fills = true;
+  clear(kRed);
+  CHECK(accelerator.fill_calls == 8 && accelerator.pending() == 0 && pixels == expected);
+  draw({.bounds = kArea, .color = Color::FromHex(0xffffff, 128)});
+  CHECK(accelerator.fill_calls == 9 && accelerator.pending() == 0 && pixels == expected);
+  rasterizer.SetAccelerator(nullptr);
+  CHECK(rasterizer.Accelerator() == nullptr);
+  return true;
+}
+
+bool AcceleratorRoundRectsSplitAtTheSolidMiddle() {
+  constexpr Point kOrigin{1, 2};
+  constexpr Rect kArea{1, 2, 11, 11};
+  constexpr int16_t kStride = 13;
+  struct RoundRectCase {
+    Rect bounds;
+    Rect clip;
+    Rect middle;
+    int16_t radius;
+    int16_t border;
+    BlendMode blend = BlendMode::kSrcOver;
+  };
+  constexpr RoundRectCase kCases[]{
+      {{2, 3, 8, 8}, kArea, {2, 3, 8, 8}, 0, 0},
+      {{2, 3, 8, 8}, kArea, {2, 5, 8, 4}, 2, 0},
+      {{2, 3, 9, 7}, {4, 5, 5, 8}, {4, 6, 5, 1}, 3, 1},
+      {{2, 3, 9, 9}, kArea, {4, 5, 5, 5}, 0, 2, BlendMode::kSrc},
+      {{2, 3, 8, 8}, {2, 3, 9, 2}, {}, 2, 1},
+      {{2, 3, 8, 8}, kArea, {}, 4, 4},
+  };
+  for (const auto& shape : kCases) {
+    for (bool reject : {false, true}) {
+      std::array<uint16_t, kStride * kArea.height> pixels, expected;
+      pixels.fill(kSentinel);
+      expected = pixels;
+      const Surface target{pixels.data(), kArea.width, kArea.height, kStride};
+      const Surface reference{expected.data(), kArea.width, kArea.height, kStride};
+      const DrawCmd cmd{.type = CmdType::kRoundRect,
+                        .bounds = shape.bounds,
+                        .color = kWhite,
+                        .payload = {.round_rect = {shape.radius, shape.border,
+                                                   Color::FromHex(0xff0000, 128)}},
+                        .blend_mode = shape.blend};
+      DeferredBlitFillAccelerator accelerator;
+      SoftwareRasterizer software, rasterizer;
+      rasterizer.SetAccelerator(&accelerator);
+      const Color background = Color::FromHex(0x0000ff, 31);
+      rasterizer.FillRectRaw(target, kOrigin, kArea, background, nullptr);
+      software.FillRectRaw(reference, kOrigin, kArea, background, nullptr);
+      CHECK(accelerator.last_color.a == 255 && accelerator.pending() == 1);
+      accelerator.reject_fills = reject;
+      rasterizer.Draw(target, kOrigin, shape.clip, cmd, nullptr);
+      software.Draw(reference, kOrigin, shape.clip, cmd, nullptr);
+
+      const bool delegated = !shape.middle.Empty();
+      CHECK(accelerator.fill_calls == (delegated ? 2 : 1));
+      CHECK(!delegated || EqualRect(accelerator.last_clip, shape.middle));
+      if (reject || !delegated) {
+        CHECK(accelerator.finish_calls == 1 && accelerator.pending() == 0 && pixels == expected);
+      } else if (shape.radius == 0 && shape.border == 0) {
+        CHECK(accelerator.finish_calls == 0 && accelerator.pending() == 2);
+        CHECK(pixels[0] == kSentinel);
+      } else {
+        CHECK(accelerator.finish_calls == 1 && accelerator.pending() == 1);
+        for (int16_t y = 0; y < kArea.height; ++y) {
+          for (int16_t x = 0; x < kArea.width; ++x) {
+            const Rect pixel{static_cast<int16_t>(kOrigin.x + x),
+                             static_cast<int16_t>(kOrigin.y + y), 1, 1};
+            const int offset = y * kStride + x;
+            CHECK(pixels[offset] ==
+                  (shape.middle.Contains(pixel) ? kBlue.ToRgb565() : expected[offset]));
+          }
+        }
+      }
+      rasterizer.FinishSurface(target);
+      CHECK(accelerator.pending() == 0 && pixels == expected);
+    }
+  }
+
+  constexpr Point kLargeOrigin{32766, 0};
+  constexpr Rect kLargeBounds{32766, 0, 8, 8};
+  constexpr Rect kRepresentableColumn{32766, 0, 1, 8};
+  uint16_t pixels[64]{}, expected[64]{};
+  const Surface target{pixels, 8, 8, 8}, reference{expected, 8, 8, 8};
+  const DrawCmd cmd{.type = CmdType::kRoundRect,
+                    .bounds = kLargeBounds,
+                    .color = kWhite,
+                    .payload = {.round_rect = {2, 2, Color::FromHex(0xff0000, 128)}}};
+  DeferredBlitFillAccelerator accelerator;
+  SoftwareRasterizer software, rasterizer;
+  rasterizer.SetAccelerator(&accelerator);
+  rasterizer.FillRectRaw(target, kLargeOrigin, kRepresentableColumn, kBlue, nullptr);
+  software.FillRectRaw(reference, kLargeOrigin, kRepresentableColumn, kBlue, nullptr);
+  rasterizer.Draw(target, kLargeOrigin, kLargeBounds, cmd, nullptr);
+  software.Draw(reference, kLargeOrigin, kLargeBounds, cmd, nullptr);
+  CHECK(accelerator.fill_calls == 1 && accelerator.finish_calls == 1 && accelerator.pending() == 0);
+  CHECK(std::equal(std::begin(pixels), std::end(pixels), expected));
+  return true;
+}
+
+bool InvalidBlitsPreservePendingWorkUnlessTheyClearZeroMask() {
+  constexpr Rect kArea{0, 0, 2, 1};
+  std::array<uint32_t, 2> pixels{kBlack.ToPremulArgb8888(), kBlack.ToPremulArgb8888()};
+  const auto initial = pixels;
+  const auto target = Surface::FromArgb8888(pixels.data(), 2, 1, 2);
+  DeferredBlitFillAccelerator accelerator;
+  SoftwareRasterizer rasterizer;
+  rasterizer.SetAccelerator(&accelerator);
+  rasterizer.FillRectRaw(target, {}, kArea, kRed, nullptr);
+  CHECK(accelerator.pending() == 1 && accelerator.finish_calls == 0 && pixels == initial);
+
+  class FirstColumn : public IMaskSpanProvider {
+   public:
+    Span RowSpan(int16_t) const override { return {0, 1}; }
+  } row_mask;
+  DrawCmd raw{.type = CmdType::kBlit,
+              .bounds = kArea,
+              .clip = kArea,
+              .payload = {.blit = {nullptr, 2, 1, 2, {}}},
+              .blend_mode = BlendMode::kSrcOver,
+              .dither = true};
+  DrawCmd surface{.type = CmdType::kBlitSurface,
+                  .bounds = kArea,
+                  .clip = kArea,
+                  .payload = {.blit_surface = {{}, Matrix2D::Identity(), SampleMode::kNearest,
+                                               255, EdgeMode::kClamp}}};
+  rasterizer.Draw(target, {}, kArea, raw, nullptr);
+  CHECK(accelerator.pending() == 1 && accelerator.finish_calls == 0 && pixels == initial);
+  rasterizer.Draw(target, {}, kArea, surface, &row_mask);
+  CHECK(accelerator.pending() == 1 && accelerator.finish_calls == 0 && pixels == initial);
+
+  constexpr uint8_t kCoverage[]{0, 255};
+  const AlphaMaskDesc alpha_mask{SurfaceView::FromAlpha8(kCoverage, 2, 1, 2)};
+  raw.blend_mode = surface.blend_mode = BlendMode::kSrc;
+  raw.alpha_mask = surface.alpha_mask = &alpha_mask;
+  rasterizer.Draw(target, {}, kArea, raw, nullptr);
+  CHECK(accelerator.pending() == 0 && accelerator.finish_calls == 1 && pixels[0] == 0 &&
+        pixels[1] == kRed.ToPremulArgb8888());
+  rasterizer.FillRectRaw(target, {}, kArea, kBlue, nullptr);
+  CHECK(accelerator.pending() == 1);
+  rasterizer.Draw(target, {}, kArea, surface, nullptr);
+  CHECK(accelerator.pending() == 0 && accelerator.finish_calls == 2 && pixels[0] == 0 &&
+        pixels[1] == kBlue.ToPremulArgb8888() && accelerator.blit_calls == 0);
+  return true;
+}
+
+bool AcceleratorRgb565BlitsPreserveRoundingAndOverlap() {
+  constexpr Rect kPixel{0, 0, 1, 1};
+  constexpr uint16_t kSource = 0x2000;
+  constexpr uint16_t kBackground = 0xc800;
+  uint16_t pixel = kBackground, expected = kBackground;
+  const Surface target{&pixel, 1, 1, 1}, reference{&expected, 1, 1, 1};
+  DeferredBlitFillAccelerator accelerator;
+  SoftwareRasterizer software, rasterizer;
+  rasterizer.SetAccelerator(&accelerator);
+  DrawCmd raw{.type = CmdType::kBlit,
+              .bounds = kPixel,
+              .color = Color::FromHex(0, 128),
+              .payload = {.blit = {&kSource, 1, 1, 1, {}}}};
+  DrawCmd surface{.type = CmdType::kBlitSurface,
+                  .bounds = kPixel,
+                  .payload = {.blit_surface = {SurfaceView::FromRgb565(&kSource, 1, 1, 1),
+                                               Matrix2D::Identity(), SampleMode::kNearest, 128,
+                                               EdgeMode::kClamp}}};
+  rasterizer.Draw(target, {}, kPixel, raw, nullptr);
+  software.Draw(reference, {}, kPixel, raw, nullptr);
+  CHECK(accelerator.blit_calls == 0 && accelerator.finish_calls == 1 && pixel == expected &&
+        pixel == 0x7000);
+
+  pixel = expected = kBackground;
+  rasterizer.Draw(target, {}, kPixel, surface, nullptr);
+  software.Draw(reference, {}, kPixel, surface, nullptr);
+  CHECK(accelerator.blit_calls == 1 && accelerator.pending() == 1 && pixel == kBackground);
+  rasterizer.FinishSurface(target);
+  CHECK(pixel == expected && pixel == 0x7800);
+
+  raw.color.a = 0;
+  surface.payload.blit_surface.opacity = 0;
+  const int finishes = accelerator.finish_calls;
+  rasterizer.Draw(target, {}, kPixel, raw, nullptr);
+  rasterizer.Draw(target, {}, kPixel, surface, nullptr);
+  CHECK(pixel == 0x7800 && accelerator.finish_calls == finishes && accelerator.blit_calls == 1);
+  surface.payload.blit_surface.src = {};
+  surface.payload.blit_surface.opacity = 255;
+  rasterizer.Draw(target, {}, kPixel, surface, nullptr);
+  auto invalid = raw;
+  invalid.color.a = 255;
+  const auto check_invalid = [&](decltype(raw.payload.blit) blit) {
+    invalid.payload.blit = blit;
+    rasterizer.Draw(target, {}, kPixel, invalid, nullptr);
+  };
+  check_invalid({nullptr, 1, 1, 1, {}});
+  check_invalid({&kSource, 0, 1, 1, {}});
+  check_invalid({&kSource, 1, 0, 1, {}});
+  check_invalid({&kSource, 1, 1, 0, {}});
+  CHECK(pixel == 0x7800 && accelerator.finish_calls == finishes && accelerator.blit_calls == 1);
+
+  raw.blend_mode = BlendMode::kSrc;
+  for (uint8_t alpha : {0, 128}) {
+    raw.color.a = alpha;
+    rasterizer.FillRectRaw(target, {}, kPixel, kBlue, nullptr);
+    software.FillRectRaw(reference, {}, kPixel, kBlue, nullptr);
+    rasterizer.Draw(target, {}, kPixel, raw, nullptr);
+    software.Draw(reference, {}, kPixel, raw, nullptr);
+    CHECK(accelerator.blit_calls == 1 && accelerator.pending() == 0 && pixel == expected &&
+          pixel == kSource);
+  }
+
+  constexpr uint16_t kRed565 = kRed.ToRgb565();
+  constexpr uint16_t kGreen565 = 0x07e0;
+  constexpr uint16_t kBlue565 = kBlue.ToRgb565();
+  constexpr Rect kRow{0, 0, 3, 1};
+  constexpr Rect kShifted{1, 0, 2, 1};
+  std::array<uint16_t, 3> row{kBlue565, kGreen565, kBlue565};
+  const Surface row_target{row.data(), 3, 1, 3};
+  raw.bounds = kShifted;
+  raw.color.a = 255;
+  raw.blend_mode = BlendMode::kSrcOver;
+  raw.payload.blit = {row.data(), 2, 1, 2, {1, 0}};
+  const int before_overlap = accelerator.finish_calls;
+  rasterizer.FillRectRaw(row_target, {}, kPixel, kRed, nullptr);
+  rasterizer.Draw(row_target, {}, kRow, raw, nullptr);
+  CHECK(accelerator.blit_calls == 1 && accelerator.finish_calls == before_overlap + 1 &&
+        accelerator.pending() == 0 && row == std::array{kRed565, kRed565, kRed565});
+
+  row = {kRed565, kGreen565, kBlue565};
+  surface.bounds = kShifted;
+  surface.payload.blit_surface = {SurfaceView::FromRgb565(row.data(), 2, 1, 2),
+                                  Matrix2D::Translate(1, 0), SampleMode::kNearest, 255,
+                                  EdgeMode::kClamp};
+  rasterizer.Draw(row_target, {}, kRow, surface, nullptr);
+  CHECK(accelerator.blit_calls == 2 && accelerator.finish_calls == before_overlap + 2 &&
+        accelerator.pending() == 0 && row == std::array{kRed565, kRed565, kGreen565});
+  return true;
+}
+
+bool AcceleratorBlitRequestsMatchSoftware() {
+  constexpr Rect kArea{0, 0, 16, 14};
+  constexpr uint16_t kTexture[]{0xf800, 0x07e0, 0x001f, kSentinel,
+                                 0xffff, 0x0000, 0xf81f, kSentinel,
+                                 0x07ff, 0x8410, 0xffe0, kSentinel};
+  constexpr uint8_t kAlpha[]{0, 64, 128, 255};
+  const auto sprite = SurfaceView::FromRgb565(kTexture, 3, 3, 4);
+  DrawCmd commands[16]{};
+  DisplayList list(commands, std::size(commands));
+  Canvas canvas(list, kArea);
+  const Matrix2D affine{.a = 1.5f, .b = 0.25f, .c = -0.25f, .d = 1.25f,
+                        .tx = 8.25f, .ty = 1.5f};
+  const Color tint = Color::FromHex(0x7f21e0, 142);
+  CHECK(canvas.Blit(1, {1, 1}, kTexture, 3, 3, 4) &&
+        canvas.BlitSurface(2, sprite, {4, 2}) &&
+        canvas.BlitSubSurface(3, sprite, {1, 1, 2, 2}, {6, 2}) &&
+        canvas.BlitTransform(4, sprite, affine, SampleMode::kBilinear, 0, BlendMode::kSrcOver,
+                             173) &&
+        canvas.BlitNineSlice(10, sprite, {0, 0, 3, 3}, {1, 1, 1, 1}, {1, 5, 7, 8}) &&
+        canvas.AlphaMaskTransform(30, SurfaceView::FromAlpha8(kAlpha, 2, 2, 2),
+                                  Matrix2D::Translate(10, 6), tint, SampleMode::kNearest));
+  CHECK(list.Count() == 14);
+  commands[0].color.a = 128;
+  commands[13].payload.blit_surface.opacity = 197;
+
+  std::array<uint32_t, kArea.Area()> pixels{}, expected{};
+  const auto target = Surface::FromArgb8888(pixels.data(), kArea.width, kArea.height, kArea.width);
+  const auto reference =
+      Surface::FromArgb8888(expected.data(), kArea.width, kArea.height, kArea.width);
+  DeferredBlitFillAccelerator accelerator;
+  SoftwareRasterizer software, rasterizer;
+  rasterizer.SetAccelerator(&accelerator);
+  rasterizer.Draw(target, {}, kArea, commands[0], nullptr);
+  software.Draw(reference, {}, kArea, commands[0], nullptr);
+  const auto& raw = accelerator.last_blit;
+  CHECK(accelerator.pending() == 1 && raw.src.data == kTexture && raw.src.width == 3 &&
+        raw.src.height == 3 && raw.src.stride_bytes == 8 && raw.src.format == PixelFormat::kRgb565);
+  CHECK(raw.transform.tx == 1 && raw.transform.ty == 1 && raw.opacity == 128 &&
+        raw.blend_mode == BlendMode::kSrcOver && raw.sample_mode == SampleMode::kNearest &&
+        raw.edge_mode == EdgeMode::kClamp);
+  for (std::size_t i = 1; i < list.Count(); ++i) {
+    const DrawCmd& cmd = commands[i];
+    rasterizer.Draw(target, {}, kArea, cmd, nullptr);
+    software.Draw(reference, {}, kArea, cmd, nullptr);
+    const auto& actual = accelerator.last_blit;
+    const auto& blit = cmd.payload.blit_surface;
+    CHECK(accelerator.pending() == i + 1 && EqualRect(accelerator.last_clip,
+                                                      kArea.Intersect(cmd.bounds)));
+    CHECK(actual.src.data == blit.src.data && actual.src.width == blit.src.width &&
+          actual.src.height == blit.src.height &&
+          actual.src.stride_bytes == blit.src.stride_bytes && actual.src.format == blit.src.format);
+    CHECK(actual.transform.a == blit.transform.a && actual.transform.b == blit.transform.b &&
+          actual.transform.c == blit.transform.c && actual.transform.d == blit.transform.d &&
+          actual.transform.tx == blit.transform.tx && actual.transform.ty == blit.transform.ty);
+    CHECK(actual.opacity == blit.opacity && actual.blend_mode == cmd.blend_mode &&
+          actual.sample_mode == blit.sample_mode && actual.edge_mode == blit.edge_mode &&
+          actual.tint_color.ToPremulArgb8888() == cmd.color.ToPremulArgb8888());
+  }
+  CHECK(accelerator.finish_calls == 0 && pixels != expected);
+
+  accelerator.reject_blits = true;
+  rasterizer.Draw(target, {}, kArea, commands[4], nullptr);
+  software.Draw(reference, {}, kArea, commands[4], nullptr);
+  CHECK(accelerator.finish_calls == 1 && accelerator.pending() == 0 && pixels == expected);
+  return true;
+}
+
+#if MCUI_RENDER_EFFECTS
+bool AcceleratorRoundRectsBlendEachPixelOnce() {
+  constexpr Rect kArea{0, 0, 9, 8};
+  constexpr Rect kBounds{1, 1, 7, 6};
+  constexpr Rect kMiddle{2, 3, 5, 2};
+  constexpr int kMiddlePixel = kMiddle.y * kArea.width + kMiddle.x;
+  std::array<uint32_t, kArea.Area()> background;
+  for (std::size_t i = 0; i < background.size(); ++i) {
+    background[i] = Color::FromRgb(24 + i % 31, 31 + i % 17, 17 + i % 13).ToPremulArgb8888();
+  }
+
+  SoftwareRasterizer software;
+  for (const bool split : {false, true}) {
+    const DrawCmd cmd{.type = CmdType::kRoundRect,
+                      .bounds = kBounds,
+                      .color = Color::FromHex(0x142e3f),
+                      .payload = {.round_rect = {static_cast<int16_t>(split ? 2 : 0),
+                                                 static_cast<int16_t>(split ? 1 : 0),
+                                                 Color::FromHex(0x624b25, 163)}},
+                      .blend_mode = BlendMode::kAdd};
+    auto expected = background;
+    const auto reference =
+        Surface::FromArgb8888(expected.data(), kArea.width, kArea.height, kArea.width);
+    software.Draw(reference, {}, kArea, cmd, nullptr);
+    CHECK(expected[kMiddlePixel] != background[kMiddlePixel]);
+    const auto single_blend = expected;
+    software.Draw(reference, {}, kArea, cmd, nullptr);
+    CHECK(expected[kMiddlePixel] != single_blend[kMiddlePixel]);
+
+    for (const bool reject : {false, true}) {
+      auto pixels = background;
+      const auto target =
+          Surface::FromArgb8888(pixels.data(), kArea.width, kArea.height, kArea.width);
+      DeferredBlitFillAccelerator accelerator;
+      SoftwareRasterizer rasterizer;
+      rasterizer.SetAccelerator(&accelerator);
+      accelerator.reject_fills = reject;
+      rasterizer.Draw(target, {}, kArea, cmd, nullptr);
+      CHECK(accelerator.fill_calls == 1 && accelerator.last_blend == BlendMode::kAdd);
+      CHECK(EqualRect(accelerator.last_clip, split ? kMiddle : kBounds));
+      CHECK(accelerator.finish_calls == (split || reject ? 1 : 0));
+      if (reject) {
+        CHECK(accelerator.pending() == 0 && pixels == single_blend);
+      } else {
+        CHECK(accelerator.pending() == 1);
+        for (int16_t y = 0; y < kArea.height; ++y) {
+          for (int16_t x = 0; x < kArea.width; ++x) {
+            const int offset = y * kArea.width + x;
+            const bool cpu_painted = split && !kMiddle.Contains({x, y, 1, 1});
+            CHECK(pixels[offset] == (cpu_painted ? single_blend[offset] : background[offset]));
+          }
+        }
+        rasterizer.FinishSurface(target);
+        CHECK(accelerator.pending() == 0 && pixels == single_blend);
+      }
+    }
+  }
+  return true;
+}
+
+bool AcceleratorForwardsExtendedBlends() {
+  constexpr Rect kPixel{0, 0, 1, 1};
+  constexpr uint16_t kSource = 0xf800;
+  uint16_t pixel = 0, expected = 0;
+  const Surface target{&pixel, 1, 1, 1}, reference{&expected, 1, 1, 1};
+  DrawCmd fill{.bounds = kPixel, .color = Color::FromHex(0xff0000, 127)};
+  DrawCmd raw{.type = CmdType::kBlit,
+              .bounds = kPixel,
+              .color = Color::FromHex(0, 127),
+              .payload = {.blit = {&kSource, 1, 1, 1, {}}}};
+  DrawCmd surface{.type = CmdType::kBlitSurface,
+                  .bounds = kPixel,
+                  .payload = {.blit_surface = {SurfaceView::FromRgb565(&kSource, 1, 1, 1),
+                                               Matrix2D::Identity(), SampleMode::kNearest, 127,
+                                               EdgeMode::kClamp}}};
+  DeferredBlitFillAccelerator accelerator;
+  SoftwareRasterizer software, rasterizer;
+  rasterizer.SetAccelerator(&accelerator);
+  for (const BlendMode blend : {BlendMode::kAdd, BlendMode::kMultiply, BlendMode::kScreen,
+                                BlendMode::kDstIn, BlendMode::kSrcIn}) {
+    fill.blend_mode = raw.blend_mode = surface.blend_mode = blend;
+    for (const DrawCmd& cmd : {fill, raw, surface}) {
+      const int finishes = accelerator.finish_calls;
+      software.FillRectRaw(reference, {}, kPixel, kClear, nullptr);
+      rasterizer.FillRectRaw(target, {}, kPixel, kClear, nullptr);
+      accelerator.reject_fills = accelerator.reject_blits = true;
+      const int attempts = accelerator.fill_calls + accelerator.blit_calls;
+      rasterizer.Draw(target, {}, kPixel, cmd, nullptr);
+      software.Draw(reference, {}, kPixel, cmd, nullptr);
+      CHECK(accelerator.fill_calls + accelerator.blit_calls == attempts + 1);
+      CHECK((cmd.type == CmdType::kFillRect ? accelerator.last_blend
+                                           : accelerator.last_blit.blend_mode) == blend);
+      CHECK(accelerator.finish_calls == finishes + 1 && accelerator.pending() == 0 &&
+            pixel == expected);
+      accelerator.reject_fills = accelerator.reject_blits = false;
+    }
+  }
+  return true;
+}
+#endif
+
 constexpr Rect kDeferredScreen{0, 0, 7, 5};
 constexpr Rect kDeferredUpdate{3, 1, 2, 2};
 
@@ -995,6 +1574,42 @@ bool DeferredStripsPresentAndReuse() {
       }
     }
   }
+  return true;
+}
+
+bool AcceleratorReplaysNonzeroStripOrigins() {
+  constexpr DisplayCaps kCaps{.width = kDeferredScreen.width,
+                              .height = kDeferredScreen.height,
+                              .format = PixelFormat::kRgb565Swapped};
+  constexpr int16_t kHeight = 2;
+  constexpr int16_t kStride = 9;
+  uint16_t pixels[2][kHeight * kStride]{}, expected[2][kHeight * kStride]{};
+  constexpr uint16_t kSprite[]{0xf800, 0x07e0, kSentinel, 0x001f, 0x8410, kSentinel};
+  DrawCmd commands[3]{};
+  DisplayList list(commands, std::size(commands));
+  Canvas canvas(list, kDeferredScreen);
+  CHECK(canvas.FillRect(1, {1, 0, 6, 4}, Color::FromHex(0xffffff, 92)) &&
+        canvas.RoundRect(2, {1, 1, 5, 4}, 1, kBlue, 1, kWhite) &&
+        canvas.Blit(3, {2, 3}, kSprite, 2, 2, 3));
+  HeadlessBackend backend(kCaps), reference(kCaps);
+  DeferredBlitFillAccelerator accelerator;
+  SoftwareRasterizer rasterizer, software;
+  rasterizer.SetAccelerator(&accelerator);
+  const auto config = [](uint16_t (&buffer)[2][kHeight * kStride]) {
+    return CompositorConfig{
+        .mode = RenderMode::kPartialStrip,
+        .primary_surface = {buffer[0], kCaps.width, kHeight, kStride, kCaps.format},
+        .secondary_surface = {buffer[1], kCaps.width, kHeight, kStride, kCaps.format},
+        .clear_color = kClear,
+    };
+  };
+  Compositor actual(backend, rasterizer, config(pixels));
+  Compositor baseline(reference, software, config(expected));
+  CHECK(actual.RenderFrame(list).full_frame && baseline.RenderFrame(list).full_frame);
+  CHECK(backend.PresentCallCount() == 3 && accelerator.saw_blit_row_offset &&
+        accelerator.blit_calls == 2 && accelerator.fill_calls >= 3 && accelerator.pending() == 0);
+  CHECK(SamePixels(backend, reference));
+  CHECK(Pixel(backend, 2, 3) == kRed.ToRgb565Swapped());
   return true;
 }
 
@@ -1715,7 +2330,8 @@ bool CanvasRejectsOverflowingTranslationsAndClearsHints() {
 
 bool RunTests() {
 #if MCUI_RENDER_EFFECTS
-  if (!RenderFrameSwapPreservesInputAfterCallbackError(RenderStatus::kInvalidConfig, false, true) ||
+  if (!AcceleratorRoundRectsBlendEachPixelOnce() || !AcceleratorForwardsExtendedBlends() ||
+      !RenderFrameSwapPreservesInputAfterCallbackError(RenderStatus::kInvalidConfig, false, true) ||
       !RenderFrameSwapPreservesInputAfterCallbackError(RenderStatus::kIdle, true, true) ||
       !RenderFrameSwapPreservesInputAfterCallbackError(RenderStatus::kIdle, false, true) ||
       !RenderFrameSwapPreservesInputAfterCallbackError(RenderStatus::kIdle, true, false) ||
@@ -1732,6 +2348,10 @@ bool RunTests() {
          RenderFrameSwapAlternatesIndexedBuffers() && RenderFrameSwapFailuresPreserveInput() &&
          RenderFrameSwapInvalidatesAliasedHistoryAfterPreflightFailure() &&
          RenderFrameSwapFallbacksRefreshHistory() &&
+         AcceleratorFillsPreserveOrderAndMasks() && AcceleratorRoundRectsSplitAtTheSolidMiddle() &&
+         InvalidBlitsPreservePendingWorkUnlessTheyClearZeroMask() &&
+         AcceleratorRgb565BlitsPreserveRoundingAndOverlap() &&
+         AcceleratorBlitRequestsMatchSoftware() && AcceleratorReplaysNonzeroStripOrigins() &&
          DeferredDirectPresentAndSilentFrames() && DeferredStripsPresentAndReuse() &&
          DeferredOffscreenOutputFeedsNextRender() && DeferredWorkFinishesBeforeSoftwareFallback() &&
          ByteSpansRespectWideStridesAndFinalRowPadding() &&

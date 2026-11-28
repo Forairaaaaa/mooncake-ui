@@ -10,6 +10,8 @@ namespace mcui::render {
 
 class SoftwareRasterizer : public IRasterizer {
  public:
+  void SetAccelerator(IBlitFillAccelerator* accelerator);
+  IBlitFillAccelerator* Accelerator() const;
 #if MCUI_RENDER_VECTOR
   void SetVectorScratch(VectorScratch scratch);
   std::size_t VectorScratchCapacityBytes() const;
@@ -29,9 +31,12 @@ class SoftwareRasterizer : public IRasterizer {
                    Color color, const IMaskSpanProvider* mask) override;
   void Draw(const Surface& target, const Point& target_origin, const Rect& clip_screen,
             const DrawCmd& cmd, const IMaskSpanProvider* mask) override;
+  void FinishSurface(const Surface& target) override;
+
+ private:
+  IBlitFillAccelerator* accelerator_ = nullptr;
 
 #if MCUI_RENDER_VECTOR
- private:
   using CoverageRow = void (*)(void*, int, int, int, const float*);
 
   bool MeasureVectorScratch(const DrawCmd& cmd, const Rect& viewport);
@@ -44,7 +49,6 @@ class SoftwareRasterizer : public IRasterizer {
 #endif
 
 #if MCUI_RENDER_TTF
- private:
   bool PrepareTtfText(const DrawCmd& cmd);
   void DrawTtfText(const Surface& target, Point origin, const Rect& clip, const DrawCmd& cmd,
                    const IMaskSpanProvider* mask);
