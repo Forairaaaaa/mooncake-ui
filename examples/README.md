@@ -1,78 +1,26 @@
 # Mooncake UI examples
 
-- `apps/` contains platform-independent examples such as `l1_hello_world`, an automatic L1
-  drawing demo that uses `mcui::render` and requires no input.
-- `platforms/` contains independently buildable hosts. Each declares the apps it supports and
-  selects one with `-DMCUI_EXAMPLE_APP=<name>`. The hosts default to `l1_hello_world`.
-- `common/example_app.h` is the handshake. The host owns the display and frame loop and gives
-  the selected app its display capabilities, a canvas, and normalized input events.
+Examples follow a decoupled `apps/` × `platforms/` layout:
 
-Run the commands below from the repository root.
+- `apps/` — platform-independent examples (no platform or bus code).
+- `platforms/` — independently buildable hosts. Each platform declares the apps it supports, selects one with `-DMCUI_EXAMPLE_APP=<name>` (defaulting to `l1_hello_world`), and documents its own build/run steps in its `README.md`.
+- `common/example_app.h` — host/app handshake (`Init`, `Update`, `Render`, `OnInput`, `NeedsRedraw`, `Shutdown`).
 
-## SDL2 desktop
+## Apps
 
-Use an installed SDL2 development package available to CMake.
+| App | Layer | Notes |
+| :--- | :--- | :--- |
+| `l1_hello_world` | L1 (`mcui::render`) | Automatic drawing showcase; no input required |
 
-```sh
-cmake -S examples/platforms/sdl -B build/examples/sdl -DMCUI_EXAMPLE_APP=l1_hello_world
-cmake --build build/examples/sdl
-./build/examples/sdl/mcui_example_sdl
-```
+## Platforms
 
-The logical screen defaults to 320×240. Use `--width W --height H` to override it. Close the
-window or press Esc to quit. Use `--frames N` for a bounded run.
-
-## WASM browser
-
-With the repository's Emscripten SDK already installed, activate it in your shell and build the
-standalone host.
-
-```sh
-source .tools/emsdk/emsdk_env.sh
-emcmake cmake -S examples/platforms/wasm -B build/examples/wasm -DMCUI_EXAMPLE_APP=l1_hello_world
-cmake --build build/examples/wasm
-python3 -m http.server --directory build/examples/wasm 8000
-```
-
-Open [the example page](http://localhost:8000/) to view the simulated screen.
-
-For a native smoke run without Emscripten, use a separate build directory.
-
-```sh
-cmake -S examples/platforms/wasm -B build/examples/wasm-smoke -DMCUI_EXAMPLE_APP=l1_hello_world
-cmake --build build/examples/wasm-smoke
-./build/examples/wasm-smoke/mcui_wasm_smoke
-```
-
-## M5Stack StopWatch (C152)
-
-Build the ESP32-S3 firmware in Docker with ESP-IDF 5.4, then flash it from the host.
-Use the serial port assigned to your StopWatch.
-
-```sh
-DOCKER_CONTEXT=orbstack ./tools/dev_shell.sh idf.py -C examples/platforms/m5stack_stopwatch_c152 \
-  -B /workspace/build/examples/m5stack_stopwatch_c152 \
-  -DSDKCONFIG=/workspace/build/examples/m5stack_stopwatch_c152/sdkconfig build
-./tools/flash_host.sh --idf build/examples/m5stack_stopwatch_c152 --port /dev/cu.usbmodem101 --chip esp32s3
-```
-
-With a local ESP-IDF 5.4 installation, run the following from its activated shell.
-
-```sh
-idf.py -C examples/platforms/m5stack_stopwatch_c152 -B "$PWD/build/examples/m5stack_stopwatch_c152" \
-  -DSDKCONFIG="$PWD/build/examples/m5stack_stopwatch_c152/sdkconfig" build
-```
-
-The example draws automatically on the round AMOLED. Open the host serial port at 115200 baud
-to see board initialization and one telemetry line per second. ESP-IDF downloads M5GFX into
-`examples/platforms/m5stack_stopwatch_c152/managed_components/` during configuration. This generated directory
-can be removed after the build and should stay out of version control.
+| Platform | Target | Guide |
+| :--- | :--- | :--- |
+| `sdl` | Desktop (SDL2) | [`platforms/sdl/README.md`](platforms/sdl/README.md) |
+| `wasm` | Browser (Emscripten) & native smoke | [`platforms/wasm/README.md`](platforms/wasm/README.md) |
+| `m5stack_stopwatch_c152` | M5Stack StopWatch C152 (ESP32-S3, CO5300 468×466) | [`platforms/m5stack_stopwatch_c152/README.md`](platforms/m5stack_stopwatch_c152/README.md) |
 
 ## Add an app or platform
 
-- **App** — Create `apps/<name>/`, implement `IExampleApp`, and define `GetExampleApp()` in the
-  `mcui_example_<name>` target. Add `<name>` to the supported-app list in each compatible
-  platform's CMake configuration.
-- **Platform** — Create an independent project under `platforms/<name>/`. Declare which apps it
-  supports, link the selected app target, and call its `Init`, `Update`, `Render`, and `Shutdown`
-  methods from the host loop. Forward any supported input through `OnInput`.
+- **App** — Create `apps/<name>/`, implement `IExampleApp`, and define `GetExampleApp()` in the `mcui_example_<name>` target. Add `<name>` to the supported-app list in each compatible platform's CMake configuration.
+- **Platform** — Create an independent project under `platforms/<name>/` with its own `README.md`. Declare which apps it supports, compile or link the selected app, drive its lifecycle from the host loop, and forward any supported input through `OnInput`.
