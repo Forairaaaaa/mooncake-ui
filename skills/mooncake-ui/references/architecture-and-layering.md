@@ -54,6 +54,20 @@ MooncakeUI does not dictate your app loop, routing, or state management.
 
 **Never poll slow I2C/SPI peripherals, flash filesystems, or network sockets synchronously inside the UI render loop.** Offload touch controllers, encoders, IMUs, audio DSP, and storage I/O to dedicated tasks or DMA interrupts and pass atomic snapshots or bounded queues to the UI thread.
 
+### Input Coalescing, Idle-Skip & Screen-Off Wake Discipline
+
+- **Coalesce input backlogs without dropping gesture paths**: When multiple pointer samples arrive during a slow frame, feed every queued sample in order into `GestureRecognizer` / `PageBuilder` logic (preserving intermediate points so drags are not lost), but compose and `Present()` **once** at the end of the batch rather than rendering stale intermediate frames.
+- **Skip idle frame building**: When no input arrived, no model snapshot changed, and `!HasActiveAnimations()`, skip `DisplayList` recording and `RenderFrame()` altogether.
+- **Guard screen-off wake gestures**: During sleep/screen-off states, halt UI presents and cut backlight/amp power while keeping touch/key polling active; consume the **entire** first wake gesture inside the protection state machine so releasing a wake tap never clicks an underlying control.
+
+### Single-Source Multi-Target Layout (Firmware + Headless + WASM)
+
+Keep all platform-independent UI views, state machines, and assets in one shared directory (e.g. `main/ui/`) compiled identically across MCU firmware and host simulators:
+
+- **MCU firmware**: Integrate `mooncake-ui` as an ESP-IDF component (`idf_component.yml` / `components/mooncake-ui`) or PlatformIO library, keeping board HAL, DMA/DSI buffers, and audio/I2C drivers outside the shared UI library.
+- **Host Headless & WASM simulator (`simu/CMakeLists.txt`)**: Pull in `mooncake-ui` via `add_subdirectory(<path-to-mooncake-ui> mooncake-ui EXCLUDE_FROM_ALL)` and link the shared UI static library against `mcui::kit` (or `mcui::core` / `mcui::render`) plus `mcui_headless` (native CTest) or `mcui_wasm` (Emscripten).
+- **Subproject CMake gotchas**: When `mooncake-ui` is included as a subproject (`PROJECT_IS_TOP_LEVEL` is `FALSE`), `MCUI_BUILD_HEADLESS` and `MCUI_BUILD_WASM` default to `OFF`—explicitly `set(MCUI_BUILD_HEADLESS ON)` for native builds or `set(MCUI_BUILD_WASM ON)` under `if(EMSCRIPTEN)`, enable only the needed `MCUI_RENDER_*` flags, and preload large runtime TTF assets in WASM via `"SHELL:--preload-file <font>@/<name>.ttf"`.
+
 ## 3. Third-Party Libraries & License Hygiene
 
 MooncakeUI is **MIT License** and bundles only permissive kernels (`stb_truetype` MIT/PD, `PNGdec` Apache-2.0+Zlib, `JPEGDEC` Apache-2.0, `AnimatedGIF` Apache-2.0).

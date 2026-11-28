@@ -32,7 +32,8 @@ Never push dirty rects directly into a video-mode framebuffer that the display c
 1. **Map ownership clearly**: Separate the logical canvas (or compositor target), the **front scanout buffer** (owned by the panel controller), and the **back writable buffer** (owned by the UI task). Collect dirty rects for the frame, write only to the back buffer, and submit a single flip once compositing finishes.
 2. **Distinguish copy completion from scanout handoff**: A DMA/PPA copy completing only means pixels reached the back buffer—not that the old front buffer is safe to overwrite. Track the driver's real frame-boundary swap event (for example, ESP-IDF DPI `on_frame_buf_complete`) before recycling the previously scanned buffer.
 3. **Compensate alternating-buffer dirty rects**: When alternating buffers A and B, if frame N updates the left side in A and frame N+1 updates the right side in B, buffer B still holds stale pixels on the left. Replay `prev_frame_dirty ∪ curr_frame_dirty` from the latest logical surface (or keep both frames' dirty lists) so both buffers stay pixel-coherent across swaps.
-4. **Verify timing on real glass**: Pair Headless pixel equivalence checks with on-device HIL playback logging input-to-present latency, UI build, raster, copy, scanout wait, and achieved commit FPS.
+4. **Guard external-RAM bandwidth & underruns**: High-resolution RGB/MIPI-DSI panels scanning directly from external PSRAM can hit bus underruns (solid-color flashes or corruption) when CPU/DMA traffic saturates PSRAM. Verify L2 cache size/line alignment, PSRAM clock/XIP configuration, and native UART underrun logs on real hardware.
+5. **Verify timing on real glass**: Pair Headless pixel equivalence checks with on-device HIL playback logging input-to-present latency, UI build, raster, copy, scanout wait, panel `scanout` rate, and achieved commit FPS.
 
 ## 2. Partitioning MCU Memory Domains
 

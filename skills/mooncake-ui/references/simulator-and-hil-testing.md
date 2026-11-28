@@ -52,6 +52,7 @@ Manual touch or encoder gestures are non-repeatable and hide regressions. For re
 2. **Emit structured per-frame telemetry**: Log one compact CSV or JSON line per submitted frame over serial:
    - `total_us`, `render_us`, `present_wait_us`, `end_frame_us`
    - `commit_interval_us` (actual wall-clock interval between consecutive commits)
+   - On video-mode RGB/MIPI-DSI displays: also log panel `scanout` completion rate (Hz) and `work_max` (single-frame peak of UI + compose + copy) alongside the input polling period so you can separate scanout cadence, input sampling rate, and frame-work overrun.
    - `dirty_pixels`, `replayed_pixels`, `present_calls`, `sent_pixels`
    - `free_internal_sram`, `free_external_ram`
    - Optional framebuffer/strip CRC (disable during timing runs or subtract measured CRC overhead)

@@ -55,5 +55,5 @@ Key every cache on all inputs that affect its pixels: data value, dimensions, th
 ## 4. Tuning `DirtyConfig` & Strip Geometry
 
 - **Strip height**: Too short (e.g. 4-8 rows) increases command replay and bus window setup overhead; too tall wastes internal SRAM without proportional speedups once DMA setup overhead is amortized (16-48 rows is the typical sweet spot on 240-480 px panels).
-- **`full_frame_threshold_percent`**: Lower values collapse fragmented updates into a single full-frame pass; higher values preserve partial updates on screens with large static borders or round masks.
+- **`full_frame_threshold_percent`**: Defaults to `65%`. On large displays with multi-card or multi-region updates (e.g. 65-80% total dirty area), this default can silently promote partial updates into unnecessary full-frame redraws and copies. Audit `stats.full_frame` counts alongside `dirty_pixel_ratio` first; raise the threshold (e.g. to `80-85%`) when partial raster + copy beats full-frame cost, and separate static vs dynamic layers if dirty ratios stay high.
 - **`merge_overhead_px`**: Increase if your bus has high per-window command overhead; decrease if pixel transfer/raster cost dominates.
