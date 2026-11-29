@@ -33,24 +33,19 @@ Stick strictly to what these docs support — no API lists, no marketing fluff, 
 Paste the prompt below into a coding agent with access to your repository to assess MooncakeUI's integration value and adoption path under real engineering constraints.
 
 ```text
-Read the following MooncakeUI documents:
+Read these three MooncakeUI documents, then inspect the relevant parts of my project (hardware, display driver, memory limits, and current UI):
 
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/skills/mooncake-ui/SKILL.md
 
-Based on this project's hardware platform, display driver, resource constraints, and current UI implementation, provide a concise integration assessment:
+Tell me in plain language whether MooncakeUI is worth using here, in 3 short paragraphs (under 220 words):
 
-- **Project fit**: How well MooncakeUI matches this project's requirements.
-- **Integration opportunities**: Recommend at most 2 specific modules, covering current issues, recommended layers, and expected gains.
-- **Adoption path**: Outline the minimal viable integration path.
-- **Engineering risks**: Highlight the most critical resource constraints and migration risks.
+1. Start with your recommendation (adopt, try selectively, or pass) and the main reason.
+2. If it is worth trying, name 1–2 concrete parts to start with, which layer fits, and the smallest on-device test to verify the gain. If not, explain why and what to check in the current stack first.
+3. Call out the biggest hardware, memory, driver, or migration risk (or missing fact) that could change this decision.
 
-End with one short paragraph giving an overall recommendation: whether it is worth adopting, the primary decision basis, and the most valuable next step. If the gains are unclear, state directly that adoption is not recommended or requires further validation.
-
-Keep the entire response under 300 words. Do not recap the library overview, do not output full migration code, and do not modify any project files.
-
-Consult specific API or reference docs only when necessary — do not perform a full scan. Do not force a recommendation, and do not invent APIs or performance numbers.
+Skip any library recap, do not output migration code, and do not modify project files. Only look up specific API docs if needed, and do not guess APIs or performance numbers.
 ```
 
 ### Install the Agent Skill for Production Workflows
