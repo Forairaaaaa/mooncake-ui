@@ -1,56 +1,26 @@
-# M5Stack Tab5 host
+# M5Stack Tab5 (ESP32-P4) host
 
-This ESP-IDF example runs `l1_hello_world` on the Tab5 at 1280×720 in landscape.
-Mooncake UI draws to a 1,843,200-byte RGB565 surface in PSRAM. The display backend
-rotates dirty rectangles with PPA or falls back to CPU rotation. M5GFX allocates two
-DPI framebuffers (about 3.5 MiB total). The backend updates the first framebuffer
-and leaves it selected for scanout.
+ESP-IDF host for M5Stack Tab5 (ESP32-P4, MIPI-DSI `1280×720` landscape, PPA hardware rotation with CPU fallback).
 
 ## Build and flash
 
-Run these commands from the repository root. Replace the serial port with the
-port assigned to the Tab5.
-
-```sh
-DOCKER_CONTEXT=orbstack ./tools/dev_shell.sh idf.py -C examples/platforms/m5stack_tab5_esp32p4 \
-  -B /workspace/build/examples/m5stack_tab5_esp32p4 \
-  -DSDKCONFIG=/workspace/build/examples/m5stack_tab5_esp32p4/sdkconfig build
-./tools/flash_host.sh --idf build/examples/m5stack_tab5_esp32p4 \
-  --port /dev/cu.usbmodem101 --chip esp32p4
-```
-
-With an activated local ESP-IDF shell, use absolute build and `sdkconfig` paths.
+Run the commands below from the repository root in an activated ESP-IDF environment, replacing `<PORT>` with your device's serial port:
 
 ```sh
 idf.py -C examples/platforms/m5stack_tab5_esp32p4 \
   -B "$PWD/build/examples/m5stack_tab5_esp32p4" \
-  -DSDKCONFIG="$PWD/build/examples/m5stack_tab5_esp32p4/sdkconfig" build
+  -DSDKCONFIG="$PWD/build/examples/m5stack_tab5_esp32p4/sdkconfig" \
+  -DMCUI_EXAMPLE_APP=l1_hello_world build
+idf.py -C examples/platforms/m5stack_tab5_esp32p4 \
+  -B "$PWD/build/examples/m5stack_tab5_esp32p4" \
+  -p <PORT> flash monitor
 ```
 
-`-DMCUI_EXAMPLE_APP=l1_hello_world` selects the supported app explicitly. The build
-directory contains `sdkconfig` and `dependencies.lock`. ESP-IDF downloads M5GFX to
-`managed_components/` next to this README. That directory can be removed after building.
+## Serial output
 
-## ESP32-P4 revisions
+Open the serial monitor at `115200` baud to view display initialization logs (PPA or CPU rotation) and periodic frame-rate and rendering telemetry.
 
-The Docker ESP-IDF 5.4 build uses 360 MHz and targets early P4 v0.x/v1.x silicon.
-With ESP-IDF 5.5 or later, add a revision-specific SDK defaults file and use a
-fresh build directory for each silicon family. For P4 `< v3.0`, set
-`CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y` and `CONFIG_ESP32P4_REV_MIN_0=y`. For P4
-`v3.x`, use the SDK's v3.x revision selection and
-`CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y`. Pass the platform defaults and your
-revision defaults, in that order, as a semicolon-separated `SDKCONFIG_DEFAULTS` list.
+## Notes
 
-## Serial telemetry
-
-Open the serial console at 115200 baud. Each one-second report includes:
-
-| Field | Meaning |
-| --- | --- |
-| `app` | Selected application |
-| `fps` | Frames submitted per second |
-| `render_us` | Mean time per frame for recording and compositing, in microseconds |
-| `present_us` | Mean time per frame submitting dirty rectangles, in microseconds |
-| `dirty_rects`, `dirty_px` | Mean compositor damage rectangles and pixels per frame |
-| `free_psram` | Available PSRAM in bytes |
-| `stack_hwm` | Minimum main-task stack space remaining, in bytes |
+- **ESP32-P4 silicon revisions**: The default `sdkconfig.defaults` targets ESP-IDF 5.4 at 360 MHz for early P4 (`< v3.0`) silicon. On ESP-IDF 5.5+, pass a revision-specific defaults file alongside `sdkconfig.defaults` via `SDKCONFIG_DEFAULTS` in a clean build directory: set `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y` and `CONFIG_ESP32P4_REV_MIN_0=y` for `< v3.0`, or select the `v3.x` silicon revision with `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y` for `v3.x`.
+- **Docker build**: To build with the repository's Docker toolchain instead of a local ESP-IDF install, run `idf.py` through `./tools/dev_shell.sh` (using `/workspace/build/examples/m5stack_tab5_esp32p4` for `-B` and `-DSDKCONFIG`) and flash from the host with `./tools/flash_host.sh --idf build/examples/m5stack_tab5_esp32p4 --port <PORT> --chip esp32p4`.

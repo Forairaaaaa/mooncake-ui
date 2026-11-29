@@ -1,8 +1,8 @@
 # Development, simulation, and flashing guide
 
-This guide covers native host unit tests, the interactive WASM workbench, Docker cross-compilation for ESP-IDF and PlatformIO, and flashing or monitoring physical hardware.
+This guide covers native unit tests, the WebAssembly build preset, optional Docker cross-compilation for ESP-IDF and PlatformIO, and host-side flashing. For standalone desktop, browser, and board examples, see [`examples/README.md`](../examples/README.md).
 
-## 1. Build and run native headless unit tests
+## 1. Build and run native unit tests
 
 Run these commands from the repository root with no external dependencies:
 
@@ -12,82 +12,62 @@ cmake --build --preset headless --clean-first
 ctest --preset headless --output-on-failure
 ```
 
-Headless example binaries (such as `l1_basic_dial`, `l1_nineslice_demo`, `l1_showcase`, `l2_headless_panel`, `l3_settings_demo`, and `l3_widgets_showcase`) are built into `build/headless/`. Pass an output directory to any headless binary to export rendered PNG frames, dirty-rect overlay PNGs, and JSON diagnostic reports.
+To also build and test the optional L1 extension modules (all `OFF` by default), pass the corresponding flags at configure time—for example:
 
-## 2. Run the interactive WASM web workbench
+```sh
+cmake --preset headless \
+  -DMCUI_RENDER_VECTOR=ON \
+  -DMCUI_RENDER_EFFECTS=ON \
+  -DMCUI_RENDER_TTF=ON \
+  -DMCUI_RENDER_CODEC_QOI=ON \
+  -DMCUI_RENDER_CODEC_PNG=ON \
+  -DMCUI_RENDER_CODEC_JPEG=ON \
+  -DMCUI_RENDER_CODEC_GIF=ON
+cmake --build --preset headless
+ctest --preset headless --output-on-failure
+```
 
-The setup script installs Emscripten inside the repository at `.tools/emsdk/` without modifying the global environment:
+## 2. Build the WebAssembly backend preset
+
+The setup script installs Emscripten inside the repository at `.tools/emsdk/` without modifying your global environment:
 
 ```sh
 ./tools/setup_emsdk.sh
 source .tools/emsdk/emsdk_env.sh
 cmake --preset wasm
 cmake --build --preset wasm
-python3 -m http.server 8080 -d build/wasm
 ```
 
-Open `http://localhost:8080` in a browser to run `l1_wasm_dial`. The workbench provides a circular-display bezel, physical side-button simulation, an output slider, a dirty-rect overlay toggle, and the `window.__mcui` automation interface.
+This builds `mcui_wasm` and the core libraries for WebAssembly. To build and run the interactive browser example, see [`examples/platforms/wasm/README.md`](../examples/platforms/wasm/README.md).
 
-## 3. Cross-compile with the unified ESP-IDF and PlatformIO Docker image
+## 3. Cross-compile with the Docker toolchain (optional)
 
-Start OrbStack on macOS, then build and run the unified container image from the repository root. The image bundles ESP-IDF v5.4 alongside PlatformIO in `/opt/pio-venv`. On Linux, use the default Docker context instead of `orbstack`.
+The repository provides a Docker image bundling ESP-IDF v5.4 alongside PlatformIO (`/opt/pio-venv`). Build the container image once from the repository root:
 
 ```sh
-export DOCKER_CONTEXT=orbstack
 docker compose -f docker/compose.yml build dev
-
-# ESP-IDF build (esp32 for Core2; esp32s3 for CoreS3/Dial/StopWatch)
-./tools/dev_shell.sh idf.py -C examples/esp_idf_m5unified set-target esp32
-./tools/dev_shell.sh idf.py -C examples/esp_idf_m5unified build
-
-# PlatformIO build (m5stack-core2 for Core2; esp32-s3 for S3 boards)
-./tools/dev_shell.sh pio run -d examples/pio_m5unified -e m5stack-core2
 ```
 
-Run `./tools/dev_shell.sh` without arguments to open an interactive shell inside the container. If you already have ESP-IDF 5.2+ exported on the host, you can run `idf.py set-target esp32 && idf.py build flash monitor` directly inside `examples/esp_idf_m5unified/`.
-
-## 4. Flash hardware and monitor serial output
-
-### Path A: direct host flashing on macOS (recommended)
-
-Install `esptool` in the host Python environment:
+Run commands inside the container with `./tools/dev_shell.sh` (or run it with no arguments to open an interactive shell). For example, to build an ESP-IDF platform host:
 
 ```sh
-python3 -m pip install 'esptool>=4.8,<5'
+./tools/dev_shell.sh idf.py -C examples/platforms/m5stack_stopwatch_c152 \
+  -B /workspace/build/examples/m5stack_stopwatch_c152 \
+  -DSDKCONFIG=/workspace/build/examples/m5stack_stopwatch_c152/sdkconfig \
+  -DMCUI_EXAMPLE_APP=l1_hello_world build
 ```
 
-Connect the board, find its serial port with `ls /dev/cu.*`, and export `SERIAL_PORT`. Both ESP-IDF and PlatformIO builds generate the `flash_args` file required for a full flash:
+If you use a non-default Docker context, set `DOCKER_CONTEXT` in your shell before invoking `docker compose` or `./tools/dev_shell.sh`. If you already have ESP-IDF installed locally, run `idf.py` directly on the host as documented in each platform's `README.md`.
+
+## 4. Flash hardware from the host
+
+When building inside Docker, you can flash the generated build directory directly from the host using `esptool` (`python3 -m pip install 'esptool>=4.8,<5'`) and `./tools/flash_host.sh`. Both ESP-IDF (`--idf`) and PlatformIO (`--pio`) build directories containing `flash_args` are supported.
+
+Replace `<PORT>` with your device's serial port:
 
 ```sh
-./tools/flash_host.sh --idf examples/esp_idf_m5unified/build --port "$SERIAL_PORT"
-./tools/flash_host.sh --pio examples/pio_m5unified/.pio/build/m5stack-core2 --port "$SERIAL_PORT"
+./tools/flash_host.sh --idf build/examples/m5stack_stopwatch_c152 --port <PORT> --chip esp32s3
+./tools/flash_host.sh --idf build/examples/m5stack_tab5_esp32p4 --port <PORT> --chip esp32p4
 ```
 
-When flashing an ESP32-S3 target, point to the S3 build directory and append `--chip esp32s3`.
-
-### Path B: container flashing and monitoring over RFC2217 (optional)
-
-Start the RFC2217 bridge on the host and leave it running (see the [ESP-IDF Docker serial documentation](https://docs.espressif.com/projects/esp-idf/en/v5.4/esp32/api-guides/tools/idf-docker-image.html)):
-
-```sh
-esp_rfc2217_server.py -p 4000 "$SERIAL_PORT"
-```
-
-In a second terminal, flash and monitor from inside the container. Pass `--dtr 0 --rts 0` when running the PlatformIO monitor on Core2 so opening the port does not reset the board into download mode:
-
-```sh
-export DOCKER_CONTEXT=orbstack
-PORT_URL='rfc2217://host.docker.internal:4000?ign_set_control'
-
-./tools/dev_shell.sh idf.py -C examples/esp_idf_m5unified -p "$PORT_URL" flash monitor
-./tools/dev_shell.sh pio run -d examples/pio_m5unified -e m5stack-core2 -t upload --upload-port "$PORT_URL"
-./tools/dev_shell.sh pio device monitor -d examples/pio_m5unified -e m5stack-core2 \
-  --dtr 0 --rts 0 --port "$PORT_URL"
-```
-
-## 5. On-device example controls
-
-Both `examples/esp_idf_m5unified` and `examples/pio_m5unified` detect the board model and display resolution automatically via `M5.begin()`. They render using 32-line internal-SRAM strips by default and print `fps`, `render_us`, `dirty_rects`, `dirty_ratio`, and free internal SRAM once per second on both the screen and serial console:
-
-* Touch devices: drag the output slider, tap switches, and hold the Confirm button for 600 ms to confirm.
-* Physical buttons: press `BtnA` or `BtnC` to move focus; press `BtnB` to toggle switches, enter or exit slider adjustment mode, or hold to confirm (while adjusting a slider, `BtnA` and `BtnC` decrement or increment the value).
+For container-based flashing or serial monitoring over TCP, you can optionally forward the host serial port with `esp_rfc2217_server.py` (see the [ESP-IDF Docker serial guide](https://docs.espressif.com/projects/esp-idf/en/v5.4/esp32/api-guides/tools/idf-docker-image.html)) and pass `rfc2217://host.docker.internal:4000?ign_set_control` to `idf.py -p ... flash monitor` inside `./tools/dev_shell.sh`.

@@ -1,31 +1,25 @@
 # M5Stack StopWatch (C152) host
 
-ESP-IDF 5.4 host for M5Stack StopWatch C152 (ESP32-S3, 80 MHz Octal PSRAM, CO5300 `468×466` round QSPI AMOLED, dual 32-row internal DMA SRAM strips, GPIO 38 TE sync).
+ESP-IDF 5.4 host for M5Stack StopWatch C152 (ESP32-S3, CO5300 `468×466` round QSPI AMOLED, dual-strip DMA with TE sync).
 
-Run the commands below from the repository root.
+## Build and flash
 
-## Build with Docker and flash from host
-
-Replace `/dev/cu.usbmodem101` with the serial port assigned to your StopWatch:
+Run the commands below from the repository root in an activated ESP-IDF 5.4 environment, replacing `<PORT>` with your device's serial port:
 
 ```sh
-DOCKER_CONTEXT=orbstack ./tools/dev_shell.sh idf.py -C examples/platforms/m5stack_stopwatch_c152 \
-  -B /workspace/build/examples/m5stack_stopwatch_c152 \
-  -DSDKCONFIG=/workspace/build/examples/m5stack_stopwatch_c152/sdkconfig build
-./tools/flash_host.sh --idf build/examples/m5stack_stopwatch_c152 --port /dev/cu.usbmodem101 --chip esp32s3
+idf.py -C examples/platforms/m5stack_stopwatch_c152 \
+  -B "$PWD/build/examples/m5stack_stopwatch_c152" \
+  -DSDKCONFIG="$PWD/build/examples/m5stack_stopwatch_c152/sdkconfig" \
+  -DMCUI_EXAMPLE_APP=l1_hello_world build
+idf.py -C examples/platforms/m5stack_stopwatch_c152 \
+  -B "$PWD/build/examples/m5stack_stopwatch_c152" \
+  -p <PORT> flash monitor
 ```
 
-## Build with local ESP-IDF 5.4
+## Serial output
 
-From an activated ESP-IDF 5.4 shell:
+Open the serial monitor at `115200` baud to view board initialization logs and periodic frame-rate and rendering telemetry.
 
-```sh
-idf.py -C examples/platforms/m5stack_stopwatch_c152 -B "$PWD/build/examples/m5stack_stopwatch_c152" \
-  -DSDKCONFIG="$PWD/build/examples/m5stack_stopwatch_c152/sdkconfig" build
-```
+## Notes
 
-## Serial output and generated files
-
-Open the host serial port at `115200` baud to view board initialization (PM1, IOE1, CO5300, DMA strips, TE) and one telemetry line per second.
-
-ESP-IDF downloads `M5GFX` into `examples/platforms/m5stack_stopwatch_c152/managed_components/` during configuration. This generated directory can be removed after building and should stay out of version control.
+- To build with the repository's Docker toolchain instead of a local ESP-IDF install, run `idf.py` through `./tools/dev_shell.sh` (using `/workspace/build/examples/m5stack_stopwatch_c152` for `-B` and `-DSDKCONFIG`) and flash from the host with `./tools/flash_host.sh --idf build/examples/m5stack_stopwatch_c152 --port <PORT> --chip esp32s3`.
