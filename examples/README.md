@@ -18,6 +18,7 @@ Examples follow a decoupled `apps/` × `platforms/` layout:
 | Platform | Target | Guide |
 | :--- | :--- | :--- |
 | `sdl` | Desktop (SDL2) | [`platforms/sdl/README.md`](platforms/sdl/README.md) |
+| `headless` | Native CLI (default app: `l1_benchmark`) | [`platforms/headless/README.md`](platforms/headless/README.md) |
 | `wasm` | Browser (WebAssembly / Emscripten) | [`platforms/wasm/README.md`](platforms/wasm/README.md) |
 | `m5stack_stopwatch_c152` | M5Stack StopWatch C152 (ESP32-S3, 468×466 round AMOLED) | [`platforms/m5stack_stopwatch_c152/README.md`](platforms/m5stack_stopwatch_c152/README.md) |
 | `m5stack_tab5_esp32p4` | M5Stack Tab5 (ESP32-P4, 1280×720 MIPI-DSI) | [`platforms/m5stack_tab5_esp32p4/README.md`](platforms/m5stack_tab5_esp32p4/README.md) |
