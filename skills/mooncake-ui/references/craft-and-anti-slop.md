@@ -20,9 +20,11 @@ Eliminate these recurring failure modes before shipping:
 - **Never draw crude jagged pixel icons**: Bake uniform-stroke 4-bit `AlphaMaskAsset` icons (e.g. Tabler Icons or Lucide, MIT/ISC) using `tools/asset_baker/bake_icon.py` (in the `mooncake-ui` repository).
 - **Calibrate grays for RGB565 glass**: On 16-bit RGB565 panels (5-6-5 bits), pick neutral grays where `R5 == G6/2 == B5` (8-bit multiples of 8) to avoid green or purple tinting on dark surfaces.
 - **Avoid high-contrast slab clash**: Do not stack giant pure-white and pure-black blocks. Use subtle tonal elevation for large containers and reserve `accent` for primary actions and active state indicators.
-- **Eliminate decorative noise**: Remove unnecessary heavy borders, gratuitous gradients, and redundant dividers. Rely on a consistent **4px spacing grid**, clear type scale (`kTitle` / `kBody` / `kCaption`), and breathing room.
+- **Eliminate decorative noise**: Remove unnecessary heavy borders, gratuitous gradients, and redundant dividers. For grouped settings or lists, prefer borderless tonal panels (`surface` raised clearly above `bg` on dark RGB565 panels, e.g. `#202020` over `#101010`) with inset 1px hairlines between rows and press highlights only on interaction, rather than putting a 1px box around every row.
+- **Keep secondary chrome quiet & semantics clear**: Use borderless icon/chevron buttons for header navigation (`WithStyles`), and apply semantic destructive colors locally (e.g. muted red in dark mode, deep red in light mode) on reset/delete actions and confirmations.
 - **Design for real input hardware**:
-  - Touch: keep interactive targets >= 34 px tall (44-48 px on finger-primary screens).
+  - Touch: keep interactive targets >= 34 px tall (44-48 px on finger-primary screens); disambiguate vertical scrolling from horizontal `Slider` drags when sliders sit inside a `ScrollView`.
+  - Circular displays: compute top/bottom safe padding from `IMaskSpanProvider::RowSpan()` rather than hardcoded margins, let home headers scroll with the list, and draw a curved rim scrollbar (`Canvas::Arc`) when scrollable.
   - Keys / rotary encoders: ensure every interactive element has a clear, restrained `focus_ring` and predictable focus order inside `FocusManager` and `ScrollView`.
 
 ## 3. Motion Physics & Feel Guidelines

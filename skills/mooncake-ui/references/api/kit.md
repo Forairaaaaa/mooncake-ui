@@ -1,6 +1,6 @@
 # L3 Declarative UI Kit API (`mcui::kit`)
 
-> Namespace: `mcui::kit` · Depends on `mcui::core` and `mcui::render` · Default skin tokens and geometry are documented in [`docs/L3_DEFAULT_THEME.md`](../craft-and-anti-slop.md).
+> Namespace: `mcui::kit` · Depends on `mcui::core` and `mcui::render` · Styling and craft guidelines are in [`craft-and-anti-slop.md`](../craft-and-anti-slop.md).
 
 ---
 
