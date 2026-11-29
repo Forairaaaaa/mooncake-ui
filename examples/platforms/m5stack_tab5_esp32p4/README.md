@@ -1,6 +1,6 @@
 # M5Stack Tab5 (ESP32-P4) host
 
-ESP-IDF host for M5Stack Tab5 (ESP32-P4, MIPI-DSI `1280×720` landscape, PPA hardware rotation with CPU fallback).
+ESP-IDF host for M5Stack Tab5 (ESP32-P4, native `720×1280` MIPI-DSI portrait).
 
 ## Build and flash
 
@@ -16,9 +16,11 @@ idf.py -C examples/platforms/m5stack_tab5_esp32p4 \
   -p <PORT> flash monitor
 ```
 
+Pass `-DMCUI_EXAMPLE_APP=l3_settings` to build the touch settings demo, or `-DMCUI_EXAMPLE_APP=l1_confetti` for the confetti demo.
+
 ## Serial output
 
-Open the serial monitor at `115200` baud to view display initialization logs (PPA or CPU rotation) and periodic frame-rate and rendering telemetry.
+Open the serial monitor at `115200` baud to view display and touch initialization logs and periodic frame-rate and rendering telemetry.
 
 ## Notes
 

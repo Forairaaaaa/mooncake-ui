@@ -4,7 +4,9 @@
 #include <cinttypes>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <span>
+#include <type_traits>
 
 #include "driver/i2c_master.h"
 #include "esp_log.h"
@@ -26,6 +28,11 @@ constexpr int kI2cProbeRetryMs = 5;
 constexpr int kIoeWakeTimeoutMs = 10;
 constexpr int kIoeWakeSettleMs = 10;
 constexpr int kIoeWakeRetryMs = 800;
+#if defined(MCUI_C152_TOUCH)
+constexpr bool kEnableTouch = true;
+#else
+constexpr bool kEnableTouch = false;
+#endif
 
 enum class ProbeMode { kReadIdentity, kWakeBeforeRead };
 
@@ -74,7 +81,13 @@ class I2cDevice {
   }
 
   bool Read(uint8_t reg, uint8_t& value) const {
-    return i2c_master_transmit_receive(handle_, &reg, 1, &value, 1, kI2cTimeoutMs) == ESP_OK;
+    return Read(reg, {&value, 1}, kI2cTimeoutMs);
+  }
+
+  bool Read(uint8_t reg, std::span<uint8_t> values, int timeout_ms) const {
+    const auto result =
+        i2c_master_transmit_receive(handle_, &reg, 1, values.data(), values.size(), timeout_ms);
+    return result == ESP_OK;
   }
 
   bool Write(uint8_t reg, uint8_t value) const {
@@ -150,9 +163,11 @@ bool InitIoe1(i2c_master_bus_handle_t bus) {
   constexpr uint8_t kGpioPullUp = 0x09;
   constexpr uint8_t kGpioPullDown = 0x0B;
   constexpr uint8_t kGpioDrive = 0x13;
+  constexpr uint8_t kTouchReset = kEnableTouch ? 1u << 3 : 0;
   constexpr uint8_t kOledReset = 1u << 4;
   constexpr uint8_t kOledPower = 1u << 7;
   constexpr uint8_t kOledPinsMask = kOledReset | kOledPower;
+  constexpr uint8_t kOutputPins = kOledPinsMask | kTouchReset;
   constexpr int kReadbackAttempts = 15;
 
   I2cDevice ioe1;
@@ -160,17 +175,24 @@ bool InitIoe1(i2c_master_bus_handle_t bus) {
        !ioe1.Probe(bus, 0x6F, kIdentityRegisters, ProbeMode::kWakeBeforeRead)) ||
       !ioe1.Update(kI2cConfig, kI2cSleepMask, 0) ||
       !ioe1.Update(kI2cConfig, kI2cSleepMask, 0) ||
-      !ioe1.Update(kGpioPullUp, kOledPinsMask, 0) ||
-      !ioe1.Update(kGpioPullDown, kOledPinsMask, 0) ||
-      !ioe1.Update(kGpioDrive, kOledPinsMask, 0) ||
-      !ioe1.Update(kGpioMode, 0, kOledPinsMask) ||
-      !ioe1.Update(kGpioOutput, 0, kOledPinsMask)) {
+      !ioe1.Update(kGpioPullUp, kOutputPins, 0) ||
+      !ioe1.Update(kGpioPullDown, kOutputPins, 0) ||
+      !ioe1.Update(kGpioDrive, kOutputPins, 0) ||
+      !ioe1.Update(kGpioMode, 0, kOutputPins) ||
+      !ioe1.Update(kGpioOutput, kTouchReset, kOledPinsMask)) {
     ESP_LOGE(kTag, "IOE1 initialization failed");
     return false;
   }
   for (int attempt = 0; attempt < kReadbackAttempts; ++attempt) {
     uint8_t input = 0;
     if (ioe1.Read(kGpioInput, input) && (input & kOledPower) != 0) {
+      if constexpr (kEnableTouch) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        if (!ioe1.Update(kGpioOutput, 0, kTouchReset)) {
+          ESP_LOGE(kTag, "CST820B reset failed");
+          return false;
+        }
+      }
       vTaskDelay(pdMS_TO_TICKS(50));
       ESP_LOGI(kTag, "IOE1 initialized, L3B_EN high");
       return true;
@@ -184,7 +206,7 @@ bool InitIoe1(i2c_master_bus_handle_t bus) {
   return false;
 }
 
-bool InitBoardPower() {
+i2c_master_bus_handle_t InitBoardPower() {
   i2c_master_bus_config_t config{};
   config.i2c_port = I2C_NUM_0;
   config.sda_io_num = GPIO_NUM_47;
@@ -196,12 +218,78 @@ bool InitBoardPower() {
   const esp_err_t result = i2c_new_master_bus(&config, &bus);
   if (result != ESP_OK) {
     ESP_LOGE(kTag, "I2C initialization failed: %s", esp_err_to_name(result));
-    return false;
+    return nullptr;
   }
-  const bool ready = InitPm1(bus) && InitIoe1(bus);
+  if (InitPm1(bus) && InitIoe1(bus)) {
+    return bus;
+  }
   i2c_del_master_bus(bus);
-  return ready;
+  return nullptr;
 }
+
+class TouchInput {
+ public:
+  bool Init(i2c_master_bus_handle_t bus) {
+    constexpr uint8_t kIdentityRegisters[]{0xA7, 0xA9};
+    if (!device_.Probe(bus, 0x15, kIdentityRegisters)) {
+      ESP_LOGE(kTag, "CST820B initialization failed");
+      return false;
+    }
+    ESP_LOGI(kTag, "CST820B touch ready");
+    return true;
+  }
+
+  void Poll(IExampleApp& app, uint32_t now_ms) {
+    constexpr uint32_t kSampleMs = 8;
+    constexpr uint32_t kReleaseTimeoutMs = 48;
+    if (now_ms - last_sample_ms_ < kSampleMs) {
+      return;
+    }
+    last_sample_ms_ = now_ms;
+    uint8_t data[5]{};
+    const bool read = device_.Read(0x02, data, 12);
+    if (read) {
+      last_response_ms_ = now_ms;
+    } else if (!down_ || now_ms - last_response_ms_ < kReleaseTimeoutMs) {
+      return;
+    }
+
+    const bool touched = read && (data[0] & 0x0Fu) != 0 && (data[1] >> 6) != 1;
+    const render::Point point{
+        static_cast<int16_t>(std::min<int>(((data[1] & 0x0F) << 8) | data[2], kDisplayWidth - 1)),
+        static_cast<int16_t>(std::min<int>(((data[3] & 0x0F) << 8) | data[4], kDisplayHeight - 1))};
+    if (touched && (!down_ || point.x != position_.x || point.y != position_.y)) {
+      const auto type =
+          down_ ? core::InputEventType::kPointerMove : core::InputEventType::kPointerDown;
+      app.OnInput({.type = type, .timestamp_ms = now_ms, .pos = point});
+      position_ = point;
+    } else if (!touched && down_) {
+      app.OnInput({.type = core::InputEventType::kPointerUp, .timestamp_ms = now_ms,
+                   .pos = position_});
+    }
+    down_ = touched;
+  }
+
+ private:
+  I2cDevice device_;
+  uint32_t last_sample_ms_ = 0;
+  uint32_t last_response_ms_ = 0;
+  render::Point position_{};
+  bool down_ = false;
+};
+
+class SnapshotAllocator final : public render::IAllocator {
+ public:
+  void* Allocate(const render::AllocRequest& request) override {
+    if (!request.Valid() || request.domain != render::MemoryDomain::kPsramPreferred) {
+      return nullptr;
+    }
+    return heap_caps_aligned_alloc(std::max(request.alignment, alignof(void*)), request.bytes,
+                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  }
+
+  void Deallocate(void* ptr, const render::AllocRequest&) override { heap_caps_free(ptr); }
+};
 
 struct Telemetry {
   uint32_t frames = 0;
@@ -228,17 +316,21 @@ struct Telemetry {
   }
 };
 
-void RunApp(DmaStripBackend& backend) {
+void RunApp(DmaStripBackend& backend, i2c_master_bus_handle_t bus) {
   const render::DisplayCaps caps = backend.Caps();
   auto& app = GetExampleApp();
-  if (!app.Init({.caps = caps})) {
+  SnapshotAllocator allocator;
+  TouchInput touch;
+  const bool touch_ready = kEnableTouch && touch.Init(bus);
+  if (!app.Init({.caps = caps, .allocator = kEnableTouch ? &allocator : nullptr})) {
     ESP_LOGE(kTag, "App initialization failed: %s", app.Name());
     return;
   }
 
   // Keep both frame lists out of the 10 KiB main-task stack.
-  static render::StaticDisplayList<128> current;
-  static render::StaticDisplayList<128> history;
+  constexpr std::size_t kDisplayListCapacity = kEnableTouch ? 256 : 128;
+  static render::StaticDisplayList<kDisplayListCapacity> current;
+  static render::StaticDisplayList<kDisplayListCapacity> history;
   auto& list = current.List();
   render::SoftwareRasterizer rasterizer;
   render::Compositor compositor(backend, rasterizer,
@@ -253,6 +345,9 @@ void RunApp(DmaStripBackend& backend) {
   Telemetry telemetry;
   for (;;) {
     const auto now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1'000);
+    if (touch_ready) {
+      touch.Poll(app, now_ms);
+    }
     app.Update(now_ms - last_ms, now_ms);
     last_ms = now_ms;
     if (app.NeedsRedraw()) {
@@ -288,7 +383,10 @@ void RunApp(DmaStripBackend& backend) {
 
 extern "C" void app_main() {
   using namespace mcui::examples::m5stack_stopwatch_c152;
-  if (!InitBoardPower()) {
+  using Bus = std::remove_pointer_t<i2c_master_bus_handle_t>;
+  const std::unique_ptr<Bus, decltype(&i2c_del_master_bus)> bus(InitBoardPower(),
+                                                              i2c_del_master_bus);
+  if (!bus) {
     return;
   }
 
@@ -314,5 +412,5 @@ extern "C" void app_main() {
   }
   display.setTearScanline(380);
   ESP_LOGI(kTag, "TE attached on GPIO %d, scanline 380", static_cast<int>(kTearPin));
-  RunApp(backend);
+  RunApp(backend, bus.get());
 }

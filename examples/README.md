@@ -12,6 +12,11 @@ Examples follow a decoupled `apps/` × `platforms/` layout:
 | :--- | :--- | :--- |
 | `l1_benchmark` | L1 (`mcui::render`) | 15 deterministic rasterization and dirty-region benchmarks with a timing and coverage report |
 | `l1_confetti` | L1 (`mcui::render`) | Falling confetti with tumbling paper pieces (inspired by [canvas-confetti](https://github.com/catdad/canvas-confetti)); no input required |
+| `l3_settings` | L2 + L3 (`mcui::core`, `mcui::kit`) | Touch settings with inertial scrolling, sliders, themes, and a reset dialog on rectangular and round displays |
+
+For `l3_settings`, the build uses Python 3 with Pillow (or `uv` to supply Pillow) to
+bake [Inter Tight](https://github.com/googlefonts/inter-gf-tight) and [Tabler Icons](https://github.com/tabler/tabler-icons).
+Pass `-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` to use the built-in font and skip icons and downloads.
 
 ## Platforms
 
@@ -21,7 +26,7 @@ Examples follow a decoupled `apps/` × `platforms/` layout:
 | `headless` | Native CLI (default app: `l1_benchmark`) | [`platforms/headless/README.md`](platforms/headless/README.md) |
 | `wasm` | Browser (WebAssembly / Emscripten) | [`platforms/wasm/README.md`](platforms/wasm/README.md) |
 | `m5stack_stopwatch_c152` | M5Stack StopWatch C152 (ESP32-S3, 468×466 round AMOLED) | [`platforms/m5stack_stopwatch_c152/README.md`](platforms/m5stack_stopwatch_c152/README.md) |
-| `m5stack_tab5_esp32p4` | M5Stack Tab5 (ESP32-P4, 1280×720 MIPI-DSI) | [`platforms/m5stack_tab5_esp32p4/README.md`](platforms/m5stack_tab5_esp32p4/README.md) |
+| `m5stack_tab5_esp32p4` | M5Stack Tab5 (ESP32-P4, 720×1280 MIPI-DSI portrait) | [`platforms/m5stack_tab5_esp32p4/README.md`](platforms/m5stack_tab5_esp32p4/README.md) |
 
 ## Adding an app or platform
 

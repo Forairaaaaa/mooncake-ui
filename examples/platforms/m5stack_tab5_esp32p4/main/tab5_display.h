@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -72,7 +73,7 @@ class Tab5DisplayBackend final : public render::IDisplayBackend {
     }
   }
 
-  bool Init(uint8_t rotation = 1) {
+  bool Init(uint8_t rotation = 0) {
     if (rotation > 3 || !display_.InitNoClear()) {
       ESP_LOGE(kTag, "M5GFX initialization failed (rotation=%u)", static_cast<unsigned>(rotation));
       return false;
@@ -118,10 +119,15 @@ class Tab5DisplayBackend final : public render::IDisplayBackend {
       return false;
     }
 
-    InitPpa(*panel, config.offset_rotation);
+    if (rotation_ != 0) {
+      InitPpa(*panel, config.offset_rotation);
+    }
     display_.setBrightness(128);
+    const char* scanout = rotation_ == 0    ? "native row copy"
+                          : ppa_client_   ? "PPA SRM burst=32"
+                                          : "CPU rotation";
     ESP_LOGI(kTag, "DPI initialized (%dx%d, logical PSRAM buffer=%zu bytes, %s)",
-             width_, height_, frame_bytes_, ppa_client_ != nullptr ? "PPA SRM burst=32" : "CPU");
+             width_, height_, frame_bytes_, scanout);
     return true;
   }
 
@@ -132,6 +138,18 @@ class Tab5DisplayBackend final : public render::IDisplayBackend {
   render::Surface FrameSurface() const {
     return render::Surface::FromBytes(frame_buffer_, width_, height_, width_ * sizeof(uint16_t),
                                       render::PixelFormat::kRgb565);
+  }
+
+  bool has_touch() const { return display_.touch() != nullptr; }
+
+  bool ReadTouch(render::Point& point) {
+    lgfx::touch_point_t sample{};
+    if (display_.getTouch(&sample) == 0) {
+      return false;
+    }
+    point = {static_cast<int16_t>(std::clamp<int>(sample.x, 0, width_ - 1)),
+             static_cast<int16_t>(std::clamp<int>(sample.y, 0, height_ - 1))};
+    return true;
   }
 
   bool present_ok() const { return present_ok_; }

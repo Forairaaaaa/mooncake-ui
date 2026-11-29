@@ -16,6 +16,8 @@ idf.py -C examples/platforms/m5stack_stopwatch_c152 \
   -p <PORT> flash monitor
 ```
 
+Pass `-DMCUI_EXAMPLE_APP=l3_settings` to build the touch settings demo (with CST820B touch input), or `-DMCUI_EXAMPLE_APP=l1_confetti` for the confetti demo.
+
 ## Serial output
 
 Open the serial monitor at `115200` baud to view board initialization logs and periodic frame-rate and rendering telemetry.

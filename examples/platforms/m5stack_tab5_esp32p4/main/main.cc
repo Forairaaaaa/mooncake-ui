@@ -15,9 +15,16 @@
 #include "common/example_app.h"
 #include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/software_rasterizer.h"
+#include "mooncake_ui/render/std_allocator.h"
 
 namespace mcui::examples::m5stack_tab5_esp32p4 {
 namespace {
+
+#if defined(MCUI_TAB5_TOUCH)
+constexpr bool kEnableTouch = true;
+#else
+constexpr bool kEnableTouch = false;
+#endif
 
 bool InitNvs() {
   auto result = nvs_flash_init();
@@ -65,13 +72,15 @@ struct Telemetry {
 void RunApp(Tab5DisplayBackend& backend) {
   const auto caps = backend.Caps();
   auto& app = GetExampleApp();
-  if (!app.Init({.caps = caps})) {
+  render::StdHeapAllocator allocator;
+  if (!app.Init({.caps = caps, .allocator = kEnableTouch ? &allocator : nullptr})) {
     ESP_LOGE(kTag, "App initialization failed: %s", app.Name());
     return;
   }
 
-  static render::StaticDisplayList<128> current;
-  static render::StaticDisplayList<128> history;
+  constexpr std::size_t kDisplayListCapacity = kEnableTouch ? 256 : 128;
+  static render::StaticDisplayList<kDisplayListCapacity> current;
+  static render::StaticDisplayList<kDisplayListCapacity> history;
   auto& list = current.List();
   render::SoftwareRasterizer rasterizer;
   render::CompositorConfig config{};
@@ -84,9 +93,31 @@ void RunApp(Tab5DisplayBackend& backend) {
 
   int64_t telemetry_start = esp_timer_get_time();
   uint32_t last_ms = static_cast<uint32_t>(telemetry_start / 1'000);
+  uint32_t last_touch_ms = last_ms;
+  render::Point touch_position{};
+  bool touched = false;
+  const bool touch_ready = kEnableTouch && backend.has_touch();
+  if constexpr (kEnableTouch) {
+    ESP_LOGI(kTag, "M5GFX touch %s", touch_ready ? "ready" : "unavailable");
+  }
   Telemetry telemetry;
   for (;;) {
     const auto now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1'000);
+    if (touch_ready && now_ms - last_touch_ms >= 8) {
+      last_touch_ms = now_ms;
+      render::Point point;
+      const bool down = backend.ReadTouch(point);
+      if (down && (!touched || point.x != touch_position.x || point.y != touch_position.y)) {
+        const auto type =
+            touched ? core::InputEventType::kPointerMove : core::InputEventType::kPointerDown;
+        app.OnInput({.type = type, .timestamp_ms = now_ms, .pos = point});
+        touch_position = point;
+      } else if (!down && touched) {
+        app.OnInput({.type = core::InputEventType::kPointerUp, .timestamp_ms = now_ms,
+                     .pos = touch_position});
+      }
+      touched = down;
+    }
     app.Update(now_ms - last_ms, now_ms);
     last_ms = now_ms;
     if (app.NeedsRedraw()) {

@@ -10,7 +10,12 @@ cmake --build build/examples/sdl
 ./build/examples/sdl/mcui_example_sdl
 ```
 
+To try the touch settings page, configure with `-DMCUI_EXAMPLE_APP=l3_settings`.
+Click to open a page, drag the list to scroll, and drag sliders to change their
+values. To try the round layout, run with `--width 468 --height 466 --round`.
+
 ## Options
 
 - `--width W --height H` — override the default `320×240` logical screen size.
+- `--round` — use an elliptical display mask fitted to the chosen size.
 - Close the window or press `Esc` to quit.

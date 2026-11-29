@@ -1,11 +1,22 @@
 get_filename_component(MOONCAKE_UI_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
 get_filename_component(MCUI_COMPONENT_NAME "${MOONCAKE_UI_DIR}" NAME)
 
+set(app_sources main.cc)
+if(NOT MCUI_EXAMPLE_APP STREQUAL "l3_settings")
+  list(APPEND app_sources "../../../apps/${MCUI_EXAMPLE_APP}/app.cc")
+endif()
+
 idf_component_register(
-  SRCS "main.cc" "../../../apps/${MCUI_EXAMPLE_APP}/app.cc"
+  SRCS ${app_sources}
   INCLUDE_DIRS "." "../../.."
   REQUIRES ${MCUI_COMPONENT_NAME} M5GFX nvs_flash esp_driver_ppa esp_hw_support esp_timer
 )
+
+if(MCUI_EXAMPLE_APP STREQUAL "l3_settings")
+  add_subdirectory("../../../apps/l3_settings" "${CMAKE_BINARY_DIR}/example_app")
+  target_link_libraries(${COMPONENT_LIB} PRIVATE mcui_example_l3_settings)
+  target_compile_definitions(${COMPONENT_LIB} PRIVATE MCUI_TAB5_TOUCH=1)
+endif()
 
 target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_20)
 target_compile_options(${COMPONENT_LIB} PRIVATE -std=gnu++20 -Wall -Wextra -fno-exceptions -fno-rtti)

@@ -12,6 +12,7 @@ cmake --build build/examples/headless --config Release
 
 `MCUI_EXAMPLE_APP` defaults to `l1_benchmark`. To build the falling confetti
 demo, add `-DMCUI_EXAMPLE_APP=l1_confetti` to the configure command.
+Use `-DMCUI_EXAMPLE_APP=l3_settings` for the touch settings demo.
 Single-configuration generators default to `Release`.
 
 ## Run example app
@@ -23,6 +24,13 @@ Single-configuration generators default to `Release`.
 Pixel verification compares each recorded frame with a full redraw and returns
 an error if any pixels differ. The comparison and reference redraw are excluded
 from the reported frame time.
+
+To capture settings on a round screen after building with `l3_settings`:
+
+```sh
+./build/examples/headless/mcui_example_headless --width 468 --height 466 --round \
+  --frames 30 --verify-pixels --save-png /tmp/l3_settings_round.png
+```
 
 ## Run L1 microbenchmark
 
@@ -39,6 +47,7 @@ additional per-command median.
 - `--width W` and `--height H` set the example size. The default is `320×240`,
   and each dimension is clamped to `[64, 1920]`.
 - `--frames N` sets the number of example update ticks. The default is `670`.
+- `--round` masks the display to an ellipse fitted to the chosen dimensions.
 - `--verify-pixels` enables the full redraw comparison.
 - `--save-png PATH` saves the final example frame as a PNG.
 - `--json PATH` saves the example summary or microbenchmark results.

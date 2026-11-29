@@ -2,6 +2,7 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
@@ -35,9 +36,30 @@ using Clock = std::chrono::steady_clock;
 constexpr uint32_t kFrameMs = 16;
 constexpr auto kClearColor = render::Color::FromHex(0x000000);
 
+class RoundScreenMask final : public render::IMaskSpanProvider {
+ public:
+  RoundScreenMask(int16_t width, int16_t height) : width_(width), height_(height) {}
+
+  render::Span RowSpan(int16_t y) const override {
+    if (y < 0 || y >= height_ || width_ <= 0) {
+      return {};
+    }
+    const double dy = (2.0 * y + 1.0) / height_ - 1.0;
+    const double center = (width_ - 1) * 0.5;
+    const double half = width_ * 0.5 * std::sqrt(1.0 - dy * dy);
+    return {static_cast<int16_t>(std::ceil(center - half)),
+            static_cast<int16_t>(std::floor(center + half) + 1)};
+  }
+
+ private:
+  int16_t width_;
+  int16_t height_;
+};
+
 struct Options {
   int16_t width = 320;
   int16_t height = 240;
+  bool round = false;
   uint32_t frames = 670;
   bool verify_pixels = false;
   const char* png_path = nullptr;
@@ -66,6 +88,10 @@ bool ParseInteger(std::string_view value, Integer& parsed) {
 bool ParseOptions(int argc, char** argv, Options& options) {
   for (int i = 1; i < argc; ++i) {
     const std::string_view name = argv[i];
+    if (name == "--round") {
+      options.round = true;
+      continue;
+    }
     if (name == "--verify-pixels") {
       options.verify_pixels = true;
       continue;
@@ -196,8 +222,10 @@ bool WriteJson(const Options& options, const char* app_name, const Summary& summ
 }
 
 int Run(const Options& options) {
+  const RoundScreenMask mask(options.width, options.height);
   const DisplayCaps caps{
-      .width = options.width, .height = options.height, .format = PixelFormat::kRgb565};
+      .width = options.width, .height = options.height, .format = PixelFormat::kRgb565,
+      .mask = options.round ? &mask : nullptr};
   render::StdHeapAllocator allocator;
   render::OwnedSurface framebuffer;
   if (framebuffer.Create(allocator, caps.width, caps.height, caps.format) != RenderStatus::kOk) {
@@ -216,8 +244,16 @@ int Run(const Options& options) {
 
   HeadlessBackend backend(caps);
   render::SoftwareRasterizer rasterizer;
-  render::StaticDisplayList<128> current;
-  render::StaticDisplayList<128> history;
+  if (options.round) {
+    const render::Rect bounds{0, 0, caps.width, caps.height};
+    rasterizer.FillRectRaw(framebuffer.MutableSurface(), {}, bounds, kClearColor, nullptr);
+    if (pixels) {
+      pixels->rasterizer.FillRectRaw(pixels->surface.MutableSurface(), {}, bounds, kClearColor,
+                                    nullptr);
+    }
+  }
+  render::StaticDisplayList<256> current;
+  render::StaticDisplayList<256> history;
   std::array<int32_t, decltype(history)::kIndexCapacity> history_index;
   Compositor compositor(backend, rasterizer,
                         {.mode = render::RenderMode::kDirectBuffer,
@@ -263,7 +299,7 @@ int main(int argc, char** argv) {
   mcui::examples::Options options;
   if (!mcui::examples::ParseOptions(argc, argv, options)) {
     std::fprintf(stderr,
-                 "Usage: %s [--width W] [--height H] [--frames N] [--verify-pixels] "
+                 "Usage: %s [--width W] [--height H] [--frames N] [--round] [--verify-pixels] "
                  "[--save-png PATH] [--json PATH]\n",
                  argv[0]);
     return 1;

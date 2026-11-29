@@ -153,8 +153,8 @@ class WasmHost {
   render::StdHeapAllocator allocator_;
   render::OwnedSurface framebuffer_;
   render::SoftwareRasterizer rasterizer_;
-  render::StaticDisplayList<128> history_;
-  std::optional<render::StaticDisplayList<128>> current_;
+  render::StaticDisplayList<256> history_;
+  std::optional<render::StaticDisplayList<256>> current_;
   std::optional<backend::WasmBackend> backend_;
   std::optional<render::Compositor> compositor_;
   IExampleApp* app_ = nullptr;

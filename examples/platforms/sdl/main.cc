@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -41,19 +42,44 @@ uint32_t Microseconds(Clock::duration duration) {
       std::clamp<int64_t>(elapsed, 0, std::numeric_limits<uint32_t>::max()));
 }
 
+class RoundScreenMask final : public render::IMaskSpanProvider {
+ public:
+  RoundScreenMask(int16_t width, int16_t height) : width_(width), height_(height) {}
+
+  render::Span RowSpan(int16_t y) const override {
+    if (y < 0 || y >= height_ || width_ <= 0) {
+      return {};
+    }
+    const double dy = (2.0 * y + 1.0) / height_ - 1.0;
+    const double center = (width_ - 1) * 0.5;
+    const double half = width_ * 0.5 * std::sqrt(1.0 - dy * dy);
+    return {static_cast<int16_t>(std::ceil(center - half)),
+            static_cast<int16_t>(std::floor(center + half) + 1)};
+  }
+
+ private:
+  int16_t width_;
+  int16_t height_;
+};
+
 struct Options {
   int16_t width = 320;
   int16_t height = 240;
+  bool round = false;
   uint32_t frames = 0;
 };
 
 bool ParseOptions(int argc, char** argv, Options& options) {
-  for (int i = 1; i < argc; i += 2) {
-    if (i + 1 >= argc) {
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view name = argv[i];
+    if (name == "--round") {
+      options.round = true;
+      continue;
+    }
+    if (++i == argc) {
       return false;
     }
-    const std::string_view name = argv[i];
-    const std::string_view value = argv[i + 1];
+    const std::string_view value = argv[i];
     const char* end = value.data() + value.size();
     if (name == "--frames") {
       const auto result = std::from_chars(value.data(), end, options.frames);
@@ -174,7 +200,7 @@ bool ForwardInput(IExampleApp& app, const SDL_Event& event, DisplayCaps caps) {
 }
 
 int RunFrames(IExampleApp& app, SdlBackend& backend, Compositor& compositor,
-              render::DisplayList& list, uint32_t max_frames) {
+              render::DisplayList& list, uint32_t max_frames, bool present_paces_frames) {
   const DisplayCaps caps = backend.Caps();
   uint32_t last_ms = SDL_GetTicks();
   for (uint32_t frame = 0; max_frames == 0 || frame < max_frames; ++frame) {
@@ -190,6 +216,7 @@ int RunFrames(IExampleApp& app, SdlBackend& backend, Compositor& compositor,
     }
     app.Update(now_ms - last_ms, now_ms);
     last_ms = now_ms;
+    bool presented = false;
     if (app.NeedsRedraw() || new_input) {
       const auto start = Clock::now();
       Canvas canvas(list, {0, 0, caps.width, caps.height});
@@ -200,7 +227,8 @@ int RunFrames(IExampleApp& app, SdlBackend& backend, Compositor& compositor,
         std::fputs("Could not render the example frame.\n", stderr);
         return 1;
       }
-      const uint32_t present_us = stats.status == RenderStatus::kOk ? backend.present_us() : 0;
+      presented = stats.status == RenderStatus::kOk;
+      const uint32_t present_us = presented ? backend.present_us() : 0;
       const uint32_t render_us = frame_us >= present_us ? frame_us - present_us : 0;
       app.OnFrameComplete({stats, render_us, present_us, frame_us});
       if (!backend.ok()) {
@@ -209,7 +237,7 @@ int RunFrames(IExampleApp& app, SdlBackend& backend, Compositor& compositor,
       }
     }
     const uint32_t elapsed = SDL_GetTicks() - now_ms;
-    if (elapsed < kFrameMs) {
+    if ((!present_paces_frames || !presented) && elapsed < kFrameMs) {
       SDL_Delay(kFrameMs - elapsed);
     }
   }
@@ -218,13 +246,19 @@ int RunFrames(IExampleApp& app, SdlBackend& backend, Compositor& compositor,
 
 int Run(const Options& options) {
   IExampleApp& app = GetExampleApp();
+  const RoundScreenMask mask(options.width, options.height);
   const DisplayCaps caps{.width = options.width, .height = options.height,
-                         .format = PixelFormat::kRgb565};
+                         .format = PixelFormat::kRgb565,
+                         .mask = options.round ? &mask : nullptr};
   std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
       SDL_CreateWindow(app.Name(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                        caps.width, caps.height, 0), SDL_DestroyWindow);
   std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer(
-      window ? SDL_CreateRenderer(window.get(), -1, 0) : nullptr, SDL_DestroyRenderer);
+      window ? SDL_CreateRenderer(window.get(), -1, SDL_RENDERER_PRESENTVSYNC) : nullptr,
+      SDL_DestroyRenderer);
+  if (window && !renderer) {
+    renderer.reset(SDL_CreateRenderer(window.get(), -1, 0));
+  }
   std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> texture(
       renderer ? SDL_CreateTexture(renderer.get(), SDL_PIXELFORMAT_RGB565,
                                    SDL_TEXTUREACCESS_STREAMING, caps.width, caps.height)
@@ -245,14 +279,23 @@ int Run(const Options& options) {
 
   SdlBackend backend(caps, *renderer, *texture);
   render::SoftwareRasterizer rasterizer;
-  render::StaticDisplayList<128> current;
-  render::StaticDisplayList<128> history;
+  if (options.round) {
+    rasterizer.FillRectRaw(framebuffer.MutableSurface(), {}, {0, 0, caps.width, caps.height},
+                           render::Color::FromHex(0x000000), nullptr);
+  }
+  render::StaticDisplayList<256> current;
+  render::StaticDisplayList<256> history;
   Compositor compositor(backend, rasterizer,
                         {.mode = RenderMode::kDirectBuffer,
                          .primary_surface = framebuffer.MutableSurface(),
                          .prev_cmd_storage = history.List().MutableData(),
                          .prev_cmd_capacity = history.List().Capacity()});
-  const int result = RunFrames(app, backend, compositor, current.List(), options.frames);
+  SDL_RendererInfo renderer_info{};
+  constexpr auto kPacedPresentFlags = SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC;
+  const bool present_paces_frames = SDL_GetRendererInfo(renderer.get(), &renderer_info) == 0 &&
+                                    (renderer_info.flags & kPacedPresentFlags) == kPacedPresentFlags;
+  const int result =
+      RunFrames(app, backend, compositor, current.List(), options.frames, present_paces_frames);
   app.Shutdown();
   return result;
 }
@@ -263,7 +306,7 @@ int Run(const Options& options) {
 int main(int argc, char** argv) {
   mcui::examples::Options options;
   if (!mcui::examples::ParseOptions(argc, argv, options)) {
-    std::fprintf(stderr, "Usage: %s [--width W] [--height H] [--frames N]\n", argv[0]);
+    std::fprintf(stderr, "Usage: %s [--width W] [--height H] [--frames N] [--round]\n", argv[0]);
     return 1;
   }
 

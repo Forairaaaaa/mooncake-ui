@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 project(mcui_example_sdl LANGUAGES CXX)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(MCUI_SDL_SUPPORTED_APPS l1_confetti l1_benchmark)
+set(MCUI_SDL_SUPPORTED_APPS l1_confetti l1_benchmark l3_settings)
 set(MCUI_EXAMPLE_APP l1_benchmark CACHE STRING "Example app to build")
 set_property(CACHE MCUI_EXAMPLE_APP PROPERTY STRINGS ${MCUI_SDL_SUPPORTED_APPS})
 if(NOT MCUI_EXAMPLE_APP IN_LIST MCUI_SDL_SUPPORTED_APPS)
