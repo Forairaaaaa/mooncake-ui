@@ -103,6 +103,35 @@ void PutLegacyPixel(uint16_t& pixel, Color color, bool swapped) {
   pixel = swapped ? color.ToRgb565Swapped() : color.ToRgb565();
 }
 
+template <bool Swapped>
+void PaintAlphaRowRgb565(uint16_t* row, int count, Color color) {
+  const int alpha = color.a;
+  const int inv_alpha = 255 - alpha;
+  const int src_r = color.r * alpha;
+  const int src_g = color.g * alpha;
+  const int src_b = color.b * alpha;
+  const auto blend_one = [&](uint16_t raw) {
+    const Color dst = DecodeRgb565(Swapped ? SwapBytes(raw) : raw);
+    const uint8_t r = Div255Round(src_r + dst.r * inv_alpha);
+    const uint8_t g = Div255Round(src_g + dst.g * inv_alpha);
+    const uint8_t b = Div255Round(src_b + dst.b * inv_alpha);
+    const uint16_t out = Color::FromRgb(r, g, b).ToRgb565();
+    return Swapped ? SwapBytes(out) : out;
+  };
+
+  uint16_t last_in = row[0];
+  uint16_t last_out = blend_one(last_in);
+  row[0] = last_out;
+  for (int i = 1; i < count; ++i) {
+    const uint16_t raw = row[i];
+    if (raw != last_in) {
+      last_in = raw;
+      last_out = blend_one(raw);
+    }
+    row[i] = last_out;
+  }
+}
+
 struct PremulPixel {
   uint8_t r;
   uint8_t g;
@@ -393,13 +422,21 @@ struct RasterArea {
 
   void PaintRow(Pixel* row, int first, int last, int y, Color color) const {
     if constexpr (Legacy) {
-      if (color.a == 255) {
-        std::fill_n(row, last - first, Swapped() ? color.ToRgb565Swapped() : color.ToRgb565());
+      const int count = last - first;
+      if (count <= 0 || color.a == 0) {
         return;
       }
-    }
-    for (int x = first; x < last; ++x) {
-      PutColor(row, x - first, x, y, color);
+      if (color.a == 255) {
+        std::fill_n(row, count, Swapped() ? color.ToRgb565Swapped() : color.ToRgb565());
+      } else if (Swapped()) {
+        PaintAlphaRowRgb565<true>(row, count, color);
+      } else {
+        PaintAlphaRowRgb565<false>(row, count, color);
+      }
+    } else {
+      for (int x = first; x < last; ++x) {
+        PutColor(row, x - first, x, y, color);
+      }
     }
   }
 
@@ -509,6 +546,9 @@ void DrawRoundRect(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
   const RoundRectGeometry geometry(cmd);
   const auto& [width, height, radius, border] = geometry;
   const auto& shape = cmd.payload.round_rect;
+  if (Legacy && border == 0 && cmd.color.a == 0) {
+    return;
+  }
   if (radius == 0 && border == 0 && cmd.color.a == 255) {
     Fill(area, cmd.color);
     return;
@@ -524,23 +564,29 @@ void DrawRoundRect(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
 
   area.VisitRows([&](auto* pixels, int first, int last, int y) {
     const int row = y - cmd.bounds.y;
-    if (cmd.color.a == 255 && has_interior && row >= middle_inset &&
+    if ((Legacy || cmd.color.a == 255) && has_interior && row >= middle_inset &&
         row < height - middle_inset) {
       const int fill_first = std::clamp(cmd.bounds.x + border, first, last);
       const int fill_last = std::clamp(cmd.bounds.x + width - border, first, last);
-      area.PaintRow(pixels, first, fill_first, y, shape.border_color);
-      if constexpr (!SkipMiddleFill) {
-        area.PaintRow(area.Advance(pixels, fill_first - first), fill_first, fill_last, y,
-                      cmd.color);
+      if (first < fill_first) {
+        area.PaintRow(pixels, first, fill_first, y, shape.border_color);
       }
-      area.PaintRow(area.Advance(pixels, fill_last - first), fill_last, last, y,
-                    shape.border_color);
+      if constexpr (!SkipMiddleFill) {
+        if (fill_first < fill_last) {
+          area.PaintRow(area.Advance(pixels, fill_first - first), fill_first, fill_last, y,
+                        cmd.color);
+        }
+      }
+      if (fill_last < last) {
+        area.PaintRow(area.Advance(pixels, fill_last - first), fill_last, last, y,
+                      shape.border_color);
+      }
       return;
     }
 
     const float dy = std::abs(y + 0.5f - center_y);
     if constexpr (Legacy) {
-      if (border == 0 && cmd.color.a == 255) {
+      if (border == 0 && cmd.color.a > 0) {
         constexpr float kCoverageMargin = 0.55f;
         const float inner_x = outer.half_width - outer.radius;
         const float qy = dy - (outer.half_height - outer.radius);
@@ -605,8 +651,7 @@ void DrawRoundRect(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
       }
     };
     if constexpr (Legacy) {
-      if (border > 0 && border <= radius && has_interior && cmd.color.a == 255 &&
-          shape.border_color.a == 255) {
+      if (border > 0 && border <= radius && has_interior) {
         const int straight_first = std::clamp(cmd.bounds.x + radius, first, last);
         const int straight_last = std::clamp(cmd.bounds.x + width - radius, first, last);
         paint(first, straight_first);

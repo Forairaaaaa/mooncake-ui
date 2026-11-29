@@ -270,6 +270,9 @@ int RoundRectReferenceCoverage(float dx, float dy, float half_width, float half_
 void DrawRoundRectReference(const Surface& target, Rect clip, Point origin, const DrawCmd& cmd,
                             const IMaskSpanProvider* mask) {
   clip = clip.Intersect(cmd.bounds).Intersect({origin.x, origin.y, target.width, target.height});
+  if (cmd.alpha_mask != nullptr) {
+    clip = clip.Intersect(cmd.clip);
+  }
   const auto& shape = cmd.payload.round_rect;
   const int radius =
       std::clamp<int>(shape.radius, 0, std::min(cmd.bounds.width, cmd.bounds.height) / 2);
@@ -279,7 +282,8 @@ void DrawRoundRectReference(const Surface& target, Rect clip, Point origin, cons
   const Color fill = cmd.color;
   const Color stroke = shape.border_color;
   SoftwareRasterizer rasterizer;
-  DrawCmd pixel{.type = CmdType::kFillRect};
+  DrawCmd pixel = cmd;
+  pixel.type = CmdType::kFillRect;
   for (int y = clip.y; y < clip.y + clip.height; ++y) {
     int first = clip.x;
     int last = clip.x + clip.width;
@@ -378,6 +382,79 @@ bool OpaqueRoundRectBordersMatchReference() {
       for (const Rect& clip : kClips) {
         CHECK(RasterMatchesReference(kTarget, clip, cmd, format, background, nullptr, false,
                                      DrawRoundRectReference));
+      }
+    }
+  }
+  return true;
+}
+
+bool AlphaRoundRectMatchesReference() {
+  constexpr Rect kTarget{2, 3, 151, 66};
+  constexpr Rect kBounds{5, 6, 145, 60};
+  constexpr Rect kClips[]{kTarget, {124, 23, 25, 42}, {5, 8, 1, 48}, {7, 10, 9, 52}};
+  constexpr int16_t kRadius = 9;
+  constexpr uint8_t kAlphas[]{0, 96, 128, 160, 255};
+  constexpr Color kBackground = Color::FromHex(0x4875a6);
+  for (const int16_t radius : {int16_t{0}, kRadius}) {
+    for (const int16_t border : {int16_t{0}, int16_t{3}, kRadius, int16_t{13}}) {
+      for (const uint8_t fill_alpha : kAlphas) {
+        for (const uint8_t stroke_alpha : kAlphas) {
+          DrawCmd cmd{};
+          DisplayList list(&cmd, 1);
+          Canvas canvas(list, kTarget);
+          CHECK(canvas.RoundRect(1, kBounds, radius, Color::FromHex(0xd9bd56, fill_alpha),
+                                 border, Color::FromHex(0xa2276d, stroke_alpha)));
+          for (const auto format : {PixelFormat::kRgb565, PixelFormat::kRgb565Swapped}) {
+            const uint16_t background = format == PixelFormat::kRgb565
+                                            ? kBackground.ToRgb565()
+                                            : kBackground.ToRgb565Swapped();
+            for (const Rect& clip : kClips) {
+              for (const bool tiled : {false, true}) {
+                CHECK(RasterMatchesReference(kTarget, clip, cmd, format, background, nullptr,
+                                             tiled, DrawRoundRectReference));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool RoundRectNonLegacyPaintMatchesReference() {
+  constexpr Rect kBounds{3, 4, 21, 19};
+  constexpr int16_t kMaskSize = 16;
+  constexpr uint8_t kLevels[]{0, 96, 128, 160, 255};
+  std::array<uint8_t, kMaskSize * kMaskSize> alpha;
+  for (std::size_t i = 0; i < alpha.size(); ++i) {
+    alpha[i] = kLevels[i % std::size(kLevels)];
+  }
+  const AlphaMaskDesc mask{
+      SurfaceView::FromAlpha8(alpha.data(), kMaskSize, kMaskSize, kMaskSize), {5, 6}};
+  for (const uint8_t opacity : kLevels) {
+    DrawCmd cmd{};
+    DisplayList list(&cmd, 1);
+    Canvas canvas(list, kView);
+    CHECK(canvas.RoundRect(1, kBounds, 7, Color::FromHex(0xd9bd56, opacity), 3,
+                           Color::FromHex(0xa2276d, 160)));
+    const AlphaMaskDesc* masks[]{nullptr, &mask};
+    for (const auto* alpha_mask : masks) {
+      cmd.alpha_mask = alpha_mask;
+      cmd.dither = false;
+      const auto check = [&](PixelFormat format, auto background) {
+        return RasterMatchesReference(kView, kView, cmd, format, background, nullptr, false,
+                                      DrawRoundRectReference);
+      };
+      CHECK(check(PixelFormat::kArgb8888, uint32_t{0xba75634a}));
+      CHECK(check(PixelFormat::kAlpha8, uint8_t{93}));
+      cmd.dither = true;
+      CHECK(check(PixelFormat::kRgb565, kBlue565));
+      CHECK(check(PixelFormat::kRgb565Swapped, uint16_t{0x1f00}));
+      if (alpha_mask != nullptr) {
+        cmd.dither = false;
+        CHECK(check(PixelFormat::kRgb565, kBlue565));
+        CHECK(check(PixelFormat::kRgb565Swapped, uint16_t{0x1f00}));
       }
     }
   }
@@ -575,6 +652,80 @@ bool ColorLerpClampsAndRounds() {
 uint16_t Encode(uint16_t pixel, PixelFormat format) {
   return format == PixelFormat::kRgb565 ? pixel
                                        : static_cast<uint16_t>((pixel << 8) | (pixel >> 8));
+}
+
+uint16_t BlendRgb565Reference(uint16_t dst, Color src) {
+  const int r = dst >> 11;
+  const int g = (dst >> 5) & 63;
+  const int b = dst & 31;
+  const auto mix = [&](int front, int back) {
+    return (front * src.a + back * (255 - src.a) + 127) / 255;
+  };
+  return static_cast<uint16_t>(((mix(src.r, (r << 3) | (r >> 2)) >> 3) << 11) |
+                               ((mix(src.g, (g << 2) | (g >> 4)) >> 2) << 5) |
+                               (mix(src.b, (b << 3) | (b >> 2)) >> 3));
+}
+
+bool AlphaFillRectMatchesReference() {
+  constexpr Rect kTarget{0, 0, 19, 4};
+  constexpr Rect kBounds{2, 0, 15, 4};
+  constexpr Rect kClips[]{kTarget, {4, 1, 1, 3}, {5, 0, 0, 4}};
+  constexpr int16_t kStride = kTarget.width + 2;
+  std::array<uint16_t, kStride * kTarget.height> background;
+  for (int x = 0; x < kStride; ++x) {
+    background[x] = 0x4875;
+    background[kStride + x] = static_cast<uint16_t>(x * 3251);
+    background[2 * kStride + x] = x % 2 == 0 ? 0xf21b : 0x04df;
+    background[3 * kStride + x] = (x / 3) % 2 == 0 ? 0xf21b : 0x04df;
+  }
+  SoftwareRasterizer rasterizer;
+  for (const auto format : {PixelFormat::kRgb565, PixelFormat::kRgb565Swapped}) {
+    for (int alpha = 0; alpha <= 255; ++alpha) {
+      const Color color = Color::FromHex(0xe361af, static_cast<uint8_t>(alpha));
+      DrawCmd cmd{};
+      DisplayList list(&cmd, 1);
+      Canvas canvas(list, kTarget);
+      CHECK(canvas.FillRect(1, kBounds, color));
+      for (const Rect& clip : kClips) {
+        auto actual = background;
+        for (auto& pixel : actual) {
+          pixel = Encode(pixel, format);
+        }
+        const Surface surface{actual.data(), kTarget.width, kTarget.height, kStride, format};
+        rasterizer.Draw(surface, {}, clip, cmd, nullptr);
+        const Rect visible = kBounds.Intersect(clip);
+        for (int y = 0; y < kTarget.height; ++y) {
+          for (int x = 0; x < kStride; ++x) {
+            const int i = y * kStride + x;
+            const uint16_t expected = x >= visible.x && x < visible.Right() && y >= visible.y &&
+                                              y < visible.Bottom()
+                                          ? BlendRgb565Reference(background[i], color)
+                                          : background[i];
+            CHECK(actual[i] == Encode(expected, format));
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool RoundRectSrcPreservesZeroAlphaRgb() {
+  constexpr Rect kBounds{0, 0, 8, 8};
+  DrawCmd cmd{};
+  DisplayList list(&cmd, 1);
+  Canvas canvas(list, kBounds);
+  CHECK(canvas.RoundRect(1, kBounds, 2, Color::FromHex(0xff0000, 0), 1,
+                         Color::FromHex(0x0000ff)));
+  cmd.blend_mode = BlendMode::kSrc;
+  SoftwareRasterizer rasterizer;
+  for (const auto format : {PixelFormat::kRgb565, PixelFormat::kRgb565Swapped}) {
+    std::array<uint16_t, kBounds.Area()> pixels{};
+    rasterizer.Draw({pixels.data(), kBounds.width, kBounds.height, kBounds.width, format}, {},
+                    kBounds, cmd, nullptr);
+    CHECK(pixels[4 * kBounds.width + 4] == Encode(kBlue565, format));
+  }
+  return true;
 }
 
 template <std::size_t Width>
@@ -1329,6 +1480,8 @@ bool DitherIsAnchoredToDeviceCoordinates(PixelFormat format) {
 bool RunTests() {
   return AntialiasesLinesAndRoundCaps() && AntialiasesRoundedCornersAndBorderTransitions() &&
          RoundRectScanlinesMatchReference() && OpaqueRoundRectBordersMatchReference() &&
+         AlphaRoundRectMatchesReference() && RoundRectNonLegacyPaintMatchesReference() &&
+         RoundRectSrcPreservesZeroAlphaRgb() && AlphaFillRectMatchesReference() &&
          AntialiasesArcRadiusAndAngularEnds() &&
          ArcScanlinesMatchOnRoundScreen() && ArcScanlinesMatchAtGeometryLimits() &&
          ArcScanlinesMatchAcrossPaintModes() && PartialArcBoundsContainAntialiasing() &&
