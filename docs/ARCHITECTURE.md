@@ -16,8 +16,8 @@ Related documentation:
 
 ### Layer roles
 
-* **L1 (`mcui::render`)**: Standalone 2D compositing renderer and the primary surface for custom visuals and motion — dials, gauges, robot faces, audio visualizations, vector paths, filters, and transitions.
-* **L2 (`mcui::core`)**: Headless interaction and physics core — unified touch, key, and encoder input, gestures, focus rings, modal layer stacks, zero-copy page transitions, spring/inertial motion, and zero-heap `Observable<T>`/`Binding<T>`. Contains no visual styling and no layout tree.
+* **L1 (`mcui::render`)**: Standalone 2D compositing renderer and the primary surface for custom visuals and motion — dashboards, live waveforms, gauges, animations, vector paths, filters, and transitions.
+* **L2 (`mcui::core`)**: Headless interaction and physics core — unified touch, key, and encoder input, gestures, focus navigation, modal layer stacks, zero-copy page transitions, spring/inertial motion, and zero-heap `Observable<T>`/`Binding<T>`. Contains no visual styling and no layout tree.
 * **L3 (`mcui::kit`)**: Lightweight, single-pass widget collection for straightforward small-screen settings, lists, and dialogs. It deliberately omits a multi-pass Flexbox/Grid layout engine; when a screen needs complex responsive layout, compute rectangles in the host application and render them through L1/L2.
 
 ### Backend integration without driver lock-in
@@ -87,8 +87,8 @@ Dependencies are strictly one-way: **`mcui::kit` -> `mcui::core` -> `mcui::rende
 
 ### Layer selection rules
 
-* Use **L1 (`mcui::render`)** for high-FPS dials, robot expressions, custom animations, audio spectra, splash screens, and bespoke visual surfaces.
-* Use **L2 + L1 (`mcui::core` + `mcui::render`)** when a custom-rendered screen needs gestures, rotary or key focus rings, inertial scrolling, modal stacks, or reactive bindings.
+* Use **L1 (`mcui::render`)** for high-FPS custom visuals, live plots, gauges, animations, splash screens, and bespoke visual surfaces.
+* Use **L2 + L1 (`mcui::core` + `mcui::render`)** when a custom-rendered screen needs gestures, focus navigation (touch, key, or encoder), inertial scrolling, modal stacks, or reactive bindings.
 * Use **L3 (`mcui::kit`)** for straightforward fixed-size settings, lists, and confirmation dialogs, dropping back to `CustomCanvas` or `CustomInteractive` for custom regions.
 
 ## 3. Layer boundaries and modules

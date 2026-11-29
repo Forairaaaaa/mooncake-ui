@@ -13,25 +13,19 @@
 将以下提示词交给任意支持网页读取的 AI Agent，快速提炼框架的设计取舍、实际价值与适用边界。
 
 ```text
-阅读以下 MooncakeUI 文档：
+阅读以下三份 MooncakeUI 文档（不用遍历仓库其他文件）：
 
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/skills/mooncake-ui/SKILL.md
 
-从嵌入式开发者的视角，简要说明：
+用直白的话，分 3 个短自然段讲清 MooncakeUI（350 字以内）：
 
-- **核心定位**：它是什么，解决什么问题？
-- **架构选层**：各层的职责与适用场景。
-- **设计价值**：如何兼顾渲染效率、视觉自由度与资源控制？
-- **Agent-native**：如何支持设计、实现与仿真验证闭环？
-- **适用边界**：什么情况下值得使用，什么情况下不适合？
+1. 它到底是什么、三层之间怎么配合——讲清真实项目里怎么按需组合，不要按 L1/L2/L3 报菜名。
+2. 它在渲染效率、内存控制和 Agent-native 工作流上真正带来了什么价值，又把哪些取舍和集成工作留给了应用侧。
+3. 什么项目值得用，什么情况直接劝退。
 
-最后用一小段话给出整体评价，提炼 MooncakeUI 的核心差异化价值，而非重复上述功能。
-
-每项仅用 1～2 句话回答，全文控制在 400 字以内。
-
-聚焦设计取舍与实际工程价值，不罗列 API，不展开实现细节。仅阅读上述文件，无需遍历仓库或源码，不推测文档未明确说明的能力。
+严格基于这三份文档回答，不罗列 API，不写空泛宣传语，不编造性能数据。
 ```
 
 ### 结合现有项目进行技术选型

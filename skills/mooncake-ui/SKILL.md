@@ -1,6 +1,6 @@
 ---
 name: mooncake-ui
-description: Design, architect, build, simulate, and optimize embedded C++20 graphics and UI applications with MooncakeUI (mcui::render, mcui::core, mcui::kit). Use when building interfaces for embedded color displays (desktop robots, rotary displays, portable instruments, audio gear, handhelds, wearables) on MCUs (ESP32, STM32, RP2350) or Embedded Linux / SBCs (such as Raspberry Pi); integrating LovyanGFX/M5GFX/esp_lcd or Linux fbdev/DRM/SDL backends; optimizing SRAM/PSRAM/DMA performance; setting up Headless/WASM simulation; or crafting intentional embedded visuals and motion.
+description: Design, architect, build, simulate, and optimize embedded C++20 graphics and UI applications with MooncakeUI (mcui::render, mcui::core, mcui::kit). Use when building interfaces for embedded color displays (wearables, control panels, portable instruments, handhelds, audio gear, smart devices) on MCUs (ESP32, STM32, RP2350) or Embedded Linux / SBCs (such as Raspberry Pi); integrating LovyanGFX/M5GFX/esp_lcd or Linux fbdev/DRM/SDL backends; optimizing SRAM/PSRAM/DMA performance; setting up Headless/WASM simulation; or crafting intentional embedded visuals and motion.
 license: MIT
 ---
 
@@ -12,7 +12,7 @@ Build fast, expressive, hardware-grade embedded C++20 interfaces on `mooncake-ui
 
 MooncakeUI is centered on a 2D compositing engine with two optional upper layers:
 
-- **L1 (`mcui::render`)**: Standalone 2D compositing renderer with zero UI concepts. Primary surface for custom visuals and motion — robot faces, instruments, waveforms, dials, vector/GIF animations, and camera overlays.
+- **L1 (`mcui::render`)**: Standalone 2D compositing renderer with zero UI concepts. Primary surface for custom visuals and motion — dashboards, instruments, waveforms, vector/GIF animations, and camera overlays.
 - **L2 (`mcui::core`)**: Zero-style, zero-layout-tree interaction and physics core (`WidgetId`, `Observable<T>`, `Binding<T>`, `GestureRecognizer`, `HitRegistry`, `FocusManager`, `LayerStack`, `SpringState`, `ScrollState`, `SnapshotTransition`, headless behaviors). Pair L2 + L1 when interaction is structured and visuals are custom.
 - **L3 (`mcui::kit`)**: Single-pass `PageBuilder` (`VStack`/`HStack`/`ZStack`/`Card`/`ScrollView`), built-in widgets, `StyleHooks`, `KitStateStore`, and `CustomCanvas`/`CustomInteractive` escape hatches. Use for routine fixed-size settings, lists, and dialogs; compute complex multi-pass layouts in the host app and render through L1/L2.
 
@@ -36,8 +36,8 @@ Read [references/hardware-and-acceleration.md](references/hardware-and-accelerat
 
 Choose the lightest layer per screen or sub-region, starting from **L1** or **L2 + L1** for custom visual screens:
 
-- Robot faces, live plots, gauges, dials, custom animations -> **L1**.
-- Custom-skinned interactive screens needing gestures, rotary/key focus rings, inertial scroll, or modal stacks -> **L2 + L1**.
+- Custom visuals, live plots, gauges, animations, and bespoke surfaces -> **L1**.
+- Custom-skinned interactive screens needing gestures, focus navigation, inertial scroll, or modal stacks -> **L2 + L1**.
 - Routine fixed-size settings, lists, and confirmation dialogs -> **L3** (drop to `CustomCanvas` / `CustomInteractive` for custom sub-regions).
 - Keep application architecture (state machine, MVP, MVVM, event-driven controller) outside MooncakeUI; decouple slow peripheral polling (I2C/SPI sensors, network, storage) into background tasks publishing snapshots.
 

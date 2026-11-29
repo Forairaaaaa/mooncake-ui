@@ -13,25 +13,19 @@ From architecture comprehension and technical evaluation to UI implementation an
 Paste the prompt below into any AI agent that can read URLs to evaluate the library's design trade-offs, practical value, and boundaries.
 
 ```text
-Read the following MooncakeUI documents:
+Read these three MooncakeUI documents (no need to crawl the rest of the repo):
 
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/skills/mooncake-ui/SKILL.md
 
-From an embedded developer's perspective, briefly explain:
+Explain MooncakeUI in plain language in 3 short paragraphs (under 220 words):
 
-- **Core positioning**: What it is and what problem it solves.
-- **Layered architecture**: Each layer's responsibilities and best-fit scenarios.
-- **Design value**: How it balances rendering efficiency, visual freedom, and resource control.
-- **Agent-native**: How it supports a closed loop across design, implementation, and simulator verification.
-- **Boundaries**: When it is worth adopting and when it is not a good fit.
+1. What it actually is and how its three layers fit together — focus on how a real product mixes them instead of reciting L1/L2/L3 like a spec sheet.
+2. What you gain in rendering efficiency, memory control, and the Agent-native workflow, and what trade-offs or integration work stay on your side.
+3. When it is worth adopting and when you should skip it.
 
-End with one short paragraph giving an overall assessment that distills MooncakeUI's core differentiating value instead of repeating the points above.
-
-Use 1-2 sentences per bullet, and keep the entire response under 250 words.
-
-Focus on design trade-offs and practical engineering value; do not list APIs or implementation details. Read only the files above without crawling the repo or source code, and do not speculate on undocumented capabilities.
+Stick strictly to what these docs support — no API lists, no marketing fluff, and no invented benchmarks.
 ```
 
 ### Evaluate on Your Existing Project
