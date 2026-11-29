@@ -20,6 +20,14 @@ namespace {
 constexpr char kTag[] = "m5stack_stopwatch_c152";
 constexpr int kI2cTimeoutMs = 50;
 constexpr uint8_t kI2cSleepMask = 0x0F;
+constexpr uint32_t kI2cStandardHz = 100'000;
+constexpr uint32_t kI2cFastHz = 400'000;
+constexpr int kI2cProbeRetryMs = 5;
+constexpr int kIoeWakeTimeoutMs = 10;
+constexpr int kIoeWakeSettleMs = 10;
+constexpr int kIoeWakeRetryMs = 800;
+
+enum class ProbeMode { kReadIdentity, kWakeBeforeRead };
 
 class I2cDevice {
  public:
@@ -28,9 +36,10 @@ class I2cDevice {
   I2cDevice& operator=(const I2cDevice&) = delete;
   ~I2cDevice() { Reset(); }
 
-  bool Probe(i2c_master_bus_handle_t bus, uint16_t address,
-             std::span<const uint8_t> registers) {
-    for (uint32_t speed_hz : {100'000u, 400'000u}) {
+  bool Probe(i2c_master_bus_handle_t bus, uint16_t address, std::span<const uint8_t> registers,
+             ProbeMode mode = ProbeMode::kReadIdentity) {
+    const bool wake_before_read = mode == ProbeMode::kWakeBeforeRead;
+    for (uint32_t speed_hz : {kI2cStandardHz, kI2cFastHz}) {
       i2c_device_config_t config{};
       config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
       config.device_address = address;
@@ -38,12 +47,24 @@ class I2cDevice {
       if (i2c_master_bus_add_device(bus, &config, &handle_) != ESP_OK) {
         return false;
       }
-      if (!ReadProbeRegisters(registers)) {
-        vTaskDelay(pdMS_TO_TICKS(5));
-        if (!ReadProbeRegisters(registers)) {
-          Reset();
-          continue;
+      if (wake_before_read) {
+        Wake(bus, address);
+      }
+      bool found = ReadProbeRegisters(registers);
+      if (!found && (!wake_before_read || speed_hz == kI2cStandardHz)) {
+        if (wake_before_read) {
+          ESP_LOGI(kTag, "IOE1 0x%02x: retrying wake in %d ms",
+                   static_cast<unsigned>(address), kIoeWakeRetryMs);
+          vTaskDelay(pdMS_TO_TICKS(kIoeWakeRetryMs));
+          Wake(bus, address);
+        } else {
+          vTaskDelay(pdMS_TO_TICKS(kI2cProbeRetryMs));
         }
+        found = ReadProbeRegisters(registers);
+      }
+      if (!found) {
+        Reset();
+        continue;
       }
       ESP_LOGI(kTag, "I2C device 0x%02x at %" PRIu32 " Hz",
                static_cast<unsigned>(address), speed_hz);
@@ -71,6 +92,12 @@ class I2cDevice {
   }
 
  private:
+  static void Wake(i2c_master_bus_handle_t bus, uint16_t address) {
+    // The address probe can wake IOE1 even when the device does not acknowledge it.
+    (void)i2c_master_probe(bus, address, kIoeWakeTimeoutMs);
+    vTaskDelay(pdMS_TO_TICKS(kIoeWakeSettleMs));
+  }
+
   bool ReadProbeRegisters(std::span<const uint8_t> registers) const {
     for (uint8_t reg : registers) {
       uint8_t value = 0;
@@ -129,7 +156,8 @@ bool InitIoe1(i2c_master_bus_handle_t bus) {
   constexpr int kReadbackAttempts = 15;
 
   I2cDevice ioe1;
-  if ((!ioe1.Probe(bus, 0x4F, kIdentityRegisters) && !ioe1.Probe(bus, 0x6F, kIdentityRegisters)) ||
+  if ((!ioe1.Probe(bus, 0x4F, kIdentityRegisters, ProbeMode::kWakeBeforeRead) &&
+       !ioe1.Probe(bus, 0x6F, kIdentityRegisters, ProbeMode::kWakeBeforeRead)) ||
       !ioe1.Update(kI2cConfig, kI2cSleepMask, 0) ||
       !ioe1.Update(kI2cConfig, kI2cSleepMask, 0) ||
       !ioe1.Update(kGpioPullUp, kOledPinsMask, 0) ||
