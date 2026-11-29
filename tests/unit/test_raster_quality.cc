@@ -987,6 +987,289 @@ bool ArgbFlatBilinearMatchesReference() {
   return true;
 }
 
+std::array<int, 3> Rgb565Channels(uint16_t pixel) {
+  return {pixel >> 11, (pixel >> 5) & 63, pixel & 31};
+}
+
+bool AxisAlignedRgb565MatchesReference() {
+  constexpr Rect kScreen{0, 0, 22, 15};
+  constexpr int16_t kWidth = 5;
+  constexpr int16_t kHeight = 4;
+  constexpr int kSourceStride = kWidth * 2 + 2;
+  constexpr int kTargetStride = kScreen.width * 2 + 2;
+  constexpr uint16_t kBackground = 0xa259;
+  constexpr uint8_t kPadding = 0xac;
+  constexpr std::array<uint16_t, kWidth * kHeight> kTexels{
+      0x0000, 0xffff, 0x001f, 0xf800, 0x07e0, 0xffff, 0x1234, 0xf800, 0x361c, 0x001f,
+      0x07e0, 0x001f, 0xde28, 0x0000, 0xffff, 0xf800, 0x07e0, 0xffff, 0x8b15, 0x1234};
+  constexpr Matrix2D kTransform{.a = 3.125f, .d = 2.375f, .tx = 2.1875f, .ty = 1.25f};
+  Matrix2D inverse;
+  CHECK(kTransform.Invert(inverse));
+  const auto texel = [&](int x, int y) { return kTexels[y * kWidth + x]; };
+  SoftwareRasterizer rasterizer;
+  constexpr PixelFormat kFormats[]{PixelFormat::kRgb565, PixelFormat::kRgb565Swapped};
+  for (auto sample : {SampleMode::kNearest, SampleMode::kBilinear}) {
+    std::array<uint16_t, kScreen.Area()> native_result{};
+    for (auto src_format : kFormats) {
+      alignas(uint16_t) std::array<uint8_t, 2 + kSourceStride * kHeight> src_bytes;
+      src_bytes.fill(kPadding);
+      for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+          const uint16_t pixel = Encode(texel(x, y), src_format);
+          std::memcpy(src_bytes.data() + 2 + y * kSourceStride + x * 2, &pixel, sizeof(pixel));
+        }
+      }
+      const SurfaceView src{src_bytes.data() + 2, kWidth, kHeight, kSourceStride, src_format};
+      for (auto dst_format : kFormats) {
+        DrawCmd cmd{};
+        DisplayList list(&cmd, 1);
+        Canvas canvas(list, kScreen);
+        CHECK(canvas.BlitTransform(1, src, kTransform, sample, 0, BlendMode::kSrc, 255, false,
+                                   {}, EdgeMode::kClamp));
+        alignas(uint16_t) std::array<uint8_t, 2 + kTargetStride * kScreen.height> bytes;
+        bytes.fill(kPadding);
+        const uint16_t background = Encode(kBackground, dst_format);
+        const auto target = Surface::FromBytes(bytes.data() + 2, kScreen.width, kScreen.height,
+                                               kTargetStride, dst_format);
+        for (int y = 0; y < kScreen.height; ++y) {
+          for (int x = 0; x < kScreen.width; ++x) {
+            std::memcpy(target.RowBytes(y) + x * 2, &background, sizeof(background));
+          }
+        }
+        rasterizer.Draw(target, {}, kScreen, cmd, nullptr);
+        CHECK(bytes[0] == kPadding && bytes[1] == kPadding);
+        for (int y = 0; y < kScreen.height; ++y) {
+          const uint8_t* row = target.RowBytes(y);
+          CHECK(row[kScreen.width * 2] == kPadding && row[kScreen.width * 2 + 1] == kPadding);
+          for (int x = 0; x < kScreen.width; ++x) {
+            uint16_t pixel;
+            std::memcpy(&pixel, row + x * 2, sizeof(pixel));
+            pixel = Encode(pixel, dst_format);
+            auto& canonical = native_result[y * kScreen.width + x];
+            if (src_format == PixelFormat::kRgb565 && dst_format == PixelFormat::kRgb565) {
+              canonical = pixel;
+            }
+            CHECK(pixel == canonical);
+            const PointF p = inverse.TransformPoint({x + 0.5f, y + 0.5f});
+            if (p.x < 0 || p.y < 0 || p.x >= kWidth || p.y >= kHeight) {
+              CHECK(pixel == kBackground);
+              continue;
+            }
+            if (sample == SampleMode::kNearest) {
+              CHECK(pixel == texel(static_cast<int>(p.x), static_cast<int>(p.y)));
+              continue;
+            }
+            const float u = std::clamp(p.x - 0.5f, 0.0f, kWidth - 1.0f);
+            const float v = std::clamp(p.y - 0.5f, 0.0f, kHeight - 1.0f);
+            const int x0 = static_cast<int>(u);
+            const int y0 = static_cast<int>(v);
+            const int x1 = std::min(x0 + 1, kWidth - 1);
+            const int y1 = std::min(y0 + 1, kHeight - 1);
+            const auto c00 = Rgb565Channels(texel(x0, y0));
+            const auto c10 = Rgb565Channels(texel(x1, y0));
+            const auto c01 = Rgb565Channels(texel(x0, y1));
+            const auto c11 = Rgb565Channels(texel(x1, y1));
+            const auto actual = Rgb565Channels(pixel);
+            for (std::size_t c = 0; c < actual.size(); ++c) {
+              const float top = std::lerp<float>(c00[c], c10[c], u - x0);
+              const float bottom = std::lerp<float>(c01[c], c11[c], u - x0);
+              const long reference = std::lround(std::lerp(top, bottom, v - y0));
+              CHECK(std::abs(actual[c] - reference) <= 1);
+            }
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool AxisAlignedRgb565ReplayMatches() {
+  constexpr Rect kScreen{0, 0, 85, 79};
+  constexpr Rect kDirty{19, 11, 49, 58};
+  constexpr int16_t kStripRows = 32;
+  constexpr uint16_t kFlat = 0x3cd7;
+  constexpr Matrix2D kTransform{.a = 9.75f, .d = 12.125f, .tx = 4.125f, .ty = 3.25f};
+  for (auto format : {PixelFormat::kRgb565, PixelFormat::kRgb565Swapped}) {
+    constexpr int16_t kWidth = 8;
+    constexpr int16_t kHeight = 6;
+    std::array<uint16_t, kWidth * kHeight> texels;
+    texels.fill(Encode(kFlat, format));
+    for (int y = 0; y < kHeight; ++y) {
+      for (int x = 4; x < kWidth; ++x) {
+        const uint16_t color = (x + 3 * y) % 2 == 0 ? 0xed05 : 0x11fe;
+        texels[y * kWidth + x] = Encode(color, format);
+      }
+    }
+    const auto src = SurfaceView::FromRgb565(texels.data(), kWidth, kHeight, kWidth, format);
+    for (auto sample : {SampleMode::kNearest, SampleMode::kBilinear}) {
+      StaticDisplayList<2> commands;
+      Canvas canvas(commands.List(), kScreen);
+      CHECK(canvas.Clear(1, kBlack));
+      CHECK(canvas.BlitTransform(2, src, kTransform, sample, 0, BlendMode::kSrcOver, 255, false,
+                                 {}, EdgeMode::kClamp));
+      const DisplayCaps caps{.width = kScreen.width, .height = kScreen.height, .format = format};
+      HeadlessBackend direct_backend(caps);
+      HeadlessBackend strip_backend(caps);
+      SoftwareRasterizer rasterizer;
+      std::array<uint16_t, kScreen.Area()> direct_pixels{};
+      std::array<uint16_t, kScreen.width * kStripRows> strips[2]{};
+      DrawCmd direct_history[2]{};
+      DrawCmd strip_history[2]{};
+      Compositor direct(direct_backend, rasterizer,
+                        {.primary_surface = {direct_pixels.data(), kScreen.width, kScreen.height,
+                                             kScreen.width, format},
+                         .prev_cmd_storage = direct_history,
+                         .prev_cmd_capacity = std::size(direct_history)});
+      Compositor strip(strip_backend, rasterizer,
+                       {.mode = RenderMode::kPartialStrip,
+                        .primary_surface = {strips[0].data(), kScreen.width, kStripRows,
+                                            kScreen.width, format},
+                        .secondary_surface = {strips[1].data(), kScreen.width, kStripRows,
+                                              kScreen.width, format},
+                        .prev_cmd_storage = strip_history,
+                        .prev_cmd_capacity = std::size(strip_history)});
+      CHECK(direct.RenderFrame(commands.List()).full_frame &&
+            strip.RenderFrame(commands.List()).full_frame);
+      CHECK(strip_backend.PresentCallCount() == 3);
+      std::array<uint16_t, kScreen.Area()> full;
+      std::copy_n(direct_backend.Framebuffer(), full.size(), full.data());
+      CHECK(std::equal(full.begin(), full.end(), strip_backend.Framebuffer()));
+      for (int y = 4; y < 74; ++y) {
+        for (int x = 5; x < 38; ++x) {
+          CHECK(full[y * kScreen.width + x] == Encode(kFlat, format));
+        }
+      }
+      direct.Invalidate(kDirty);
+      strip.Invalidate(kDirty);
+      CHECK(direct.RenderFrame(commands.List()).dirty_pixels == kDirty.Area());
+      CHECK(strip.RenderFrame(commands.List()).dirty_pixels == kDirty.Area());
+      CHECK(std::equal(full.begin(), full.end(), direct_backend.Framebuffer()));
+      CHECK(std::equal(full.begin(), full.end(), strip_backend.Framebuffer()));
+    }
+  }
+  return true;
+}
+
+bool AxisAlignedRgb565ScaleLimits() {
+  constexpr Rect kPixel{0, 0, 1, 1};
+  constexpr uint16_t kTexels[]{0x0000, 0x1000};
+  constexpr uint16_t kFlat[]{0x21f7};
+  const auto probe = [&](const SurfaceView& src, const Matrix2D& transform, Rect bounds, Rect clip,
+                         uint16_t expected) {
+    Matrix2D inverse;
+    CHECK(transform.Invert(inverse));
+    std::array<uint16_t, 3> pixels;
+    pixels.fill(kBlue565);
+    const Surface target{pixels.data(), clip.width, 1, 3};
+    const DrawCmd cmd{.type = CmdType::kBlitSurface,
+                      .bounds = bounds,
+                      .clip = bounds,
+                      .payload = {.blit_surface = {.src = src,
+                                                  .transform = transform,
+                                                  .sample_mode = SampleMode::kBilinear,
+                                                  .opacity = 255,
+                                                  .edge_mode = EdgeMode::kClamp}}};
+    SoftwareRasterizer rasterizer;
+    rasterizer.Draw(target, {clip.x, clip.y}, clip, cmd, nullptr);
+    CHECK(pixels[0] == expected);
+    CHECK(pixels[1] == kBlue565 && pixels[2] == kBlue565);
+    return true;
+  };
+  const auto flat = SurfaceView::FromRgb565(kFlat, 1, 1, 1);
+  const auto wide = SurfaceView::FromRgb565(kTexels, 2, 1, 2);
+  const auto tall = SurfaceView::FromRgb565(kTexels, 1, 2, 1);
+  CHECK(probe(flat, Matrix2D::Scale(1.25f, 0.75f), kPixel, kPixel, kFlat[0]));
+
+  constexpr Matrix2D kWithinBounds{.a = 0x1p-19f, .d = 8.0f,
+                                    .tx = 0.5f - 0.75f * 0x1p-19f};
+  constexpr Rect kTwo{0, 0, 2, 1};
+  constexpr Rect kThree{0, 0, 3, 1};
+  CHECK(probe(wide, kWithinBounds, kTwo, kTwo, 0x0800));
+  CHECK(probe(wide, kWithinBounds, kTwo, kPixel, 0x0800));
+  CHECK(probe(wide, kWithinBounds, kThree, kThree, 0));
+  CHECK(probe(wide, kWithinBounds, kThree, kPixel, 0));
+
+  constexpr Rect kOffset{4, 0, 1, 1};
+  Matrix2D far_anchor = kWithinBounds;
+  far_anchor.tx = 4.5f - 0.75f * far_anchor.a;
+  CHECK(probe(wide, far_anchor, kOffset, kOffset, 0x0800));
+  for (float scale : {0x1p18f, 0x1p-21f}) {
+    const float translation = 0.5f - 0.75f * scale;
+    CHECK(probe(wide, {.a = scale, .d = 8.0f, .tx = translation}, kPixel, kPixel, 0));
+    CHECK(probe(tall, {.a = 8.0f, .d = scale, .ty = translation}, kPixel, kPixel, 0));
+  }
+  return true;
+}
+
+bool AxisAlignedRgb565LargeOffsetMatchesReference() {
+  constexpr Rect kScreen{16384, 0, 5, 1};
+  constexpr Rect kClip{16385, 0, 1, 1};
+  constexpr Matrix2D kTransform{.a = 2.0f + 0x1p-16f, .tx = 16384.0f};
+  constexpr uint16_t kTexels[]{0x0000, 0x07e0};
+  const auto src = SurfaceView::FromRgb565(kTexels, 2, 1, 2);
+  DrawCmd cmd{};
+  DisplayList list(&cmd, 1);
+  Canvas canvas(list, kScreen);
+  CHECK(canvas.BlitTransform(1, src, kTransform, SampleMode::kBilinear, 0, BlendMode::kSrcOver,
+                             255, false, {}, EdgeMode::kClamp));
+  CHECK(list.Count() == 1);
+  std::array<uint16_t, kScreen.Area()> full{};
+  uint16_t clipped = kBlue565;
+  SoftwareRasterizer rasterizer;
+  rasterizer.Draw({full.data(), kScreen.width, 1, kScreen.width}, {kScreen.x, kScreen.y},
+                  kScreen, cmd, nullptr);
+  rasterizer.Draw({&clipped, 1, 1, 1}, {kClip.x, kClip.y}, kClip, cmd, nullptr);
+  CHECK(clipped == full[kClip.x - kScreen.x]);
+  Matrix2D inverse;
+  CHECK(kTransform.Invert(inverse));
+  const auto p = inverse.TransformPoint({kClip.x + 0.5f, kClip.y + 0.5f});
+  const long green = std::lround(63 * std::clamp(p.x - 0.5f, 0.0f, 1.0f));
+  const auto channels = Rgb565Channels(clipped);
+  CHECK(channels[0] == 0 && std::abs(channels[1] - green) <= 1 && channels[2] == 0);
+  return true;
+}
+
+bool AxisAlignedRgb565WideCommandsFallBack() {
+  constexpr int16_t kSrcExtent = 1024;
+  constexpr int16_t kDstExtent = 2 * kSrcExtent;
+  constexpr float kScale = 2.0f - 0x1p-16f;
+  std::array<uint16_t, kSrcExtent> texels{};
+  texels[1] = 0x1000;
+  SoftwareRasterizer rasterizer;
+  for (bool vertical : {false, true}) {
+    const Rect view = vertical ? Rect{0, 0, 1, kDstExtent} : Rect{0, 0, kDstExtent, 1};
+    const Rect clip = vertical ? Rect{0, 1, 1, 1} : Rect{1, 0, 1, 1};
+    const Rect short_view = vertical ? Rect{0, 0, 1, 4} : Rect{0, 0, 4, 1};
+    const Size src_size = vertical ? Size{1, kSrcExtent} : Size{kSrcExtent, 1};
+    const auto src = SurfaceView::FromRgb565(texels.data(), src_size.width, src_size.height,
+                                            src_size.width);
+    const auto transform = Matrix2D::Scale(vertical ? 1.0f : kScale, vertical ? kScale : 1.0f);
+    DrawCmd cmd{};
+    DisplayList list(&cmd, 1);
+    Canvas canvas(list, view);
+    CHECK(canvas.BlitTransform(1, src, transform, SampleMode::kBilinear, 0, BlendMode::kSrcOver,
+                               255, false, {}, EdgeMode::kClamp));
+    CHECK(list.Count() == 1 && cmd.bounds.Contains(view));
+    std::array<uint16_t, kDstExtent> full;
+    full.fill(kBlue565);
+    uint16_t clipped = kBlue565;
+    const Surface pixel{&clipped, 1, 1, 1};
+    rasterizer.Draw({full.data(), view.width, view.height, view.width}, {}, view, cmd, nullptr);
+    rasterizer.Draw(pixel, {clip.x, clip.y}, clip, cmd, nullptr);
+    CHECK(full[1] == 0 && clipped == full[1]);
+
+    list.Clear();
+    Canvas short_canvas(list, short_view);
+    CHECK(short_canvas.BlitTransform(1, src, transform, SampleMode::kBilinear, 0,
+                                     BlendMode::kSrcOver, 255, false, {}, EdgeMode::kClamp));
+    CHECK(list.Count() == 1 && short_view.Contains(cmd.bounds));
+    rasterizer.Draw(pixel, {clip.x, clip.y}, clip, cmd, nullptr);
+    CHECK(clipped == 0x0800);
+  }
+  return true;
+}
+
 bool DitherIsAnchoredToDeviceCoordinates(PixelFormat format) {
   constexpr Rect kScreen{0, 0, 13, 11};
   constexpr Rect kImage{3, 2, 9, 7};
@@ -1057,7 +1340,10 @@ bool RunTests() {
          MatrixMathRejectsSingularAndNonfiniteValues() &&
          ClearsAndCompositesPremultipliedPixels() && RotatesAndTintsAlphaMasks() &&
          SamplesTransparentEdgesInPremultipliedSpace() && AffineWideRowsMatchNarrowReference() &&
-         ArgbFlatBilinearMatchesReference() &&
+         ArgbFlatBilinearMatchesReference() && AxisAlignedRgb565MatchesReference() &&
+         AxisAlignedRgb565ReplayMatches() && AxisAlignedRgb565ScaleLimits() &&
+         AxisAlignedRgb565LargeOffsetMatchesReference() &&
+         AxisAlignedRgb565WideCommandsFallBack() &&
          DitherIsAnchoredToDeviceCoordinates(PixelFormat::kRgb565) &&
          DitherIsAnchoredToDeviceCoordinates(PixelFormat::kRgb565Swapped);
 }

@@ -908,20 +908,12 @@ uint32_t ReadArgbTexel(const SurfaceView& src, int x, int y) {
   return ReadPixel<uint32_t>(row + x * 4);
 }
 
-template <bool VectorPattern = false>
 PremulPixel InterpolateTexels(PremulPixel p00, PremulPixel p10, PremulPixel p01, PremulPixel p11,
                               float dx, float dy) {
-  const auto interpolate = [dx](uint8_t a, uint8_t b) -> float {
-    if constexpr (VectorPattern) {
-      return a + (b - a) * dx;
-    } else {
-      return std::lerp<float>(a, b, dx);
-    }
-  };
   const auto mix = [&](uint8_t PremulPixel::* channel) {
-    const float top = interpolate(p00.*channel, p10.*channel);
-    const float bottom = interpolate(p01.*channel, p11.*channel);
-    return static_cast<uint8_t>(std::lerp(top, bottom, dy) + 0.5f);
+    const float top = p00.*channel + (p10.*channel - p00.*channel) * dx;
+    const float bottom = p01.*channel + (p11.*channel - p01.*channel) * dx;
+    return static_cast<uint8_t>(top + (bottom - top) * dy + 0.5f);
   };
   return {mix(&PremulPixel::r), mix(&PremulPixel::g), mix(&PremulPixel::b), mix(&PremulPixel::a)};
 }
@@ -1106,6 +1098,165 @@ bool SkipsBlitSurface(const DrawCmd& cmd) {
   return (blit.opacity == 0 && cmd.blend_mode == BlendMode::kSrcOver) || !blit.src.Valid();
 }
 
+struct FixedSampleAxis {
+  int anchor;
+  int64_t anchor_fp;
+  int64_t step;
+
+  int64_t At(int coordinate) const { return anchor_fp + int64_t{coordinate - anchor} * step; }
+};
+
+bool MakeFixedSampleAxis(float step, float translation, int first, int last, int anchor,
+                         FixedSampleAxis& axis) {
+  constexpr float kMinStep = 0x1p-16f;
+  constexpr double kLimit = 0x1p20;
+  constexpr double kMaxError = 0x1p-9;
+  constexpr double kFixedScale = 65536.0;
+  if (!(step >= kMinStep && step <= kLimit)) {
+    return false;
+  }
+  const auto project = [&](int coordinate) {
+    return static_cast<double>(step) * (static_cast<double>(coordinate) + 0.5) + translation;
+  };
+  const double first_pos = project(first);
+  const double last_pos = project(last);
+  if (!(std::abs(first_pos) <= kLimit && std::abs(last_pos) <= kLimit)) {
+    return false;
+  }
+  axis = {anchor, std::llround(project(anchor) * kFixedScale),
+          std::llround(static_cast<double>(step) * kFixedScale)};
+  const double first_error =
+      std::abs(static_cast<double>(axis.At(first)) / kFixedScale - first_pos);
+  const double last_error = std::abs(static_cast<double>(axis.At(last)) / kFixedScale - last_pos);
+  return std::max(first_error, last_error) <= kMaxError;
+}
+
+struct BilinearTexels {
+  int first;
+  int second;
+  uint32_t weight;
+};
+
+BilinearTexels ClampBilinearTexels(int64_t pos, int extent) {
+  const int64_t texel = std::clamp<int64_t>(pos - 32768, 0, int64_t{extent - 1} << 16);
+  const int first = static_cast<int>(texel >> 16);
+  return {first, std::min(first + 1, extent - 1),
+          static_cast<uint32_t>(((texel & 0xffff) + 128) >> 8)};
+}
+
+template <bool SrcSwapped>
+uint16_t ReadRgb565Texel(const uint8_t* row, int x) {
+  const uint16_t pixel = ReadPixel<uint16_t>(row + x * 2);
+  return SrcSwapped ? SwapBytes(pixel) : pixel;
+}
+
+template <bool SrcSwapped, bool MixRows>
+uint16_t SampleBilinearRgb565(const uint8_t* row0, const uint8_t* row1, int width,
+                              int64_t u_pos_fp, uint32_t wy) {
+  const auto [x0, x1, wx] = ClampBilinearTexels(u_pos_fp, width);
+  const uint16_t c00 = ReadRgb565Texel<SrcSwapped>(row0, x0);
+  const uint16_t c10 = ReadRgb565Texel<SrcSwapped>(row0, x1);
+  const auto channel = [](uint16_t color, int shift, uint32_t mask) {
+    return (static_cast<uint32_t>(color) >> shift) & mask;
+  };
+  const auto pack = [](const auto& mix) {
+    return static_cast<uint16_t>((mix(11, 31) << 11) | (mix(5, 63) << 5) | mix(0, 31));
+  };
+  if constexpr (!MixRows) {
+    if (c00 == c10) {
+      return c00;
+    }
+    return pack([&](int shift, uint32_t mask) {
+      return (channel(c00, shift, mask) * (256 - wx) + channel(c10, shift, mask) * wx + 128) >> 8;
+    });
+  } else {
+    const uint16_t c01 = ReadRgb565Texel<SrcSwapped>(row1, x0);
+    const uint16_t c11 = ReadRgb565Texel<SrcSwapped>(row1, x1);
+    if (c00 == c10 && c00 == c01 && c00 == c11) {
+      return c00;
+    }
+    const uint32_t w00 = (256 - wx) * (256 - wy);
+    const uint32_t w10 = wx * (256 - wy);
+    const uint32_t w01 = (256 - wx) * wy;
+    const uint32_t w11 = wx * wy;
+    return pack([&](int shift, uint32_t mask) {
+      return (channel(c00, shift, mask) * w00 + channel(c10, shift, mask) * w10 +
+              channel(c01, shift, mask) * w01 + channel(c11, shift, mask) * w11 + 32768) >> 16;
+    });
+  }
+}
+
+template <bool SrcSwapped, bool DstSwapped, bool Bilinear>
+void DrawAxisAlignedRgb565Surface(const SurfacePaint& paint, FixedSampleAxis u,
+                                  FixedSampleAxis v) {
+  const SurfaceView& src = paint.src;
+  const int64_t u_end = int64_t{src.width} << 16;
+  const int64_t v_end = int64_t{src.height} << 16;
+  const auto row = [&](int y) {
+    return static_cast<const uint8_t*>(src.data) + static_cast<std::size_t>(y) * src.stride_bytes;
+  };
+  paint.area.VisitRows([&](uint8_t* pixels, int first, int last, int y) {
+    const int64_t v_pos_fp = v.At(y);
+    if (v_pos_fp < 0 || v_pos_fp >= v_end) {
+      return;
+    }
+    const auto draw_row = [&](const auto& sample) {
+      int64_t u_pos_fp = u.At(first);
+      for (int x = first; x < last; ++x, u_pos_fp += u.step) {
+        if (u_pos_fp < 0 || u_pos_fp >= u_end) {
+          continue;
+        }
+        const uint16_t pixel = sample(u_pos_fp);
+        constexpr bool kSwapOutput = Bilinear ? DstSwapped : SrcSwapped != DstSwapped;
+        StorePixel(pixels + (x - first) * 2, kSwapOutput ? SwapBytes(pixel) : pixel);
+      }
+    };
+    if constexpr (Bilinear) {
+      const auto [y0, y1, wy] = ClampBilinearTexels(v_pos_fp, src.height);
+      const auto* row0 = row(y0);
+      if (y0 == y1 || wy == 0) {
+        draw_row([&](int64_t pos) {
+          return SampleBilinearRgb565<SrcSwapped, false>(row0, row0, src.width, pos, 0);
+        });
+      } else {
+        const auto* row1 = row(y1);
+        draw_row([&](int64_t pos) {
+          return SampleBilinearRgb565<SrcSwapped, true>(row0, row1, src.width, pos, wy);
+        });
+      }
+    } else {
+      const auto* row0 = row(static_cast<int>(v_pos_fp >> 16));
+      draw_row([&](int64_t pos) { return ReadPixel<uint16_t>(row0 + (pos >> 16) * 2); });
+    }
+  });
+}
+
+template <bool SrcSwapped, bool DstSwapped>
+void DrawAxisAlignedRgb565Surface(const SurfacePaint& paint, FixedSampleAxis u,
+                                  FixedSampleAxis v) {
+  if (paint.cmd.payload.blit_surface.sample_mode == SampleMode::kBilinear) {
+    DrawAxisAlignedRgb565Surface<SrcSwapped, DstSwapped, true>(paint, u, v);
+  } else {
+    DrawAxisAlignedRgb565Surface<SrcSwapped, DstSwapped, false>(paint, u, v);
+  }
+}
+
+void DrawAxisAlignedRgb565Surface(const SurfacePaint& paint, FixedSampleAxis u,
+                                  FixedSampleAxis v) {
+  const auto draw = [&]<bool SrcSwapped>() {
+    if (paint.area.Swapped()) {
+      DrawAxisAlignedRgb565Surface<SrcSwapped, true>(paint, u, v);
+    } else {
+      DrawAxisAlignedRgb565Surface<SrcSwapped, false>(paint, u, v);
+    }
+  };
+  if (paint.src.format == PixelFormat::kRgb565Swapped) {
+    draw.operator()<true>();
+  } else {
+    draw.operator()<false>();
+  }
+}
+
 void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
   if (SkipsBlitSurface(cmd)) {
     return;
@@ -1119,6 +1270,22 @@ void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
   }
   Matrix2D inverse;
   if (!blit.transform.Invert(inverse)) {
+    return;
+  }
+  const Matrix2D& transform = blit.transform;
+  const Rect& bounds = cmd.bounds;
+  FixedSampleAxis u;
+  FixedSampleAxis v;
+  if (BytesPerPixel(src.format) == 2 && BytesPerPixel(area.target.format) == 2 &&
+      area.alpha_mask == nullptr && !area.dither && blit.opacity == 255 &&
+      blit.edge_mode == EdgeMode::kClamp && cmd.blend_mode <= BlendMode::kSrc &&
+      transform.b == 0.0f && transform.c == 0.0f && transform.a > 0.0f && transform.d > 0.0f &&
+      src.width > 0 && src.height > 0 &&
+      MakeFixedSampleAxis(inverse.a, inverse.tx, bounds.x, bounds.Right() - 1,
+                          bounds.x + bounds.width / 2, u) &&
+      MakeFixedSampleAxis(inverse.d, inverse.ty, bounds.y, bounds.Bottom() - 1,
+                          bounds.y + bounds.height / 2, v)) {
+    DrawAxisAlignedRgb565Surface(paint, u, v);
     return;
   }
   if (blit.sample_mode == SampleMode::kBilinear && src.format == PixelFormat::kArgb8888) {
@@ -1223,9 +1390,8 @@ PremulPixel SamplePattern(const SurfacePattern& pattern, float x, float y) {
   };
   const auto* row0 = row(top);
   const auto* row1 = row(top + 1);
-  return InterpolateTexels<true>(ReadTexel(src, row0, x0), ReadTexel(src, row0, x1),
-                                ReadTexel(src, row1, x0), ReadTexel(src, row1, x1), x - left,
-                                y - top);
+  return InterpolateTexels(ReadTexel(src, row0, x0), ReadTexel(src, row0, x1),
+                           ReadTexel(src, row1, x0), ReadTexel(src, row1, x1), x - left, y - top);
 }
 
 struct VectorSpan {
