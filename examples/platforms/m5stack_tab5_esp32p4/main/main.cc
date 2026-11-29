@@ -1,7 +1,9 @@
 #include "tab5_display.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdint>
+#include <limits>
 
 #include <esp_heap_caps.h>
 #include <esp_log.h>
@@ -92,16 +94,26 @@ void RunApp(Tab5DisplayBackend& backend) {
       render::Canvas canvas(list, {0, 0, caps.width, caps.height});
       app.Render(canvas);
       const auto stats = compositor.RenderFrameSwap(list);
+      const int64_t elapsed_us = esp_timer_get_time() - start_us;
       if (!backend.present_ok()) {
         ESP_LOGE(kTag, "Display submission failed");
         break;
       }
-      if (stats.status == render::RenderStatus::kOk) {
-        telemetry.Record(stats, esp_timer_get_time() - start_us, backend.present_us());
-      } else if (stats.status != render::RenderStatus::kIdle) {
+      const auto status = stats.status;
+      if (status != render::RenderStatus::kOk && status != render::RenderStatus::kIdle) {
         ESP_LOGE(kTag, "Render failed: %d", static_cast<int>(stats.status));
         break;
       }
+      int64_t submit_us = 0;
+      if (status == render::RenderStatus::kOk) {
+        submit_us = backend.present_us();
+        telemetry.Record(stats, elapsed_us, submit_us);
+      }
+      constexpr uint32_t kMaxFrameUs = std::numeric_limits<uint32_t>::max();
+      const auto frame_us = static_cast<uint32_t>(std::clamp<int64_t>(elapsed_us, 0, kMaxFrameUs));
+      const auto present_us = static_cast<uint32_t>(std::clamp<int64_t>(submit_us, 0, kMaxFrameUs));
+      const uint32_t render_us = frame_us >= present_us ? frame_us - present_us : 0;
+      app.OnFrameComplete({stats, render_us, present_us, frame_us});
     }
 
     const int64_t now_us = esp_timer_get_time();

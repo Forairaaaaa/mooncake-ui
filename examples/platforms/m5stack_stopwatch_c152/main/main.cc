@@ -1,7 +1,9 @@
 #include "co5300_display.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdint>
+#include <limits>
 #include <span>
 
 #include "driver/i2c_master.h"
@@ -230,13 +232,17 @@ void RunApp(DmaStripBackend& backend) {
       render::Canvas canvas(list, kDisplayBounds);
       app.Render(canvas);
       const auto stats = compositor.RenderFrameSwap(list);
+      const int64_t elapsed_us = esp_timer_get_time() - start_us;
       if (stats.status == render::RenderStatus::kOk) {
-        telemetry.Record(stats, esp_timer_get_time() - start_us);
+        telemetry.Record(stats, elapsed_us);
       } else if (stats.status != render::RenderStatus::kIdle) {
         ESP_LOGE(kTag, "Render failed: %d", static_cast<int>(stats.status));
         app.Shutdown();
         return;
       }
+      const auto frame_us = static_cast<uint32_t>(
+          std::clamp<int64_t>(elapsed_us, 0, std::numeric_limits<uint32_t>::max()));
+      app.OnFrameComplete({stats, frame_us, 0, frame_us});
     }
     backend.ReleaseCompletedFrame();
     const int64_t now_us = esp_timer_get_time();

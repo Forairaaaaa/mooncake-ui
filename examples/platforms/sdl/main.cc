@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <string_view>
 
@@ -29,8 +31,15 @@ using render::Rect;
 using render::RenderMode;
 using render::RenderStatus;
 using render::Surface;
+using Clock = std::chrono::steady_clock;
 
 constexpr uint32_t kFrameMs = 16;
+
+uint32_t Microseconds(Clock::duration duration) {
+  const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
+  return static_cast<uint32_t>(
+      std::clamp<int64_t>(elapsed, 0, std::numeric_limits<uint32_t>::max()));
+}
 
 struct Options {
   int16_t width = 320;
@@ -73,29 +82,37 @@ class SdlBackend final : public render::IDisplayBackend {
 
   DisplayCaps Caps() const override { return caps_; }
 
+  void BeginFrame(const Rect&) override { present_time_ = {}; }
+
   void Present(const Rect& area, const Surface& src) override {
+    const auto start = Clock::now();
     const SDL_Rect rect{area.x, area.y, area.width, area.height};
     if (SDL_UpdateTexture(&texture_, &rect, src.BytesData(), src.EffectiveStrideBytes()) != 0) {
       ok_ = false;
     }
+    present_time_ += Clock::now() - start;
   }
 
   void EndFrame() override {
+    const auto start = Clock::now();
     if (ok_) {
       ok_ = SDL_RenderCopy(&renderer_, &texture_, nullptr, nullptr) == 0;
       if (ok_) {
         SDL_RenderPresent(&renderer_);
       }
     }
+    present_time_ += Clock::now() - start;
   }
 
   bool ok() const { return ok_; }
+  uint32_t present_us() const { return Microseconds(present_time_); }
 
  private:
   DisplayCaps caps_;
   SDL_Renderer& renderer_;
   SDL_Texture& texture_;
   bool ok_ = true;
+  Clock::duration present_time_{};
 };
 
 KeyCode TranslateKey(SDL_Keycode key) {
@@ -156,8 +173,9 @@ bool ForwardInput(IExampleApp& app, const SDL_Event& event, DisplayCaps caps) {
   return true;
 }
 
-int RunFrames(IExampleApp& app, SdlBackend& backend, Compositor& compositor, Canvas& canvas,
+int RunFrames(IExampleApp& app, SdlBackend& backend, Compositor& compositor,
               render::DisplayList& list, uint32_t max_frames) {
+  const DisplayCaps caps = backend.Caps();
   uint32_t last_ms = SDL_GetTicks();
   for (uint32_t frame = 0; max_frames == 0 || frame < max_frames; ++frame) {
     const uint32_t now_ms = SDL_GetTicks();
@@ -168,17 +186,23 @@ int RunFrames(IExampleApp& app, SdlBackend& backend, Compositor& compositor, Can
           (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) {
         return 0;
       }
-      new_input |= ForwardInput(app, event, backend.Caps());
+      new_input |= ForwardInput(app, event, caps);
     }
     app.Update(now_ms - last_ms, now_ms);
     last_ms = now_ms;
     if (app.NeedsRedraw() || new_input) {
+      const auto start = Clock::now();
+      Canvas canvas(list, {0, 0, caps.width, caps.height});
       app.Render(canvas);
-      const auto status = compositor.RenderFrameSwap(list).status;
-      if (status != RenderStatus::kOk && status != RenderStatus::kIdle) {
+      const auto stats = compositor.RenderFrameSwap(list);
+      const uint32_t frame_us = Microseconds(Clock::now() - start);
+      if (stats.status != RenderStatus::kOk && stats.status != RenderStatus::kIdle) {
         std::fputs("Could not render the example frame.\n", stderr);
         return 1;
       }
+      const uint32_t present_us = stats.status == RenderStatus::kOk ? backend.present_us() : 0;
+      const uint32_t render_us = frame_us >= present_us ? frame_us - present_us : 0;
+      app.OnFrameComplete({stats, render_us, present_us, frame_us});
       if (!backend.ok()) {
         std::fprintf(stderr, "Could not present the SDL frame: %s\n", SDL_GetError());
         return 1;
@@ -228,8 +252,7 @@ int Run(const Options& options) {
                          .primary_surface = framebuffer.MutableSurface(),
                          .prev_cmd_storage = history.List().MutableData(),
                          .prev_cmd_capacity = history.List().Capacity()});
-  Canvas canvas(current.List(), {0, 0, caps.width, caps.height});
-  const int result = RunFrames(app, backend, compositor, canvas, current.List(), options.frames);
+  const int result = RunFrames(app, backend, compositor, current.List(), options.frames);
   app.Shutdown();
   return result;
 }

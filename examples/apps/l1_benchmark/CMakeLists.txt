@@ -1,0 +1,5 @@
+add_library(mcui_example_l1_benchmark STATIC app.cc)
+target_include_directories(mcui_example_l1_benchmark PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../..")
+target_link_libraries(mcui_example_l1_benchmark PUBLIC mcui::render)
+target_compile_features(mcui_example_l1_benchmark PUBLIC cxx_std_20)
+target_compile_options(mcui_example_l1_benchmark PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)

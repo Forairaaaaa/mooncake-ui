@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -72,11 +73,18 @@ class WasmHost {
     }
     new_input_ = false;
     const DisplayCaps caps = backend_->Caps();
+    const auto start = std::chrono::steady_clock::now();
     Canvas canvas(current_->List(), {0, 0, caps.width, caps.height});
     app_->Render(canvas);
     const auto stats = compositor_->RenderFrameSwap(current_->List());
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
+    const auto frame_us = static_cast<uint32_t>(
+        std::clamp<int64_t>(elapsed_us, 0, std::numeric_limits<uint32_t>::max()));
     presented_ = stats.status == RenderStatus::kOk && backend_->LastFrameDirtyRectCount() != 0;
-    if (stats.status != RenderStatus::kOk && stats.status != RenderStatus::kIdle) {
+    if (stats.status == RenderStatus::kOk || stats.status == RenderStatus::kIdle) {
+      app_->OnFrameComplete({stats, frame_us, 0, frame_us});
+    } else {
       current_->List().Clear();
     }
     return presented_;
