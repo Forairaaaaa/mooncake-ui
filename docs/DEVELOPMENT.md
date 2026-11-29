@@ -54,7 +54,7 @@ Run commands inside the container with `./tools/dev_shell.sh` (or run it with no
 ./tools/dev_shell.sh idf.py -C examples/platforms/m5stack_stopwatch_c152 \
   -B /workspace/build/examples/m5stack_stopwatch_c152 \
   -DSDKCONFIG=/workspace/build/examples/m5stack_stopwatch_c152/sdkconfig \
-  -DMCUI_EXAMPLE_APP=l1_hello_world build
+  -DMCUI_EXAMPLE_APP=l1_benchmark build
 ```
 
 If you use a non-default Docker context, set `DOCKER_CONTEXT` in your shell before invoking `docker compose` or `./tools/dev_shell.sh`. If you already have ESP-IDF installed locally, run `idf.py` directly on the host as documented in each platform's `README.md`.

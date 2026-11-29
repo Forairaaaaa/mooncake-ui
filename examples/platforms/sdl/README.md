@@ -5,7 +5,7 @@ Desktop host using SDL2. Run the commands below from the repository root with an
 ## Build and run
 
 ```sh
-cmake -S examples/platforms/sdl -B build/examples/sdl -DMCUI_EXAMPLE_APP=l1_hello_world
+cmake -S examples/platforms/sdl -B build/examples/sdl -DMCUI_EXAMPLE_APP=l1_benchmark
 cmake --build build/examples/sdl
 ./build/examples/sdl/mcui_example_sdl
 ```

@@ -1,5 +1,0 @@
-add_library(mcui_example_l1_hello_world STATIC app.cc)
-target_include_directories(mcui_example_l1_hello_world PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../..")
-target_link_libraries(mcui_example_l1_hello_world PUBLIC mcui::render)
-target_compile_features(mcui_example_l1_hello_world PUBLIC cxx_std_20)
-target_compile_options(mcui_example_l1_hello_world PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)

@@ -10,8 +10,8 @@ cmake -S examples/platforms/headless -B build/examples/headless
 cmake --build build/examples/headless --config Release
 ```
 
-`MCUI_EXAMPLE_APP` defaults to `l1_benchmark`. To build the animated primitives
-demo, add `-DMCUI_EXAMPLE_APP=l1_hello_world` to the configure command.
+`MCUI_EXAMPLE_APP` defaults to `l1_benchmark`. To build the falling confetti
+demo, add `-DMCUI_EXAMPLE_APP=l1_confetti` to the configure command.
 Single-configuration generators default to `Release`.
 
 ## Run example app

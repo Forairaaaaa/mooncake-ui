@@ -10,7 +10,7 @@ Run the commands below from the repository root in an activated ESP-IDF environm
 idf.py -C examples/platforms/m5stack_tab5_esp32p4 \
   -B "$PWD/build/examples/m5stack_tab5_esp32p4" \
   -DSDKCONFIG="$PWD/build/examples/m5stack_tab5_esp32p4/sdkconfig" \
-  -DMCUI_EXAMPLE_APP=l1_hello_world build
+  -DMCUI_EXAMPLE_APP=l1_benchmark build
 idf.py -C examples/platforms/m5stack_tab5_esp32p4 \
   -B "$PWD/build/examples/m5stack_tab5_esp32p4" \
   -p <PORT> flash monitor

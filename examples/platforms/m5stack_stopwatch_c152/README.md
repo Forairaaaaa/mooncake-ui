@@ -10,7 +10,7 @@ Run the commands below from the repository root in an activated ESP-IDF 5.4 envi
 idf.py -C examples/platforms/m5stack_stopwatch_c152 \
   -B "$PWD/build/examples/m5stack_stopwatch_c152" \
   -DSDKCONFIG="$PWD/build/examples/m5stack_stopwatch_c152/sdkconfig" \
-  -DMCUI_EXAMPLE_APP=l1_hello_world build
+  -DMCUI_EXAMPLE_APP=l1_benchmark build
 idf.py -C examples/platforms/m5stack_stopwatch_c152 \
   -B "$PWD/build/examples/m5stack_stopwatch_c152" \
   -p <PORT> flash monitor

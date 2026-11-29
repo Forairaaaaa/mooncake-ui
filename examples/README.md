@@ -3,15 +3,15 @@
 Examples follow a decoupled `apps/` × `platforms/` layout:
 
 - `apps/` — platform-independent example apps with no board or bus code.
-- `platforms/` — independently buildable platform hosts. Each host declares the apps it supports, selects one via `-DMCUI_EXAMPLE_APP=<name>` (default: `l1_hello_world`), and documents its build and run steps in its own `README.md`.
+- `platforms/` — independently buildable platform hosts. Each host declares the apps it supports, selects one via `-DMCUI_EXAMPLE_APP=<name>` (default: `l1_benchmark`), and documents its build and run steps in its own `README.md`.
 - `common/example_app.h` — host/app interface (`Init`, `Update`, `Render`, `OnInput`, `OnFrameComplete`, `NeedsRedraw`, `Shutdown`).
 
 ## Apps
 
 | App | Layer | Description |
 | :--- | :--- | :--- |
-| `l1_hello_world` | L1 (`mcui::render`) | Animated 2D primitives showcase; no input required |
 | `l1_benchmark` | L1 (`mcui::render`) | 15 deterministic rasterization and dirty-region benchmarks with a timing and coverage report |
+| `l1_confetti` | L1 (`mcui::render`) | Falling confetti with tumbling paper pieces (inspired by [canvas-confetti](https://github.com/catdad/canvas-confetti)); no input required |
 
 ## Platforms
 

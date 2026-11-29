@@ -5,7 +5,7 @@ Browser host built with Emscripten. Run the commands below from the repository r
 ## Build and run
 
 ```sh
-emcmake cmake -S examples/platforms/wasm -B build/examples/wasm -DMCUI_EXAMPLE_APP=l1_hello_world
+emcmake cmake -S examples/platforms/wasm -B build/examples/wasm -DMCUI_EXAMPLE_APP=l1_benchmark
 cmake --build build/examples/wasm
 python3 -m http.server --directory build/examples/wasm 8000
 ```
