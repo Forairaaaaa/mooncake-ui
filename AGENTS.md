@@ -56,7 +56,7 @@
 * **务实分层内存原则（与 `docs/L1_ARCHITECTURE.md` §1 对齐）**：本库目标是**好用且架构清晰**，而非以破坏分层与可维护性为代价盲目追求全库绝对零堆：
   * **L1 / L2 热路径零隐式堆分配**：每帧渲染循环（`DisplayList`、`DirtyTracker`、`Compositor`、`PrepareFrame`、光栅与解码播放热路径）、手势识别与 `Observable<T>` 通知链路严禁隐式 `new` / `malloc` / `std::function` 或动态扩容容器；`libmcui_render.a` 与 `libmcui_core.a` 不直接链接默认堆分配符号。初始化、资产加载与托管便利层通过调用方显式注入的 `IAllocator`（或默认 `StdHeapAllocator`）按需分域分配。
   * **L3 复杂组件效果优先、状态自包含**：`mcui::kit` 中的高阶/动效组件（如 `Roller`、`NumberFlow` 等）以交互与视觉效果和易用性为优先，允许在 L3 内部（如 `KitStateStore` 或独立组件模块）按需使用堆或可选 `IAllocator` 管理组件状态，严禁为规避堆分配而向 L2（`mcui::core`）塞入 L3 专属字段或破坏三层边界；资源受限平台按需不调用对应组件即可（独立 `.cc` 单元由链接器自动裁剪）。
-* **禁止全局隐式单例状态**：所有运行时上下文通过显式对象实例传入，确保多实例与单元测试隔离。
+* **禁止全局隐式单例状态（库本体）**：库本体（`include/`、`src/`、`backends/`）所有运行时上下文必须通过显式对象实例传入，确保多实例与单元测试隔离；`examples/` 下的独立示例应用允许通过 `GetExampleApp()` 暴露单个静态（BSS）应用实例以匹配既有宿主入口。
 * **开源协议红线**：本项目为 **MIT License**。库本体（`include/`、`src/`、`backends/`）及随库分发的依赖仅允许 MIT / Zlib / BSD / Apache-2.0 等宽松协议，**严禁在库本体引入或静态捆绑任何 GPL / LGPL / AGPL 代码**。作为外部独立进程调用的宿主机开发/烧录工具（如 `esptool`、`idf.py`、`pio`、`docker`）以及可选外部示例框架（如 `examples/pio_m5unified/` 引用的 Arduino-ESP32）不属于库本体分发范围。
 
 ## 5. 构建、仿真与验收清单

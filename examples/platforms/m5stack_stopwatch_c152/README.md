@@ -17,6 +17,7 @@ idf.py -C examples/platforms/m5stack_stopwatch_c152 \
 ```
 
 Pass `-DMCUI_EXAMPLE_APP=l3_settings` to build the touch settings demo (with CST820B touch input), or `-DMCUI_EXAMPLE_APP=l1_confetti` for the confetti demo.
+Pass `-DMCUI_EXAMPLE_APP=l1_thinking_orb` for the nine-state thinking orb.
 
 ## Serial output
 

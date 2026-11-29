@@ -12,11 +12,12 @@ Examples follow a decoupled `apps/` × `platforms/` layout:
 | :--- | :--- | :--- |
 | `l1_benchmark` | L1 (`mcui::render`) | 15 deterministic rasterization and dirty-region benchmarks with a timing and coverage report |
 | `l1_confetti` | L1 (`mcui::render`) | Falling confetti with tumbling paper pieces (inspired by [canvas-confetti](https://github.com/catdad/canvas-confetti)); no input required |
+| `l1_thinking_orb` | L1 (`mcui::render`) | Cycling dotted orb animations (inspired by [thinking-orbs](https://github.com/Jakubantalik/thinking-orbs)); no input required |
 | `l3_settings` | L2 + L3 (`mcui::core`, `mcui::kit`) | Touch settings with inertial scrolling, sliders, themes, and a reset dialog on rectangular and round displays |
 
-For `l3_settings`, the build uses Python 3 with Pillow (or `uv` to supply Pillow) to
-bake [Inter Tight](https://github.com/googlefonts/inter-gf-tight) and [Tabler Icons](https://github.com/tabler/tabler-icons).
-Pass `-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` to use the built-in font and skip icons and downloads.
+For `l1_thinking_orb` and `l3_settings`, the build uses Python 3 with Pillow (or `uv` to supply Pillow) to
+bake [Inter Tight](https://github.com/googlefonts/inter-gf-tight) (and [Tabler Icons](https://github.com/tabler/tabler-icons) for `l3_settings`).
+Pass `-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` to use the built-in font and skip downloads.
 
 ## Platforms
 

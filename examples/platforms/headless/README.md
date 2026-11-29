@@ -13,6 +13,7 @@ cmake --build build/examples/headless --config Release
 `MCUI_EXAMPLE_APP` defaults to `l1_benchmark`. To build the falling confetti
 demo, add `-DMCUI_EXAMPLE_APP=l1_confetti` to the configure command.
 Use `-DMCUI_EXAMPLE_APP=l3_settings` for the touch settings demo.
+Use `-DMCUI_EXAMPLE_APP=l1_thinking_orb` for the nine-state thinking orb.
 Single-configuration generators default to `Release`.
 
 ## Run example app

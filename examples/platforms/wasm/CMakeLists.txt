@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 project(mcui_example_wasm LANGUAGES CXX)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(MCUI_WASM_SUPPORTED_APPS l1_confetti l1_benchmark l3_settings)
+set(MCUI_WASM_SUPPORTED_APPS l1_confetti l1_benchmark l1_thinking_orb l3_settings)
 set(MCUI_EXAMPLE_APP l1_benchmark CACHE STRING "Example app to build")
 set_property(CACHE MCUI_EXAMPLE_APP PROPERTY STRINGS ${MCUI_WASM_SUPPORTED_APPS})
 if(NOT MCUI_EXAMPLE_APP IN_LIST MCUI_WASM_SUPPORTED_APPS)

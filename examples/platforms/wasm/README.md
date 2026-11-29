@@ -13,6 +13,7 @@ python3 -m http.server --directory build/examples/wasm 8000
 Open `http://localhost:8000/` in a browser to view the simulated display.
 Configure with `-DMCUI_EXAMPLE_APP=l3_settings` to try the touch settings demo
 with a mouse or touch input.
+Configure with `-DMCUI_EXAMPLE_APP=l1_thinking_orb` for the nine-state thinking orb.
 
 ## Notes
 
