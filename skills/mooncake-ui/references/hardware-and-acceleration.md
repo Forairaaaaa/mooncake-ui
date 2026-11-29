@@ -6,11 +6,11 @@ Start here whenever bringing up MooncakeUI on a new board, tuning display throug
 
 Many embedded boards share the same MCU, display bus, RAM tier, and driver stack. Before designing a backend from scratch, check `hardware/boards/` for an exact or structurally similar board (same MCU family + bus class + driver stack), reuse its verified settings, and adjust only pins, resolution, and panel init.
 
-| Board / Archetype | MCU & Display Bus | Driver Stack | Core Strategy | Recipe |
-| :--- | :--- | :--- | :--- | :--- |
-| **M5Stack StopWatch (C152)** *(round QSPI AMOLED watches/wearables)* | ESP32-S3 + 80 MHz Octal PSRAM + CO5300 QSPI AMOLED (`468×466`, TE) | ESP-IDF + M5GFX / custom `DmaStripBackend` | `kPartialStrip`, `2×32`-row internal DMA SRAM strips, `align_x/y=2`, `kRgb565Swapped`, TE scanline `380`, off-core I2C touch task | [m5stack-stopwatch-c152.md](hardware/boards/m5stack-stopwatch-c152.md) |
-| **M5Stack Tab5** *(high-res MIPI-DSI tablets/wall panels)* | ESP32-P4 (360 MHz) + 200 MHz Hex PSRAM + MIPI-DSI (`720×1280` / `1280×720`) | ESP-IDF 5.5+ + M5GFX (`Panel_DSI`) + PPA SRM | `kDirectBuffer` offscreen 128B-aligned canvas, DPI double-buffer (`on_frame_buf_complete` + `prev ∪ curr`), PPA 32B burst + 16-px align, `kRgb565`, `full_frame_threshold=85%`, L2 256K/128B + XIP | [m5stack-tab5-esp32p4.md](hardware/boards/m5stack-tab5-esp32p4.md) |
-| *(Add new verified boards here)* | — | — | — | [Template](hardware/boards/_template.md) |
+| Board / Archetype | MCU & Display Bus | Driver Stack | Core Strategy | Reference Host | Recipe |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **M5Stack StopWatch (C152)** *(round QSPI AMOLED watches/wearables)* | ESP32-S3 + 80 MHz Octal PSRAM + CO5300 QSPI AMOLED (`468×466`, TE) | ESP-IDF + M5GFX / custom `DmaStripBackend` | `kPartialStrip`, `2×32`-row internal DMA SRAM strips, `align_x/y=2`, `kRgb565Swapped`, TE scanline `380`, off-core I2C touch task | `examples/platforms/m5stack_stopwatch_c152/` | [m5stack-stopwatch-c152.md](hardware/boards/m5stack-stopwatch-c152.md) |
+| **M5Stack Tab5** *(high-res MIPI-DSI tablets/wall panels)* | ESP32-P4 (360 MHz) + 200 MHz Hex PSRAM + MIPI-DSI (`720×1280` / `1280×720`) | ESP-IDF 5.4/5.5+ + M5GFX (`Panel_DSI`) + PPA SRM | `kDirectBuffer` offscreen 128B-aligned canvas, DPI single/double-buffer, PPA 32B burst + 16-px align (or direct `memcpy` in portrait), `kRgb565`, `full_frame_threshold=85%`, L2 256K/128B + XIP | `examples/platforms/m5stack_tab5_esp32p4/` | [m5stack-tab5-esp32p4.md](hardware/boards/m5stack-tab5-esp32p4.md) |
+| *(Add new verified boards here)* | — | — | — | — | [Template](hardware/boards/_template.md) |
 
 When adding a newly tuned board, copy [hardware/boards/_template.md](hardware/boards/_template.md), keep it concise and delta-focused (link back to the bus modules below instead of repeating general theory), and register a one-line row in the table above.
 

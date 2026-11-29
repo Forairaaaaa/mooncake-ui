@@ -35,8 +35,8 @@ Trace where `Present()` sends a dirty strip. If the backend copies it into an in
 | Content Type | Cache in `OwnedSurface`? | Preferred Memory | Reasoning |
 | :--- | :--- | :--- | :--- |
 | Static complex backgrounds (dial scales, vector emblems, multi-layer cards, static charts) | **Yes** | External PSRAM (`kPsramPreferred`) | Paid once at init; 1:1 blit on dirty strips is cheap. |
-| Affine-transformed / bilinear-sampled elements updating infrequently (<= 1-2 Hz) | **Yes** (bake in screen coordinates) | Internal SRAM (if small) or PSRAM | Avoids expensive per-frame inverse-matrix bilinear resampling whenever overlays cross over them. |
-| Solid-color rectangles, rounded pills, simple borders, flat backgrounds | **No** | Render live in SRAM strips | Live solid-span fill in internal SRAM beats external RAM read bandwidth and saves memory. |
+| Rotated / arbitrary-affine bilinear elements updating infrequently (<= 1-2 Hz) | **Yes** (bake in screen coordinates) | Internal SRAM (if small) or PSRAM | Avoids per-frame inverse-matrix resampling when overlays cross over them. *(Axis-aligned opaque RGB565 scaling such as `BlitNineSlice` already uses a built-in fixed-point integer fastpath.)* |
+| Solid or translucent flat rectangles, rounded pills, simple borders, flat backgrounds | **No** | Render live in SRAM strips | Built-in solid-span, bit-exact RGB565 alpha row-blend, and translucent `RoundRect` fastpaths beat external RAM read bandwidth and save memory. |
 | Elements changing every frame (live waveforms, animated progress, moving cursors) | **No** | Render live in SRAM strips | Cache misses every frame and adds extra write traffic. |
 | Decoded photos (`PNG`/`JPEG`/`QOI`) and `GifPlayer` canvases | **Yes** | External PSRAM (`kPsramPreferred`) | Decoding is orders of magnitude heavier than blitting; bump `content_version` only when the frame changes. |
 

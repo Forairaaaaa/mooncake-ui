@@ -22,20 +22,13 @@ ctest --preset headless --output-on-failure
    - `backend.ExportStatsJson(stats)` to audit `dirty_rect_count`, `dirty_pixels`, `replayed_pixels`, and `culled_cmds`.
 4. **Feature-flag build hygiene**: Verify clean zero-warning compilation under the exact subset of L1 optional flags (`VECTOR`, `EFFECTS`, `TTF`, `CODEC_*`) enabled by your product.
 
-## 2. Interactive Browser Iteration (`WasmBackend`)
+## 2. Standalone Host Simulators & Benchmarks (`examples/platforms/`)
 
-Use the repository-local Emscripten preset to iterate quickly on layouts, touch/key/encoder flows, and bezel masks in a browser:
+The repository ships decoupled `examples/apps/ × examples/platforms/` hosts you can reuse directly as simulation, pixel-verification, and benchmark harnesses:
 
-```sh
-./tools/setup_emsdk.sh
-source .tools/emsdk/emsdk_env.sh
-cmake --preset wasm
-cmake --build --preset wasm
-python3 -m http.server 8080 -d build/wasm
-```
-
-- Inspect live dirty-rect overlays and custom device bezels (rectangular, wide, or circular) without waiting for flash cycles.
-- Wire `WasmBackend::Channels()` (`ChannelBus`) and `window.__mcui` hooks to drive automated browser screenshot tests and state transitions.
+- **Headless CLI host + pixel gate (`examples/platforms/headless/`)**: Zero external dependencies; runs `IExampleApp` apps (including `l1_benchmark`) with `--verify-pixels` (bit-exact incremental vs forced-full `RenderToSurface` check on every frame), `--save-png`, and `--json`, plus `mcui_l1_microbench` for `N = 16..1024` `DisplayList` Record / O(1) Swap / `DirtyTracker` Diff scaling.
+- **Desktop SDL2 host (`examples/platforms/sdl/`)**: Interactive desktop window with `--width`/`--height` overrides and mouse/keyboard input forwarding.
+- **Browser WebAssembly host (`examples/platforms/wasm/`)**: Built with `emcmake` (`./tools/setup_emsdk.sh` + `source .tools/emsdk/emsdk_env.sh` if Emscripten is not installed globally) and served via `python3 -m http.server --directory build/examples/wasm 8000` (see `examples/platforms/wasm/README.md`).
 - **Emscripten 4+ ES module (`-sMODULARIZE=1 -sEXPORT_ES6=1`)**: Explicitly export `HEAPU8` (`-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8`) when JS reads `WasmBackend` RGBA pixels directly, and re-read `module.HEAPU8` on every frame draw if `-sALLOW_MEMORY_GROWTH=1` is enabled (cached typed-array views detach when WASM memory grows).
 
 ### Cross-Framework Migration Verification (e.g. LVGL -> MooncakeUI)

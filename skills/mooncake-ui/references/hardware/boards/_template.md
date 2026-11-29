@@ -5,6 +5,7 @@
 ## 1. Hardware & Similarity Match
 
 - **Representative Board**: `<Exact board model>`
+- **Reference Host Project**: `<path under examples/platforms/... or None>`
 - **Also Applies To**: `<Similar boards sharing the same MCU + display bus + RAM tier + driver stack>`
 - **MCU / SoC**: `<e.g. ESP32-P4 / ESP32-S3 / STM32H7>`
 - **Display**: `<Resolution, panel IC, bus (SPI/QSPI/RGB/MIPI-DSI), circular/rect>`
