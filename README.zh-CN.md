@@ -4,6 +4,16 @@
 
 面向嵌入式设备的 Agent-native C++20 图形引擎与 UI 开发工具集。
 
+<p align="center">
+  <a href="examples/apps">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/0b21a162-04c9-4341-afae-90e6f3a401d2">
+      <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/d8c527cc-55df-4899-93a7-b3ad5a5a7cbf">
+      <img alt="MooncakeUI 示例预览 — L3 Settings、L3 Meters 与 L1 Thinking Orb" src="https://github.com/user-attachments/assets/d8c527cc-55df-4899-93a7-b3ad5a5a7cbf" width="960">
+    </picture>
+  </a>
+</p>
+
 ## Agent-native 开发体验
 
 从架构理解、技术选型到界面实现与仿真验证，MooncakeUI 提供面向 AI Agent 的文档与工程技能，让 Agent 更准确地理解框架能力，并参与完整的嵌入式 UI 开发流程。

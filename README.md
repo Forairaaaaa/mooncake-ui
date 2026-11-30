@@ -4,6 +4,16 @@ English | [中文](README.zh-CN.md)
 
 An Agent-native C++20 graphics engine and UI development toolkit for embedded devices.
 
+<p align="center">
+  <a href="examples/apps">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/0b21a162-04c9-4341-afae-90e6f3a401d2">
+      <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/d8c527cc-55df-4899-93a7-b3ad5a5a7cbf">
+      <img alt="MooncakeUI demos — L3 Settings, L3 Meters, and L1 Thinking Orb" src="https://github.com/user-attachments/assets/d8c527cc-55df-4899-93a7-b3ad5a5a7cbf" width="960">
+    </picture>
+  </a>
+</p>
+
 ## Agent-native Development Experience
 
 From architecture comprehension and technical evaluation to UI implementation and simulation, MooncakeUI ships agent-oriented documentation and engineering skills so AI agents understand the library accurately and participate in the full embedded UI workflow.
