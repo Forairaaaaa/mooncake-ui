@@ -1,7 +1,7 @@
 {
   "name": "mooncake-ui",
   "version": "0.1.0",
-  "description": "Three-layer progressive C++20 graphics and UI library for MCUs",
+  "description": "Agent-native C++20 2D graphics engine and UI development toolkit for embedded devices",
   "license": "MIT",
   "frameworks": ["arduino", "espidf"],
   "platforms": "*",

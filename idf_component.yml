@@ -1,5 +1,8 @@
 version: "0.1.0"
-description: "Three-layer progressive C++20 graphics and UI library for MCUs"
+description: "Agent-native C++20 2D graphics engine and UI development toolkit for embedded devices"
+url: "https://github.com/Forairaaaaa/mooncake-ui"
+repository: "https://github.com/Forairaaaaa/mooncake-ui.git"
+issues: "https://github.com/Forairaaaaa/mooncake-ui/issues"
 license: "MIT"
 dependencies:
   idf: ">=5.2.0"
