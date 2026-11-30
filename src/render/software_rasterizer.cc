@@ -1,6 +1,7 @@
 #include "mooncake_ui/render/software_rasterizer.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -740,6 +741,105 @@ void DrawLine(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
   });
 }
 
+constexpr float kArcMargin = 0.65f;
+
+int ClampArcCoordinate(float value, int first, int last) {
+  return static_cast<int>(std::clamp<float>(value, first, last));
+}
+
+struct ArcSpan {
+  int first = 0;
+  int last = 0;
+
+  bool Empty() const { return first >= last; }
+
+  ArcSpan Intersect(ArcSpan other) const {
+    return {std::max(first, other.first), std::min(last, other.last)};
+  }
+};
+
+using ArcSpans = std::array<ArcSpan, 2>;
+
+ArcSpans UnionArcSpans(ArcSpan left, ArcSpan right) {
+  if (right.first < left.first) {
+    std::swap(left, right);
+  }
+  if (right.first <= left.last) {
+    return {ArcSpan{left.first, std::max(left.last, right.last)}, {}};
+  }
+  return {left, right};
+}
+
+struct ArcRaySpans {
+  ArcSpan inside;
+  ArcSpan visible;
+};
+
+struct ArcRay {
+  float nx = 0.0f;
+  float ny = 0.0f;
+  float inverse_x = 0.0f;
+
+  void SetNormal(float x, float y) {
+    nx = x;
+    ny = y;
+    inverse_x = std::abs(x) < 1e-6f ? 0.0f : 1.0f / x;
+  }
+
+  ArcRaySpans Classify(ArcSpan span, float cx, float dy) const {
+    const float offset = dy * ny;
+    if (inverse_x == 0.0f) {
+      const float left = (span.first + 0.5f - cx) * nx + offset;
+      const float right = (span.last - 0.5f - cx) * nx + offset;
+      return {std::min(left, right) >= kArcMargin ? span : ArcSpan{},
+              std::max(left, right) > -kArcMargin ? span : ArcSpan{}};
+    }
+    const float origin = cx - 0.5f;
+    const float inside = origin + (kArcMargin - offset) * inverse_x;
+    const float outside = origin + (-kArcMargin - offset) * inverse_x;
+    if (nx > 0.0f) {
+      return {{ClampArcCoordinate(std::ceil(inside), span.first, span.last), span.last},
+              {ClampArcCoordinate(std::floor(outside) + 1.0f, span.first, span.last), span.last}};
+    }
+    return {{span.first, ClampArcCoordinate(std::floor(inside) + 1.0f, span.first, span.last)},
+            {span.first, ClampArcCoordinate(std::ceil(outside), span.first, span.last)}};
+  }
+};
+
+template <typename PaintGap, typename PaintSpan>
+void PaintArcSpans(ArcSpan span, const ArcSpans& inner, const PaintGap& paint_gap,
+                   const PaintSpan& paint_span) {
+  if (span.Empty()) {
+    return;
+  }
+  int cursor = span.first;
+  for (ArcSpan part : inner) {
+    part = span.Intersect(part);
+    if (!part.Empty()) {
+      paint_gap({cursor, part.first});
+      paint_span(part);
+      cursor = part.last;
+    }
+  }
+  paint_gap({cursor, span.last});
+}
+
+ArcSpans ArcSolidSpans(ArcSpan span, float cx, float dy2, float outer2, float inner2) {
+  if (dy2 >= outer2) {
+    return {};
+  }
+  const float outer_dx = std::sqrt(outer2 - dy2);
+  const int first = ClampArcCoordinate(std::ceil(cx - outer_dx - 0.5f), span.first, span.last);
+  const int last = ClampArcCoordinate(std::floor(cx + outer_dx - 0.5f) + 1.0f, first, span.last);
+  if (dy2 >= inner2) {
+    return {ArcSpan{first, last}, {}};
+  }
+  const float inner_dx = std::sqrt(inner2 - dy2);
+  const int hole_first = ClampArcCoordinate(std::floor(cx - inner_dx - 0.5f) + 1.0f, first, last);
+  const int hole_last = ClampArcCoordinate(std::ceil(cx + inner_dx - 0.5f), first, last);
+  return {ArcSpan{first, hole_first}, ArcSpan{hole_last, last}};
+}
+
 template <bool Legacy>
 void DrawArc(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
   const auto& arc = cmd.payload.arc;
@@ -758,33 +858,42 @@ void DrawArc(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
   if (middle_angle > kPi) {
     middle_angle -= 2.0f * kPi;
   }
+  ArcRay start_ray;
+  ArcRay end_ray;
+  if (!full) {
+    const float start_angle = middle_angle - half_sweep;
+    const float end_angle = middle_angle + half_sweep;
+    start_ray.SetNormal(-std::sin(start_angle), std::cos(start_angle));
+    end_ray.SetNormal(std::sin(end_angle), -std::cos(end_angle));
+  }
   const float radius = arc.radius;
   const float half_thickness = arc.thickness * 0.5f;
   const float outer = radius + half_thickness + 0.5f;
   const float inner = std::max(0.0f, radius - half_thickness - 0.5f);
+  const float outer_solid = radius + half_thickness - kArcMargin;
+  const float inner_solid = std::max(0.0f, radius - half_thickness + kArcMargin);
+  const float outer_solid2 = outer_solid > inner_solid ? outer_solid * outer_solid : 0.0f;
+  const float inner_solid2 = inner_solid * inner_solid;
   const float cx = static_cast<float>(arc.center.x);
   const float cy = static_cast<float>(arc.center.y);
-  const auto clamp_to_int = [](float value, int first, int last) {
-    return static_cast<int>(std::clamp<float>(value, first, last));
-  };
   const Rect& clip = area.clip;
   const int clip_bottom = clip.y + clip.height;
-  const int top = clamp_to_int(std::floor(cy - outer - 0.5f), clip.y, clip_bottom);
-  const int bottom = clamp_to_int(std::ceil(cy + outer + 0.5f) + 1.0f, clip.y, clip_bottom);
+  const int top = ClampArcCoordinate(std::floor(cy - outer - 0.5f), clip.y, clip_bottom);
+  const int bottom = ClampArcCoordinate(std::ceil(cy + outer + 0.5f) + 1.0f, clip.y, clip_bottom);
   if (top >= bottom) {
     return;
   }
 
   const float outer2 = outer * outer;
   const float inner2 = inner * inner;
-  const auto distance = [&](float dx, float dy) {
+  const auto distance = [&](float dx, float dy, bool angular) {
     const float distance_squared = dx * dx + dy * dy;
     if (distance_squared < inner2 || distance_squared > outer2) {
       return 0.5f;
     }
     const float r = std::sqrt(distance_squared);
     const float radial_distance = std::abs(r - radius) - half_thickness;
-    if (full || radial_distance >= 0.5f) {
+    if (!angular || radial_distance >= 0.5f) {
       return radial_distance;
     }
     const float angle = std::abs(std::atan2(dy, dx) - middle_angle);
@@ -798,31 +907,67 @@ void DrawArc(const RasterArea<Legacy>& area, const DrawCmd& cmd) {
       return;
     }
     const float outer_dx = std::sqrt(outer2 - dy2);
-    const int span_first = clamp_to_int(std::floor(cx - outer_dx - 0.5f) - 1.0f, first, last);
-    const int span_last = clamp_to_int(std::ceil(cx + outer_dx - 0.5f) + 1.0f, first, last);
-    if (span_first >= span_last) {
+    const ArcSpan span{ClampArcCoordinate(std::floor(cx - outer_dx - 0.5f) - 1.0f, first, last),
+                       ClampArcCoordinate(std::ceil(cx + outer_dx - 0.5f) + 1.0f, first, last)};
+    if (span.Empty()) {
       return;
     }
 
-    const auto paint = [&](int begin, int end) {
-      for (int x = begin; x < end; ++x) {
-        const uint8_t coverage = Coverage(distance(x + 0.5f - cx, dy));
-        if (Legacy || coverage != 0) {
+    ArcSpans visible{span, {}};
+    ArcSpans inside{span, {}};
+    if (!full) {
+      const ArcRaySpans start_spans = start_ray.Classify(span, cx, dy);
+      const ArcRaySpans end_spans = end_ray.Classify(span, cx, dy);
+      if (sweep <= kFullTurn / 2) {
+        visible = {start_spans.visible.Intersect(end_spans.visible), {}};
+        inside = {start_spans.inside.Intersect(end_spans.inside), {}};
+      } else {
+        visible = UnionArcSpans(start_spans.visible, end_spans.visible);
+        inside = UnionArcSpans(start_spans.inside, end_spans.inside);
+      }
+    }
+    if (visible[0].Empty() && visible[1].Empty()) {
+      return;
+    }
+
+    ArcSpans ring{span, {}};
+    if (dy2 < inner2) {
+      const float inner_dx = std::sqrt(inner2 - dy2);
+      const int hole_first = ClampArcCoordinate(std::ceil(cx - inner_dx + 0.5f), span.first,
+                                                span.last);
+      const int hole_last = ClampArcCoordinate(std::floor(cx + inner_dx - 0.5f), span.first,
+                                               span.last);
+      if (hole_first < hole_last) {
+        ring = {ArcSpan{span.first, hole_first}, ArcSpan{hole_last, span.last}};
+      }
+    }
+
+    const ArcSpans solid = ArcSolidSpans(span, cx, dy2, outer_solid2, inner_solid2);
+    const auto paint_pixels = [&](ArcSpan section, bool angular) {
+      for (int x = section.first; x < section.last; ++x) {
+        const uint8_t coverage = Coverage(distance(x + 0.5f - cx, dy, angular));
+        if (coverage != 0) {
           area.PutColor(pixels, x - first, x, y, WithCoverage(cmd.color, coverage));
         }
       }
     };
-    if (dy2 < inner2) {
-      const float inner_dx = std::sqrt(inner2 - dy2);
-      const int hole_first = clamp_to_int(std::ceil(cx - inner_dx + 0.5f), span_first, span_last);
-      const int hole_last = clamp_to_int(std::floor(cx + inner_dx - 0.5f), span_first, span_last);
-      if (hole_first < hole_last) {
-        paint(span_first, hole_first);
-        paint(hole_last, span_last);
-        return;
+    const auto paint_radial = [&](ArcSpan section) {
+      PaintArcSpans(section, solid, [&](ArcSpan edge) { paint_pixels(edge, false); },
+                    [&](ArcSpan fill) {
+                      area.PaintRow(area.Advance(pixels, fill.first - first), fill.first,
+                                    fill.last, y, cmd.color);
+                    });
+    };
+    for (ArcSpan band : ring) {
+      if (full) {
+        paint_radial(band);
+        continue;
+      }
+      for (ArcSpan section : visible) {
+        PaintArcSpans(band.Intersect(section), inside,
+                      [&](ArcSpan edge) { paint_pixels(edge, true); }, paint_radial);
       }
     }
-    paint(span_first, span_last);
   };
   area.VisitRows(clip.x, top, clip.x + clip.width, bottom, draw_row);
 }

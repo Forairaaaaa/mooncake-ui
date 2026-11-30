@@ -481,6 +481,39 @@ bool ArcScanlinesMatchOnRoundScreen() {
   return true;
 }
 
+bool ThickArcScanlinesMatchAcrossSweeps() {
+  constexpr Rect kScreen{0, 0, RoundScreenClip::kSize, RoundScreenClip::kSize};
+  constexpr Rect kTileView{26, 35, 374, 370};
+  constexpr Rect kLocalClip{59, 63, 295, 273};
+  constexpr Point kCenter{208, 164};
+  constexpr int16_t kSweepAngles[]{0,    1,    2,    450,  900,  1799,
+                                   1800, 1801, 2700, 3598, 3599, 3600};
+  constexpr int16_t kStartAngles[]{-7200, -900, 900, 1800};
+  struct Ring {
+    int16_t radius;
+    int16_t thickness;
+  };
+  constexpr Ring kRings[]{{156, 30}, {113, 30}, {70, 30}, {7, 14}, {3, 15}, {0, 1}};
+  const RoundScreenClip mask;
+  for (const auto [radius, thickness] : kRings) {
+    for (const int16_t start : kStartAngles) {
+      for (const int16_t sweep : kSweepAngles) {
+        DrawCmd cmd{.type = CmdType::kArc,
+                    .bounds = kScreen,
+                    .clip = kScreen,
+                    .color = kWhite,
+                    .payload = {.arc = {kCenter, radius, thickness, start,
+                                        static_cast<int16_t>(start + sweep)}}};
+        CHECK(ArcMatchesReference(kTileView, kTileView, cmd, PixelFormat::kRgb565, kBlue565));
+        cmd.color = Color::FromHex(0xdea672, 171);
+        CHECK(ArcMatchesReference(kTileView, kLocalClip, cmd, PixelFormat::kRgb565Swapped,
+                                  uint16_t{0x1f00}, &mask, true));
+      }
+    }
+  }
+  return true;
+}
+
 bool ArcScanlinesMatchAtGeometryLimits() {
   constexpr auto kMaxExtent = std::numeric_limits<int16_t>::max();
   constexpr auto kMinCoord = std::numeric_limits<int16_t>::min();
@@ -504,6 +537,8 @@ bool ArcScanlinesMatchAtGeometryLimits() {
   }
   CHECK(check(kView, {-10, 5}, 15, 3));
   CHECK(check(kView, {32760, 32760}, 30, 2));
+  CHECK(check(kView, {32760, 16}, kMaxExtent, 30));
+  CHECK(check(kView, {-32760, 16}, kMaxExtent, 30));
   CHECK(check(kView, {32760, 32760}, kMaxExtent, kMaxExtent));
   CHECK(check(kView, {16, -32760}, kMaxExtent, 1));
   CHECK(check({-32768, -32768, 32, 32}, {kMinCoord, kMinCoord}, kMaxExtent, kMaxExtent));
@@ -536,22 +571,26 @@ bool ArcScanlinesMatchAcrossPaintModes() {
               .bounds = kView,
               .clip = {3, 1, 25, 28},
               .color = Color::FromHex(0xa8f53d, 193),
-              .payload = {.arc = {{13, 12}, 10, 3, 0, 3600}}};
-  for (const int16_t end : {int16_t{3600}, int16_t{2400}}) {
+              .payload = {.arc = {{13, 12}, 10, 9, -900, 2700}}};
+  for (const int16_t end : {int16_t{2700}, int16_t{0}, int16_t{1500}, int16_t{-8100}}) {
     cmd.payload.arc.end_deg_10 = end;
-    for (const BlendMode mode : kModes) {
-      cmd.blend_mode = mode;
-      for (const bool dither : {false, true}) {
-        cmd.dither = dither;
-        for (const auto* alpha_desc : alpha_masks) {
-          cmd.alpha_mask = alpha_desc;
-          for (const auto* span : masks) {
-            CHECK(ArcMatchesReference(kView, kClip, cmd, PixelFormat::kRgb565, kBlue565, span));
-            CHECK(ArcMatchesReference(kView, kClip, cmd, PixelFormat::kRgb565Swapped,
-                                      uint16_t{0x1f00}, span));
-            CHECK(ArcMatchesReference(kView, kClip, cmd, PixelFormat::kArgb8888,
-                                      uint32_t{0xba75634a}, span));
-            CHECK(ArcMatchesReference(kView, kClip, cmd, PixelFormat::kAlpha8, uint8_t{93}, span));
+    for (const uint8_t opacity : {uint8_t{193}, uint8_t{255}}) {
+      cmd.color.a = opacity;
+      for (const BlendMode mode : kModes) {
+        cmd.blend_mode = mode;
+        for (const bool dither : {false, true}) {
+          cmd.dither = dither;
+          for (const auto* alpha_desc : alpha_masks) {
+            cmd.alpha_mask = alpha_desc;
+            for (const auto* span : masks) {
+              const auto check = [&](PixelFormat format, auto background) {
+                return ArcMatchesReference(kView, kClip, cmd, format, background, span);
+              };
+              CHECK(check(PixelFormat::kRgb565, kBlue565));
+              CHECK(check(PixelFormat::kRgb565Swapped, uint16_t{0x1f00}));
+              CHECK(check(PixelFormat::kArgb8888, uint32_t{0xba75634a}));
+              CHECK(check(PixelFormat::kAlpha8, uint8_t{93}));
+            }
           }
         }
       }
@@ -1483,7 +1522,8 @@ bool RunTests() {
          AlphaRoundRectMatchesReference() && RoundRectNonLegacyPaintMatchesReference() &&
          RoundRectSrcPreservesZeroAlphaRgb() && AlphaFillRectMatchesReference() &&
          AntialiasesArcRadiusAndAngularEnds() &&
-         ArcScanlinesMatchOnRoundScreen() && ArcScanlinesMatchAtGeometryLimits() &&
+         ArcScanlinesMatchOnRoundScreen() && ThickArcScanlinesMatchAcrossSweeps() &&
+         ArcScanlinesMatchAtGeometryLimits() &&
          ArcScanlinesMatchAcrossPaintModes() && PartialArcBoundsContainAntialiasing() &&
          ColorLerpClampsAndRounds() &&
          BlendsPackedMasksExactly(PixelFormat::kRgb565) &&
