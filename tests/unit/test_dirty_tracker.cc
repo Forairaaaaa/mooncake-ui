@@ -1,10 +1,13 @@
 #include <array>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <utility>
+#include <vector>
 
 #include "mooncake_ui/render/canvas.h"
 #include "mooncake_ui/render/dirty_tracker.h"
+#include "mooncake_ui/render/software_rasterizer.h"
 #include "mooncake_ui/render/surface.h"
 
 namespace {
@@ -571,6 +574,165 @@ bool MergesByOverheadAndCapacity() {
   return true;
 }
 
+constexpr Rect kArcScreen{0, 0, 320, 240};
+constexpr DisplayCaps kArcCaps{.width = kArcScreen.width, .height = kArcScreen.height};
+
+enum class ArcDamage { kReplay, kSmaller, kFallback, kNone };
+
+bool VerifyArcReplay(DrawCmd before, DrawCmd after, ArcDamage expected, Rect required = {}) {
+  DisplayList prev(&before, 1), curr(&after, 1);
+  CHECK(prev.Push(before) && curr.Push(after));
+  DirtyTracker tracker(kSeparate);
+  const DirtyResult dirty = tracker.Compute(prev, curr, kArcCaps);
+  if (expected == ArcDamage::kFallback) {
+    CHECK(MatchesDirtyResult(dirty, BruteChanges(prev, curr, kArcCaps)));
+  } else if (expected == ArcDamage::kSmaller) {
+    int32_t dirty_pixels = 0;
+    for (std::size_t i = 0; i < dirty.count; ++i) {
+      dirty_pixels += dirty.rects[i].Area();
+    }
+    const Rect old_visible = before.bounds.Intersect(before.clip);
+    const Rect new_visible = after.bounds.Intersect(after.clip);
+    CHECK(dirty_pixels > 0 && 2 * dirty_pixels < old_visible.Union(new_visible).Area());
+  } else if (expected == ArcDamage::kNone) {
+    CHECK(dirty.count == 0);
+  }
+  if (!required.Empty()) {
+    bool covered = false;
+    for (std::size_t i = 0; i < dirty.count; ++i) {
+      covered |= dirty.rects[i].Contains(required);
+    }
+    CHECK(covered);
+  }
+
+  std::vector<uint16_t> incremental(kArcScreen.Area());
+  std::vector<uint16_t> full(kArcScreen.Area());
+  SoftwareRasterizer rasterizer;
+  const auto replay = [&](const Surface& target, const Rect& region, const DrawCmd& cmd) {
+    rasterizer.FillRectRaw(target, {}, region, Color::FromHex(0x123456), nullptr);
+    rasterizer.Draw(target, {}, region.Intersect(cmd.clip), cmd, nullptr);
+  };
+  for (const PixelFormat format : {PixelFormat::kRgb565, PixelFormat::kRgb565Swapped}) {
+    const Surface actual{incremental.data(), kArcScreen.width, kArcScreen.height,
+                         kArcScreen.width, format};
+    const Surface reference{full.data(), kArcScreen.width, kArcScreen.height,
+                            kArcScreen.width, format};
+    replay(actual, kArcScreen, before);
+    replay(reference, kArcScreen, after);
+    const std::size_t bytes = full.size() * sizeof(full[0]);
+    if (expected == ArcDamage::kSmaller) {
+      CHECK(std::memcmp(incremental.data(), full.data(), bytes) != 0);
+    }
+    for (std::size_t i = 0; i < dirty.count; ++i) {
+      replay(actual, dirty.rects[i], after);
+    }
+    CHECK(std::memcmp(incremental.data(), full.data(), bytes) == 0);
+  }
+  return true;
+}
+
+struct ArcCase {
+  Point center;
+  int16_t radius;
+  int16_t thickness;
+  int16_t old_start;
+  int16_t old_end;
+  int16_t new_start;
+  int16_t new_end;
+  ArcDamage expected;
+  Rect clip = kArcScreen;
+  Color color = Color::FromHex(0xF2C180, 177);
+};
+
+bool CheckCanvasArc(const ArcCase& test, Rect required = {}) {
+  StaticDisplayList<1> prev, curr;
+  Canvas old_canvas(prev.List(), kArcScreen), new_canvas(curr.List(), kArcScreen);
+  old_canvas.SetClip(test.clip);
+  new_canvas.SetClip(test.clip);
+  CHECK(old_canvas.Arc(1, test.center, test.radius, test.thickness, test.old_start,
+                       test.old_end, test.color));
+  CHECK(new_canvas.Arc(1, test.center, test.radius, test.thickness, test.new_start,
+                       test.new_end, test.color));
+  const DrawCmd& before = prev.List().Data()[0];
+  const DrawCmd& after = curr.List().Data()[0];
+  CHECK(VerifyArcReplay(before, after, test.expected, required));
+  CHECK(VerifyArcReplay(after, before, test.expected, required));
+  return true;
+}
+
+bool CanvasArcSweepChangesMatchFullReplay() {
+  constexpr ArcCase kCases[] = {
+      {{50, 40}, 20, 2, 0, 870, 0, 900, ArcDamage::kSmaller},
+      {{160, 120}, 93, 18, 450, 890, 450, 910, ArcDamage::kSmaller},
+      {{160, 120}, 93, 18, 450, 1790, 450, 1810, ArcDamage::kSmaller},
+      {{160, 120}, 93, 18, 450, 2690, 450, 2710, ArcDamage::kSmaller},
+      {{160, 120}, 93, 18, 450, 3590, 450, 3610, ArcDamage::kSmaller},
+      {{160, 120}, 96, 12, 3580, 4400, 20, 840, ArcDamage::kSmaller},
+      {{160, 120}, 89, 22, 1850, 5450, 1850, 5350, ArcDamage::kSmaller},
+      {{160, 120}, 89, 22, 1850, 5450, 1850, 3650, ArcDamage::kFallback},
+      {{160, 120}, 89, 22, 0, 5, 0, 1805, ArcDamage::kFallback},
+      {{160, 120}, 89, 22, 0, 900, 900, 1800, ArcDamage::kFallback},
+      {{160, 120}, 89, 22, 0, 1, 1, 0, ArcDamage::kFallback},
+      {{160, 120}, 89, 22, 32767, -32768, 0, -3600, ArcDamage::kNone},
+      {{160, 120}, 89, 22, -3595, -2600, 5, 1000, ArcDamage::kNone},
+      {{160, 120}, 89, 22, 3200, 3200, 3200, 3220, ArcDamage::kReplay},
+      {{160, 120}, 89, 22, 3200, 3200, 3205, 3220, ArcDamage::kFallback},
+      {{160, 120}, 14, 42, 200, 1980, 200, 2020, ArcDamage::kReplay, {145, 85, 50, 65}},
+      {{160, 120}, 0, 1, 0, 0, 0, 15, ArcDamage::kReplay},
+      {{-32760, 120}, 32767, 100, 3570, 3599, 3570, 3601, ArcDamage::kReplay},
+      {{32760, 120}, 32730, 30, 1750, 1799, 1750, 1801, ArcDamage::kReplay},
+  };
+  for (const ArcCase& test : kCases) {
+    if (!CheckCanvasArc(test)) {
+      std::cerr << "angles " << test.old_start << ',' << test.old_end << " -> " << test.new_start
+                << ',' << test.new_end << '\n';
+      return false;
+    }
+  }
+
+  constexpr ArcCase kStationaryRay{{160, 120}, 110, 12, 2534, 3634, 2534, 3644,
+                                   ArcDamage::kSmaller, kArcScreen, Color::FromHex(0xFDFDFD)};
+  CHECK(CheckCanvasArc(kStationaryRay, {128, 14, 1, 1}));
+  return true;
+}
+
+DrawCmd RawArc(Rect bounds, int16_t end) {
+  DrawCmd cmd{.id = 1, .type = CmdType::kArc, .bounds = bounds, .clip = kArcScreen,
+              .color = Color::FromHex(0xF2C180, 177)};
+  cmd.payload.arc = {{50, 40}, 20, 2, 0, end};
+  return cmd;
+}
+
+bool UnsafeArcBoundsUseCompleteDamage() {
+  DrawCmd before = RawArc({20, 10, 60, 60}, 1790);
+  DrawCmd after = RawArc({20, 10, 60, 43}, 1800);
+  CHECK(VerifyArcReplay(before, after, ArcDamage::kFallback));
+  CHECK(VerifyArcReplay(after, before, ArcDamage::kFallback));
+
+  const std::vector<uint8_t> zeros(kArcScreen.Area());
+  const AlphaMaskDesc mask{SurfaceView::FromAlpha8(zeros.data(), kArcScreen.width,
+                                                  kArcScreen.height, kArcScreen.width)};
+  constexpr BlendMode kModes[] = {
+      BlendMode::kSrc,
+#if MCUI_RENDER_EFFECTS
+      BlendMode::kDstIn,
+      BlendMode::kSrcIn,
+#endif
+  };
+  for (const BlendMode blend : kModes) {
+    for (const bool full : {false, true}) {
+      before = RawArc({20, 10, 60, 60}, full ? 3600 : 870);
+      after = RawArc({20, 10, 61, 60}, full ? -3600 : 900);
+      before.alpha_mask = after.alpha_mask = &mask;
+      before.alpha_mask_hash = after.alpha_mask_hash = 1;
+      before.blend_mode = after.blend_mode = blend;
+      CHECK(VerifyArcReplay(before, after, ArcDamage::kFallback, {80, 40, 1, 1}));
+      CHECK(VerifyArcReplay(after, before, ArcDamage::kFallback, {80, 40, 1, 1}));
+    }
+  }
+  return true;
+}
+
 }
 
 bool RunTests() {
@@ -581,5 +743,6 @@ bool RunTests() {
          TracksVisibleDamageWhileScrolling() &&
          MovingClipErasesOldDamageAndSkipsInvisibleCommands() &&
          DetectsOnlyReversedDrawOrder() && AlignsAndRechecksOverlapBeforeThreshold() &&
-         MergesByOverheadAndCapacity();
+         MergesByOverheadAndCapacity() && CanvasArcSweepChangesMatchFullReplay() &&
+         UnsafeArcBoundsUseCompleteDamage();
 }

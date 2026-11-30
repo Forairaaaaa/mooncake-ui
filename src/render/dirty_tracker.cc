@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
+#include <numbers>
 
 namespace mcui::render {
 namespace {
@@ -79,6 +81,198 @@ bool DrawsBefore(const DrawCmd& a, std::size_t a_index, const DrawCmd& b, std::s
 
 Rect DirtyBounds(const DrawCmd& cmd) {
   return cmd.bounds.Intersect(cmd.clip);
+}
+
+struct RectEdges {
+  int64_t left;
+  int64_t top;
+  int64_t right;
+  int64_t bottom;
+
+  static RectEdges FromRect(const Rect& rect) {
+    return {rect.x, rect.y, int64_t{rect.x} + rect.width, int64_t{rect.y} + rect.height};
+  }
+
+  bool Empty() const { return left >= right || top >= bottom; }
+
+  bool Contains(const RectEdges& other) const {
+    return other.Empty() || (left <= other.left && top <= other.top && right >= other.right &&
+                             bottom >= other.bottom);
+  }
+
+  RectEdges Intersect(const RectEdges& other) const {
+    return {std::max(left, other.left), std::max(top, other.top), std::min(right, other.right),
+            std::min(bottom, other.bottom)};
+  }
+
+  bool operator==(const RectEdges&) const = default;
+};
+
+using ArcPayload = decltype(DrawCmd{}.payload.arc);
+constexpr int kFullTurn = 3600;
+constexpr int kHalfTurn = kFullTurn / 2;
+
+int NormalizeAngle(int angle) { return (angle % kFullTurn + kFullTurn) % kFullTurn; }
+
+struct ArcAngles {
+  explicit ArcAngles(const ArcPayload& arc) {
+    const int delta = int{arc.end_deg_10} - arc.start_deg_10;
+    start = NormalizeAngle(arc.start_deg_10);
+    sweep = NormalizeAngle(delta);
+    full = std::abs(delta) >= kFullTurn;
+  }
+
+  int end() const { return NormalizeAngle(start + sweep); }
+
+  int start;
+  int sweep;
+  bool full;
+};
+
+RectEdges ArcSectorBounds(const ArcPayload& arc, int start, int sweep) {
+  constexpr int kQuarterTurn = kFullTurn / 4;
+  constexpr float kRadiansPerTenthDegree = std::numbers::pi_v<float> / 1800.0f;
+  constexpr float kPad = 2.0f;
+  const float outer = arc.radius + arc.thickness * 0.5f + 0.5f;
+  const float inner = std::max(0.0f, arc.radius - arc.thickness * 0.5f - 0.5f);
+  float min_x = outer;
+  float min_y = outer;
+  float max_x = -outer;
+  float max_y = -outer;
+  const auto include_angle = [&](int angle) {
+    const float cosine = std::cos(angle * kRadiansPerTenthDegree);
+    const float sine = std::sin(angle * kRadiansPerTenthDegree);
+    min_x = std::min({min_x, inner * cosine, outer * cosine});
+    min_y = std::min({min_y, inner * sine, outer * sine});
+    max_x = std::max({max_x, inner * cosine, outer * cosine});
+    max_y = std::max({max_y, inner * sine, outer * sine});
+  };
+  if (sweep >= kFullTurn) {
+    min_x = min_y = -outer;
+    max_x = max_y = outer;
+  } else {
+    const int end = start + sweep;
+    include_angle(start);
+    include_angle(end);
+    for (int angle = (start / kQuarterTurn + 1) * kQuarterTurn; angle < end;
+         angle += kQuarterTurn) {
+      include_angle(angle);
+    }
+  }
+  return {static_cast<int64_t>(std::floor(arc.center.x + min_x - kPad)),
+          static_cast<int64_t>(std::floor(arc.center.y + min_y - kPad)),
+          static_cast<int64_t>(std::ceil(arc.center.x + max_x + kPad)),
+          static_cast<int64_t>(std::ceil(arc.center.y + max_y + kPad))};
+}
+
+RectEdges CanonicalArcBounds(const ArcPayload& arc, const ArcAngles& angles, const Rect& clip) {
+  const int64_t leading = int64_t{arc.radius} + (int64_t{arc.thickness} + 1) / 2;
+  const int64_t trailing = int64_t{arc.radius} + int64_t{arc.thickness} / 2 + 1;
+  const RectEdges radial{arc.center.x - leading, arc.center.y - leading,
+                        arc.center.x + trailing, arc.center.y + trailing};
+  const RectEdges clip_edges = RectEdges::FromRect(clip);
+  if (!angles.full) {
+    const RectEdges sector = ArcSectorBounds(arc, angles.start, angles.sweep).Intersect(radial);
+    if (!sector.Empty()) {
+      return sector.Intersect(clip_edges);
+    }
+  }
+  return radial.Intersect(clip_edges);
+}
+
+bool ClearsZeroArcMask(const DrawCmd& cmd) {
+  return cmd.alpha_mask != nullptr &&
+         (cmd.blend_mode == BlendMode::kSrc
+#if MCUI_RENDER_EFFECTS
+          || cmd.blend_mode == BlendMode::kDstIn || cmd.blend_mode == BlendMode::kSrcIn
+#endif
+         );
+}
+
+int SignedAngleDelta(int from, int to) { return NormalizeAngle(to - from + kHalfTurn) - kHalfTurn; }
+
+template <typename AddRect>
+bool TryAddArcChanges(const DrawCmd& old, const DrawCmd& cmd, const Rect& screen,
+                      const AddRect& add) {
+  if (!cmd.dirty_hint.Empty() || old.type != CmdType::kArc || cmd.type != CmdType::kArc ||
+      old.z_layer != cmd.z_layer ||
+      RectEdges::FromRect(old.clip) != RectEdges::FromRect(cmd.clip) ||
+      old.color.r != cmd.color.r || old.color.g != cmd.color.g || old.color.b != cmd.color.b ||
+      old.color.a != cmd.color.a || old.opaque != cmd.opaque ||
+      old.content_version != cmd.content_version || old.blend_mode != cmd.blend_mode ||
+      old.dither != cmd.dither || old.alpha_mask_hash != cmd.alpha_mask_hash ||
+      (old.alpha_mask != nullptr) != (cmd.alpha_mask != nullptr)) {
+    return false;
+  }
+  const ArcPayload& old_arc = old.payload.arc;
+  const ArcPayload& arc = cmd.payload.arc;
+  if (old_arc.center.x != arc.center.x || old_arc.center.y != arc.center.y ||
+      old_arc.radius != arc.radius || old_arc.thickness != arc.thickness ||
+      arc.radius < 0 || arc.thickness <= 0) {
+    return false;
+  }
+
+  const Rect old_visible = DirtyBounds(old);
+  const Rect new_visible = DirtyBounds(cmd);
+  if (ClearsZeroArcMask(cmd) &&
+      RectEdges::FromRect(old_visible) != RectEdges::FromRect(new_visible)) {
+    return false;
+  }
+  const ArcAngles before(old_arc);
+  const ArcAngles after(arc);
+  if (!RectEdges::FromRect(old.bounds).Contains(CanonicalArcBounds(old_arc, before, old.clip)) ||
+      !RectEdges::FromRect(cmd.bounds).Contains(CanonicalArcBounds(arc, after, cmd.clip))) {
+    return false;
+  }
+
+  const RectEdges visible = RectEdges::FromRect(old_visible.Union(new_visible).Intersect(screen));
+  const auto add_sector = [&](int start, int sweep) {
+    const RectEdges sector = ArcSectorBounds(arc, start, sweep).Intersect(visible);
+    if (!sector.Empty()) {
+      add(Rect{static_cast<int16_t>(sector.left), static_cast<int16_t>(sector.top),
+               static_cast<int16_t>(sector.right - sector.left),
+               static_cast<int16_t>(sector.bottom - sector.top)});
+    }
+  };
+
+  if (before.full && after.full) {
+    return true;
+  }
+  if (before.full != after.full) {
+    const ArcAngles& partial = before.full ? after : before;
+    const int gap = kFullTurn - partial.sweep;
+    if (gap >= kHalfTurn) {
+      return false;
+    }
+    add_sector(partial.end(), gap);
+    return true;
+  }
+  if (before.start == after.start) {
+    const auto [lo, hi] = std::minmax(before.sweep, after.sweep);
+    if (hi - lo >= kHalfTurn) {
+      return false;
+    }
+    if (lo != hi) {
+      add_sector(NormalizeAngle(before.start + lo), hi - lo);
+      if (lo > 0) {
+        // A changed midpoint can round the coverage of the stationary start ray differently.
+        add_sector(before.start, 0);
+      }
+    }
+    return true;
+  }
+  if (before.sweep == 0 || after.sweep == 0) {
+    return false;
+  }
+  const int d_start = SignedAngleDelta(before.start, after.start);
+  const int d_end = SignedAngleDelta(before.end(), after.end());
+  if (before.sweep + d_end - d_start != after.sweep ||
+      std::abs(d_start) + std::abs(d_end) >= kHalfTurn) {
+    return false;
+  }
+  add_sector(d_start >= 0 ? before.start : after.start, std::abs(d_start));
+  add_sector(d_end >= 0 ? before.end() : after.end(), std::abs(d_end));
+  return true;
 }
 
 #if MCUI_RENDER_EFFECTS
@@ -184,7 +378,8 @@ void AddOrderChanges(const DisplayList& prev, const DisplayList& curr, const Add
 }
 
 template <typename AddRect>
-void AddChanges(const DisplayList& prev, const DisplayList& curr, const AddRect& add) {
+void AddChanges(const DisplayList& prev, const DisplayList& curr, const Rect& screen,
+                const AddRect& add) {
   constexpr std::size_t kMaxTrackedLayers = 8;
   struct LayerCursor {
     int32_t last_old_index;
@@ -227,6 +422,9 @@ void AddChanges(const DisplayList& prev, const DisplayList& curr, const AddRect&
       }
     }
     if (!DrawCmdContentEquals(old, cmd)) {
+      if (TryAddArcChanges(old, cmd, screen, add)) {
+        continue;
+      }
       if (cmd.dirty_hint.Empty() || UsesCompleteBounds(old.type) || UsesCompleteBounds(cmd.type) ||
           old.content_version != cmd.content_version || old.blend_mode != cmd.blend_mode ||
           old.dither != cmd.dither || old.alpha_mask_hash != cmd.alpha_mask_hash ||
@@ -296,7 +494,7 @@ DirtyResult DirtyTracker::Compute(const DisplayList& prev, const DisplayList& cu
     add(manual_[i]);
   }
   manual_count_ = 0;
-  AddChanges(prev, curr, add);
+  AddChanges(prev, curr, screen, add);
 
 #if MCUI_RENDER_EFFECTS
   PropagatePassChanges(curr, rects, count, add);
