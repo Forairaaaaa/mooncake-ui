@@ -12,6 +12,7 @@ cmake --build build/examples/sdl
 
 To try the touch settings page, configure with `-DMCUI_EXAMPLE_APP=l3_settings`.
 Configure with `-DMCUI_EXAMPLE_APP=l1_thinking_orb` for the nine-state thinking orb.
+Use `-DMCUI_EXAMPLE_APP=l3_meters` for five auto-cycling gauges with animated readings.
 Click to open a page, drag the list to scroll, and drag sliders to change their
 values. To try the round layout, run with `--width 468 --height 466 --round`.
 

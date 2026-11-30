@@ -14,6 +14,7 @@ cmake --build build/examples/headless --config Release
 demo, add `-DMCUI_EXAMPLE_APP=l1_confetti` to the configure command.
 Use `-DMCUI_EXAMPLE_APP=l3_settings` for the touch settings demo.
 Use `-DMCUI_EXAMPLE_APP=l1_thinking_orb` for the nine-state thinking orb.
+Use `-DMCUI_EXAMPLE_APP=l3_meters` for five auto-cycling gauges with animated readings.
 Single-configuration generators default to `Release`.
 
 ## Run example app

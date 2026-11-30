@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-set(MCUI_M5STACK_STOPWATCH_C152_SUPPORTED_APPS l1_confetti l1_benchmark l1_thinking_orb l3_settings)
+set(MCUI_M5STACK_STOPWATCH_C152_SUPPORTED_APPS l1_confetti l1_benchmark l1_thinking_orb l3_settings l3_meters)
 set(MCUI_EXAMPLE_APP l1_benchmark CACHE STRING "App to build for M5Stack StopWatch (C152)")
 set_property(CACHE MCUI_EXAMPLE_APP PROPERTY STRINGS ${MCUI_M5STACK_STOPWATCH_C152_SUPPORTED_APPS})
 if(NOT MCUI_EXAMPLE_APP IN_LIST MCUI_M5STACK_STOPWATCH_C152_SUPPORTED_APPS)

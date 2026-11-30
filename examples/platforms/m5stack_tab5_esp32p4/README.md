@@ -18,6 +18,7 @@ idf.py -C examples/platforms/m5stack_tab5_esp32p4 \
 
 Pass `-DMCUI_EXAMPLE_APP=l3_settings` to build the touch settings demo, or `-DMCUI_EXAMPLE_APP=l1_confetti` for the confetti demo.
 Pass `-DMCUI_EXAMPLE_APP=l1_thinking_orb` for the nine-state thinking orb.
+Use `-DMCUI_EXAMPLE_APP=l3_meters` for five auto-cycling gauges with animated readings.
 
 ## Serial output
 
