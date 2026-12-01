@@ -348,11 +348,21 @@ def check_stack(root, max_frame_bytes, max_dirty_compute_bytes):
 
 
 def test_python(root):
-    output = run_command(
-        [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests/unit", "-p", "test_*.py"],
-        root,
+    checks = (
+        ("output", [sys.executable, "-B", "-m", "unittest", "discover",
+                    "-s", "tests/unit", "-p", "test_*.py"]),
+        ("skill_refs", [sys.executable, "-B", "tools/sync_skill_refs.py", "--check"]),
     )
-    return {"output": output.strip()}
+    result = {}
+    errors = []
+    for field, argv in checks:
+        try:
+            result[field] = run_command(argv, root).strip()
+        except GateError as error:
+            errors.append(str(error))
+    if errors:
+        raise GateError("\n".join(errors))
+    return result
 
 
 def headless_field_error(report, name, expected):

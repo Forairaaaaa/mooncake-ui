@@ -9,6 +9,17 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT / "docs" / "api"
 DST_DIR = ROOT / "skills" / "mooncake-ui" / "references" / "api"
 
+SENTENCE_REWRITES = {
+    "kit.md": (
+        (
+            "Default skin tokens and geometry are documented in "
+            "[`docs/L3_DEFAULT_THEME.md`](../L3_DEFAULT_THEME.md).",
+            "Styling and craft guidelines are in "
+            "[`craft-and-anti-slop.md`](../craft-and-anti-slop.md).",
+        ),
+    ),
+}
+
 # Rewrite repo-only parent links so the packaged skill directory is 100% self-contained.
 LINK_REWRITES = (
     ("(../ARCHITECTURE.md)", "(../architecture-and-layering.md)"),
@@ -18,7 +29,15 @@ LINK_REWRITES = (
 )
 
 
-def transform(text: str) -> str:
+class StaleRewriteError(Exception):
+    pass
+
+
+def transform(name: str, text: str) -> str:
+    for old, new in SENTENCE_REWRITES.get(name, ()):
+        if text.count(old) != 1:
+            raise StaleRewriteError(f"STALE_REWRITE: {name}: {old[:40]}")
+        text = text.replace(old, new)
     for old, new in LINK_REWRITES:
         text = text.replace(old, new)
     return text
@@ -27,7 +46,7 @@ def transform(text: str) -> str:
 def expected_files() -> dict[str, bytes]:
     result: dict[str, bytes] = {}
     for path in sorted(SRC_DIR.glob("*.md")):
-        result[path.name] = transform(path.read_text(encoding="utf-8")).encode("utf-8")
+        result[path.name] = transform(path.name, path.read_text(encoding="utf-8")).encode("utf-8")
     return result
 
 
@@ -73,7 +92,11 @@ def main() -> int:
         "--check", action="store_true", help="Fail if skill API refs drift from docs/api/"
     )
     args = parser.parse_args()
-    return check_sync() if args.check else do_sync()
+    try:
+        return check_sync() if args.check else do_sync()
+    except StaleRewriteError as error:
+        print(error, file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

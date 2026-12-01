@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
@@ -395,14 +395,44 @@ class MatrixCacheTest(unittest.TestCase):
 
 
 class PythonGateTest(unittest.TestCase):
-    def test_python_gate_disables_bytecode(self):
-        with patch.object(gates, "run_command", return_value="OK") as command:
-            gates.test_python(gates.ROOT)
-        command.assert_called_once_with(
-            [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests/unit",
-             "-p", "test_*.py"],
-            gates.ROOT,
-        )
+    commands = [
+        call([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests/unit",
+              "-p", "test_*.py"], gates.ROOT),
+        call([sys.executable, "-B", "tools/sync_skill_refs.py", "--check"], gates.ROOT),
+    ]
+
+    def test_python_gate_runs_both_checks_without_bytecode(self):
+        sync_output = "OK: 7 API reference files in sync."
+        with patch.object(gates, "run_command", side_effect=["OK\n", sync_output + "\n"]) as run:
+            result = gates.test_python(gates.ROOT)
+        self.assertEqual(run.call_args_list, self.commands)
+        self.assertEqual(result, {"output": "OK", "skill_refs": sync_output})
+
+    def test_skill_ref_failure_fails_the_fourth_gate_and_reports_output(self):
+        drift_error = "DRIFT_DETECTED: differs: kit.md"
+        for unit_result in ("OK\n", gates.GateError("unit tests failed")):
+            with (
+                self.subTest(unit_result=unit_result),
+                patch.object(sys, "argv",
+                             ["check_gates.py", "--skip-build", "--skip-headless", "--json"]),
+                patch.object(gates, "check_heap", return_value={}),
+                patch.object(gates, "check_stack", return_value={}),
+                patch.object(gates, "run_command",
+                             side_effect=[unit_result, gates.GateError(drift_error)]) as run,
+                contextlib.redirect_stdout(io.StringIO()) as output,
+            ):
+                self.assertEqual(gates.main(), 1)
+            self.assertEqual(run.call_args_list, self.commands)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["status"], "FAIL")
+            self.assertEqual(len(report["gates"]), 5)
+            gate = report["gates"][3]
+            self.assertEqual(gate["name"], "Python unit tests")
+            self.assertEqual(gate["status"], "FAIL")
+            expected = drift_error
+            if isinstance(unit_result, gates.GateError):
+                expected = f"{unit_result}\n{drift_error}"
+            self.assertEqual(gate["errors"], [expected])
 
 
 class HeadlessGateTest(unittest.TestCase):
