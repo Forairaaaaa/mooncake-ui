@@ -4,6 +4,8 @@ English | [中文](README.zh-CN.md)
 
 An Agent-native C++20 graphics engine and UI development toolkit for embedded devices.
 
+Designed to work with AI agents: it gives them as much freedom over UI and motion as possible while staying lightweight and fast, and pairs well with UI/UX design skills such as [impeccable](https://github.com/pbakaus/impeccable).
+
 <p align="center">
   <a href="examples/apps">
     <picture>
@@ -31,7 +33,7 @@ Read these three MooncakeUI documents (no need to crawl the rest of the repo):
 
 Explain MooncakeUI in plain language in 3 short paragraphs (under 220 words):
 
-1. What it actually is and how its three layers fit together — focus on how a real product mixes them instead of reciting L1/L2/L3 like a spec sheet.
+1. What it actually is, why it is designed this way (high UI freedom for agent-driven work while staying lightweight and fast), and how its three layers fit together — focus on how a real product mixes them instead of reciting L1/L2/L3 like a spec sheet.
 2. What you gain in rendering efficiency, memory control, and the Agent-native workflow, and what trade-offs or integration work stay on your side.
 3. When it is worth adopting and when you should skip it.
 

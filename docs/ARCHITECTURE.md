@@ -1,6 +1,6 @@
 # mooncake-ui architecture overview
 
-`mooncake-ui` is an embedded C++20 graphics library (MIT License, `-fno-exceptions -fno-rtti`, zero OS dependencies) centered on a 2D compositing engine (`mcui::render`), with an optional headless interaction core (`mcui::core`) and a lightweight widget kit (`mcui::kit`). It targets color-display MCUs (ESP32, ESP32-S3, ESP32-P4, RP2350, STM32H7), Embedded Linux SBCs (such as Raspberry Pi), and host desktop or browser simulation.
+`mooncake-ui` is an embedded C++20 graphics library (MIT License, `-fno-exceptions -fno-rtti`, zero OS dependencies) centered on a 2D compositing engine (`mcui::render`), with an optional headless interaction core (`mcui::core`) and a lightweight widget kit (`mcui::kit`). It targets color-display MCUs (ESP32, ESP32-S3, ESP32-P4, RP2350, STM32H7), Embedded Linux SBCs (such as Raspberry Pi), and host desktop or browser simulation. It is designed for agent-driven development: it leaves UI and motion largely open to the agent while staying lightweight and fast, and pairs well with external UI/UX design skills.
 
 Related documentation:
 

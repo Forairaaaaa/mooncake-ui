@@ -4,6 +4,8 @@
 
 面向嵌入式设备的 Agent-native C++20 图形引擎与 UI 开发工具集。
 
+为配合 AI Agent 开发而设计：在保持轻量和渲染性能的同时，尽量给 Agent 留出界面与动效的自由度，适合搭配 [impeccable](https://github.com/pbakaus/impeccable) 等 UI/UX 设计 skill 使用。
+
 <p align="center">
   <a href="examples/apps">
     <picture>
@@ -31,7 +33,7 @@
 
 用直白的话，分 3 个短自然段讲清 MooncakeUI（350 字以内）：
 
-1. 它到底是什么、三层之间怎么配合——讲清真实项目里怎么按需组合，不要按 L1/L2/L3 报菜名。
+1. 它到底是什么、为什么这样设计（配合 Agent 做高自由度 UI，同时保持轻量与性能），三层之间怎么配合——讲清真实项目里怎么按需组合，不要按 L1/L2/L3 报菜名。
 2. 它在渲染效率、内存控制和 Agent-native 工作流上真正带来了什么价值，又把哪些取舍和集成工作留给了应用侧。
 3. 什么项目值得用，什么情况直接劝退。
 
