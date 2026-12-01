@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MATRICES = ("headless", "headless-all")
+HEADLESS_EXAMPLES = (("bench", "l1_benchmark", 670), ("meters", "l3_meters", 1313))
 RENDER_MODULES = (
     "MCUI_RENDER_VECTOR", "MCUI_RENDER_EFFECTS", "MCUI_RENDER_TTF",
     "MCUI_RENDER_CODEC_QOI", "MCUI_RENDER_CODEC_PNG", "MCUI_RENDER_CODEC_JPEG",
@@ -358,6 +359,60 @@ def test_python(root):
     return {"output": output.strip()}
 
 
+def read_headless_summary(output, report_path, expected_app):
+    markers = {field.strip() for line in output.splitlines() for field in line.split(" | ")}
+    for marker in ("PIXEL_VERIFY: PASS", "RESULT: PASS"):
+        if marker not in markers:
+            raise GateError(f"missing {marker}\n{output.rstrip()}")
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise GateError(f"could not read headless JSON: {error}") from error
+    if not isinstance(report, dict):
+        raise GateError("expected a headless JSON object")
+    actual_app = report.get("app")
+    if actual_app != expected_app:
+        actual = repr(actual_app) if "app" in report else "<missing>"
+        raise GateError(f"headless JSON app expected {expected_app!r}, found {actual}")
+    if report.get("status") != "PASS" or report.get("pixel_verify_enabled") is not True:
+        raise GateError("headless JSON requires status PASS and pixel_verify_enabled true")
+    summary = {}
+    for name in ("rendered_frames", "idle_frames", "pixel_mismatches"):
+        value = report.get(name)
+        if type(value) is not int or value < 0:
+            raise GateError(f"headless JSON requires a non-negative integer {name}")
+        summary[name] = value
+    if summary["pixel_mismatches"] != 0:
+        raise GateError(f"headless JSON reported pixel_mismatches={summary['pixel_mismatches']}")
+    return summary
+
+
+def check_headless(root, skip_build):
+    examples = {}
+    errors = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for suffix, app, frames in HEADLESS_EXAMPLES:
+            build_dir = f"build/examples/headless-{suffix}"
+            binary = root / build_dir / "mcui_example_headless"
+            report = Path(tmp) / f"{app}.json"
+            try:
+                if not skip_build:
+                    run_command(["cmake", "-S", "examples/platforms/headless", "-B", build_dir,
+                                 f"-DMCUI_EXAMPLE_APP={app}"], root)
+                    run_command(["cmake", "--build", build_dir], root)
+                if not binary.is_file():
+                    raise GateError(f"missing executable {binary}")
+                output = run_command(
+                    [str(binary), "--width", "468", "--height", "466", "--round", "--swapped",
+                     "--strip-rows", "16", "--frames", str(frames), "--verify-pixels",
+                     "--json", str(report)], root,
+                )
+                examples[app] = read_headless_summary(output, report, app)
+            except GateError as error:
+                errors.append(f"{app}: {error}")
+    return {"examples": examples, "errors": errors}
+
+
 def run_gate(name, check):
     try:
         result = check()
@@ -376,12 +431,14 @@ def byte_limit(value):
 def main():
     parser = argparse.ArgumentParser(description="Run the mooncake-ui release gates.")
     parser.add_argument("--skip-build", action="store_true")
+    parser.add_argument("--skip-headless", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--max-frame-bytes", type=byte_limit, default=1024)
     parser.add_argument("--max-dirty-compute-bytes", type=byte_limit, default=512)
     args = parser.parse_args()
 
     build_name = "CMake build and CTest"
+    headless_name = "Headless pixel verification"
     gates = [
         {"name": build_name, "status": "SKIP"} if args.skip_build else
         run_gate(build_name, lambda: build_and_test(ROOT)),
@@ -390,6 +447,8 @@ def main():
             ROOT, args.max_frame_bytes, args.max_dirty_compute_bytes
         )),
         run_gate("Python unit tests", lambda: test_python(ROOT)),
+        {"name": headless_name, "status": "SKIP"} if args.skip_headless else
+        run_gate(headless_name, lambda: check_headless(ROOT, args.skip_build)),
     ]
     failed = any(gate["status"] == "FAIL" for gate in gates)
     if args.json:

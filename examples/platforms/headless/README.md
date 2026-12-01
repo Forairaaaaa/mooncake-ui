@@ -31,7 +31,7 @@ To capture settings on a round screen after building with `l3_settings`:
 
 ```sh
 ./build/examples/headless/mcui_example_headless --width 468 --height 466 --round \
-  --frames 30 --verify-pixels --save-png /tmp/l3_settings_round.png
+  --swapped --strip-rows 16 --frames 30 --verify-pixels --save-png /tmp/l3_settings_round.png
 ```
 
 ## Run L1 microbenchmark
@@ -50,6 +50,14 @@ additional per-command median.
   and each dimension is clamped to `[64, 1920]`.
 - `--frames N` sets the number of example update ticks. The default is `670`.
 - `--round` masks the display to an ellipse fitted to the chosen dimensions.
-- `--verify-pixels` enables the full redraw comparison.
+- `--swapped` selects byte-swapped RGB565. The default is native RGB565.
+- `--strip-rows N` renders with two N-row strip buffers. Use an integer from 1
+  through the final height. Omitting the option uses a direct framebuffer.
+- `--verify-pixels` enables the full redraw comparison in either mode and byte order.
 - `--save-png PATH` saves the final example frame as a PNG.
 - `--json PATH` saves the example summary or microbenchmark results.
+
+The example summary includes `format` (`rgb565` or `rgb565_swapped`), `mode`
+(`direct` or `strip`), `strip_rows` (0 in direct mode), `total_dirty_pixels`,
+and `total_replayed_pixels`. The two totals sum the compositor's per-frame
+work over the run.

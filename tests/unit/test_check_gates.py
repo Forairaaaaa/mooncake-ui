@@ -348,7 +348,8 @@ class MatrixCacheTest(unittest.TestCase):
             self.write_cache(root, "headless-all", on)
             with (
                 patch.object(gates, "ROOT", root),
-                patch.object(sys, "argv", ["check_gates.py", "--skip-build", "--json"]),
+                patch.object(sys, "argv",
+                             ["check_gates.py", "--skip-build", "--skip-headless", "--json"]),
                 patch.object(gates, "check_heap", return_value={}),
                 patch.object(gates, "test_python", return_value={}),
                 patch.object(gates, "stack_commands") as stack_commands,
@@ -384,6 +385,173 @@ class PythonGateTest(unittest.TestCase):
              "-p", "test_*.py"],
             gates.ROOT,
         )
+
+
+class HeadlessGateTest(unittest.TestCase):
+    stdout = "example | PIXEL_VERIFY: PASS | RESULT: PASS\n"
+    report = {"app": "l1_benchmark", "status": "PASS", "pixel_verify_enabled": True,
+              "pixel_mismatches": 0, "rendered_frames": 5, "idle_frames": 3}
+    summary = {"rendered_frames": 5, "idle_frames": 3, "pixel_mismatches": 0}
+
+    def test_requires_stdout_markers_and_valid_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "headless.json"
+            with self.assertRaisesRegex(gates.GateError, "could not read headless JSON"):
+                gates.read_headless_summary(self.stdout, path, "l1_benchmark")
+            path.write_text("{", encoding="utf-8")
+            with self.assertRaisesRegex(gates.GateError, "could not read headless JSON"):
+                gates.read_headless_summary(self.stdout, path, "l1_benchmark")
+            path.write_text(json.dumps(self.report), encoding="utf-8")
+            self.assertEqual(gates.read_headless_summary(self.stdout, path, "l1_benchmark"),
+                             self.summary)
+            for marker in ("PIXEL_VERIFY", "RESULT"):
+                with self.subTest(marker=marker), self.assertRaisesRegex(gates.GateError, marker):
+                    gates.read_headless_summary(self.stdout.replace(f"{marker}: PASS", ""), path,
+                                                "l1_benchmark")
+            for update, error in (
+                ({"status": "FAIL"}, "status PASS"),
+                ({"pixel_verify_enabled": 1}, "pixel_verify_enabled true"),
+                ({"pixel_mismatches": 9}, "pixel_mismatches=9"),
+                ({"pixel_mismatches": False}, "integer pixel_mismatches"),
+                ({"rendered_frames": None}, "integer rendered_frames"),
+                ({"idle_frames": -1}, "integer idle_frames"),
+            ):
+                with self.subTest(update=update), self.assertRaisesRegex(gates.GateError, error):
+                    path.write_text(json.dumps({**self.report, **update}), encoding="utf-8")
+                    gates.read_headless_summary(self.stdout, path, "l1_benchmark")
+
+    def test_build_and_skip_build_run_the_same_examples(self):
+        for skip_build in (False, True):
+            with self.subTest(skip_build=skip_build), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                bench = "build/examples/headless-bench"
+                meters = "build/examples/headless-meters"
+                reports = []
+
+                def run(argv, cwd):
+                    self.assertEqual(cwd, root)
+                    if argv[:2] == ["cmake", "--build"]:
+                        binary = root / argv[2] / "mcui_example_headless"
+                        binary.parent.mkdir(parents=True)
+                        binary.touch()
+                    if argv[0] == "cmake":
+                        return ""
+                    path = Path(argv[-1])
+                    self.assertFalse(path.is_relative_to(root))
+                    reports.append(path)
+                    app = {bench: "l1_benchmark", meters: "l3_meters"}[
+                        Path(argv[0]).parent.relative_to(root).as_posix()
+                    ]
+                    path.write_text(json.dumps({**self.report, "app": app}), encoding="utf-8")
+                    return self.stdout
+
+                expected = []
+                for build, app, frames in ((bench, "l1_benchmark", "670"),
+                                           (meters, "l3_meters", "1313")):
+                    binary = root / build / "mcui_example_headless"
+                    if skip_build:
+                        binary.parent.mkdir(parents=True)
+                        binary.touch()
+                    else:
+                        expected.extend([
+                            ["cmake", "-S", "examples/platforms/headless", "-B", build,
+                             f"-DMCUI_EXAMPLE_APP={app}"],
+                            ["cmake", "--build", build],
+                        ])
+                    expected.append([
+                        str(binary), "--width", "468", "--height", "466", "--round", "--swapped",
+                        "--strip-rows", "16", "--frames", frames, "--verify-pixels", "--json",
+                    ])
+                with patch.object(gates, "run_command", side_effect=run) as command:
+                    result = gates.check_headless(root, skip_build)
+                actual = [call.args[0] if call.args[0][0] == "cmake" else call.args[0][:-1]
+                          for call in command.call_args_list]
+                self.assertEqual(actual, expected)
+                self.assertEqual(result, {"examples": {"l1_benchmark": self.summary,
+                                                       "l3_meters": self.summary}, "errors": []})
+                self.assertEqual(len(reports), 2)
+                self.assertTrue(all(not path.parent.exists() for path in reports))
+
+    def test_skip_build_rejects_missing_executable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(gates, "run_command") as command:
+                result = gates.check_headless(Path(directory), True)
+            command.assert_not_called()
+        self.assertEqual(result["examples"], {})
+        self.assertEqual(len(result["errors"]), 2)
+        for error, suffix in zip(result["errors"], ("bench", "meters")):
+            self.assertIn("missing executable", error)
+            self.assertIn(f"headless-{suffix}/mcui_example_headless", error)
+
+    def test_skip_build_fails_the_fifth_gate_for_missing_or_wrong_app(self):
+        for missing_app in (True, False):
+            with self.subTest(missing_app=missing_app), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for suffix in ("bench", "meters"):
+                    binary = root / f"build/examples/headless-{suffix}/mcui_example_headless"
+                    binary.parent.mkdir(parents=True)
+                    binary.touch()
+
+                def run(argv, cwd):
+                    self.assertEqual(cwd, root)
+                    report = self.report.copy()
+                    if missing_app and Path(argv[0]).parent.name == "headless-meters":
+                        del report["app"]
+                    Path(argv[-1]).write_text(json.dumps(report), encoding="utf-8")
+                    return self.stdout
+
+                with (
+                    patch.object(gates, "ROOT", root),
+                    patch.object(sys, "argv", ["check_gates.py", "--skip-build", "--json"]),
+                    patch.object(gates, "check_heap", return_value={}),
+                    patch.object(gates, "check_stack", return_value={}),
+                    patch.object(gates, "test_python", return_value={}),
+                    patch.object(gates, "run_command", side_effect=run),
+                    contextlib.redirect_stdout(io.StringIO()) as output,
+                ):
+                    self.assertEqual(gates.main(), 1)
+                report = json.loads(output.getvalue())
+                self.assertEqual(report["status"], "FAIL")
+                gate = report["gates"][4]
+                self.assertEqual(gate["name"], "Headless pixel verification")
+                self.assertEqual(gate["status"], "FAIL")
+                self.assertEqual(gate["examples"], {"l1_benchmark": self.summary})
+                actual = "<missing>" if missing_app else "'l1_benchmark'"
+                self.assertEqual(gate["errors"], [
+                    f"l3_meters: headless JSON app expected 'l3_meters', found {actual}",
+                ])
+
+    def test_cli_skip_flags_control_the_fifth_gate(self):
+        for skip_headless in (False, True):
+            args = ["check_gates.py", "--skip-build", "--json"]
+            if skip_headless:
+                args.append("--skip-headless")
+            with (
+                self.subTest(skip_headless=skip_headless),
+                patch.object(sys, "argv", args),
+                patch.object(gates, "build_and_test") as build,
+                patch.object(gates, "check_heap", return_value={}),
+                patch.object(gates, "check_stack", return_value={}),
+                patch.object(gates, "test_python", return_value={}),
+                patch.object(gates, "check_headless",
+                             return_value={"examples": {"l1_benchmark": self.summary}}) as headless,
+                contextlib.redirect_stdout(io.StringIO()) as output,
+            ):
+                self.assertEqual(gates.main(), 0)
+                build.assert_not_called()
+                report = json.loads(output.getvalue())
+                self.assertEqual(report["status"], "PASS")
+                self.assertEqual(len(report["gates"]), 5)
+                self.assertEqual(report["gates"][0]["status"], "SKIP")
+                gate = report["gates"][4]
+                self.assertEqual(gate["name"], "Headless pixel verification")
+                if skip_headless:
+                    headless.assert_not_called()
+                    self.assertEqual(gate["status"], "SKIP")
+                else:
+                    headless.assert_called_once_with(gates.ROOT, True)
+                    self.assertEqual(gate["status"], "PASS")
+                    self.assertEqual(gate["examples"]["l1_benchmark"], self.summary)
 
 
 if __name__ == "__main__":

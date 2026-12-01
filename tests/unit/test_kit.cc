@@ -7,6 +7,7 @@
 #include <iostream>
 #include <limits>
 #include <new>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -1986,6 +1987,157 @@ bool ScrollViewTracksRealDragThroughDirectionChanges() {
   CHECK(!scroll.dragging && scroll.active);
   CHECK(frame.state.StepAll(3000));
   CHECK(scroll.offset == scroll.max_offset && !scroll.active);
+  return true;
+}
+
+bool ScrolledListAndModalMatchFullRedraw() {
+  constexpr int16_t kStripRows = 16;
+  constexpr WidgetId kBase = HashId("lifecycle.list");
+  constexpr WidgetId kModal = HashId("lifecycle.modal");
+  constexpr WidgetId kConfirm = HashId("lifecycle.confirm");
+  constexpr Rect kDialog{20, 28, 120, 100};
+  constexpr std::array kTitles{"Network", "Display", "Sound", "Storage", "Power", "Clock",
+                               "Input", "About"};
+  const auto theme = DefaultDarkTheme();
+
+  class FramebufferBackend final : public IDisplayBackend {
+   public:
+    explicit FramebufferBackend(PixelFormat format) : format_(format), pixels_(kScreen.Area()) {}
+
+    DisplayCaps Caps() const override {
+      return {.width = kScreen.width, .height = kScreen.height, .format = format_};
+    }
+
+    void Present(const Rect& area, const Surface& src) override {
+      ++present_calls_;
+      for (int16_t y = 0; y < area.height; ++y) {
+        std::copy_n(src.RowPtr(y), area.width,
+                    pixels_.data() + (area.y + y) * kScreen.width + area.x);
+      }
+    }
+
+    const std::vector<uint16_t>& Framebuffer() const { return pixels_; }
+    uint32_t PresentCallCount() const { return present_calls_; }
+
+   private:
+    PixelFormat format_;
+    std::vector<uint16_t> pixels_;
+    uint32_t present_calls_ = 0;
+  };
+
+  for (const auto format : {PixelFormat::kRgb565, PixelFormat::kRgb565Swapped}) {
+    FrameStorage frame;
+    FramebufferBackend backend(format);
+    SoftwareRasterizer rasterizer, reference_rasterizer;
+    std::vector<DrawCmd> history(frame.commands.size());
+    std::vector<uint16_t> primary(kScreen.width * kStripRows);
+    std::vector<uint16_t> secondary(primary.size());
+    std::vector<uint16_t> pixels(kScreen.Area());
+    const Surface reference{pixels.data(), kScreen.width, kScreen.height, kScreen.width, format};
+    Compositor compositor(
+        backend, rasterizer,
+        {.mode = RenderMode::kPartialStrip,
+         .primary_surface = {primary.data(), kScreen.width, kStripRows, kScreen.width, format},
+         .secondary_surface = {secondary.data(), kScreen.width, kStripRows, kScreen.width, format},
+         .prev_cmd_storage = history.data(),
+         .prev_cmd_capacity = history.size(),
+         .clear_color = theme.bg});
+
+    std::array<LayerEntry, 2> layer_entries{};
+    LayerStack layers(layer_entries.data(), layer_entries.size());
+    CHECK(layers.Push({.id = kBase, .z_layer = 1}));
+    bool confirmed = false;
+    const auto render = [&](std::optional<RenderStatus> expected,
+                            const GestureEvent* gesture = nullptr) {
+      frame.list.Clear();
+      frame.hits.Clear();
+      PageContext context{.canvas = &frame.canvas,
+                          .viewport = kScreen,
+                          .state_store = &frame.state,
+                          .next_hits = &frame.hits,
+                          .gesture = gesture,
+                          .z_layer = layers.FindById(kBase)->z_layer,
+                          .theme = &theme,
+                          .min_z_layer = layers.MinInteractiveZLayer()};
+      PageBuilder page(context);
+      page.ClearBackground();
+      page.ScrollView({.id = kScrollId}, [&] {
+        for (std::size_t i = 0; i < kTitles.size(); ++i) {
+          page.ListItem({.id = kFirstRowId + static_cast<WidgetId>(i), .title = kTitles[i],
+                         .show_chevron = true});
+        }
+      });
+      CHECK(page.Diagnostics().dropped_cmds == 0);
+      if (const LayerEntry* modal = layers.TopModal()) {
+        context.z_layer = modal->z_layer;
+        PageBuilder backdrop(context);
+        backdrop.Backdrop({.id = kModal});
+        CHECK(backdrop.Diagnostics().dropped_cmds == 0);
+        context.viewport = modal->content_bounds;
+        PageBuilder dialog(context);
+        dialog.Card({.height = kDialog.height}, [&] {
+          dialog.Label({.text = "Apply changes?", .role = TextRole::kTitle});
+          confirmed = dialog.Button({.id = kConfirm, .label = "Confirm",
+                                     .variant = ButtonVariant::kPrimary}).clicked;
+        });
+        CHECK(dialog.Diagnostics().dropped_cmds == 0);
+      }
+      const auto presents = backend.PresentCallCount();
+      const FrameStats stats = compositor.RenderFrame(frame.list);
+      CHECK(stats.status == RenderStatus::kOk || stats.status == RenderStatus::kIdle);
+      CHECK(!expected || stats.status == *expected);
+      if (stats.status == RenderStatus::kIdle) {
+        CHECK(stats.dirty_pixels == 0 && backend.PresentCallCount() == presents);
+      } else {
+        CHECK(stats.dirty_pixels > 0 && backend.PresentCallCount() > presents);
+      }
+      CHECK(RenderToSurface(reference_rasterizer, reference, frame.list, theme.bg, true,
+                            backend.Caps().mask) == RenderStatus::kOk);
+      CHECK(std::memcmp(backend.Framebuffer().data(), pixels.data(),
+                        pixels.size() * sizeof(uint16_t)) == 0);
+      return true;
+    };
+
+    CHECK(render(RenderStatus::kOk));
+    const auto* slot = frame.state.Find(kScrollId);
+    CHECK(slot != nullptr && slot->scroll.offset == 0.0f && slot->scroll.max_offset > 48.0f);
+    constexpr Point kStart{80, 120};
+    constexpr GestureEvent kDrag{
+        .type = GestureType::kDragStart, .start_pos = kStart, .pos = {80, 104},
+        .delta = {0, -16}};
+    CHECK(render(RenderStatus::kOk, &kDrag) && slot->scroll.offset == 16.0f);
+    for (int16_t y : {88, 72}) {
+      const GestureEvent move{.type = GestureType::kDragMove, .start_pos = kStart, .pos = {80, y},
+                              .delta = {0, -16}};
+      CHECK(render(RenderStatus::kOk, &move));
+    }
+    CHECK(slot->scroll.offset == 48.0f);
+    constexpr GestureEvent kRelease{.type = GestureType::kDragEnd, .start_pos = kStart,
+                                    .pos = {80, 72}, .elapsed_ms = 240};
+    CHECK(render(std::nullopt, &kRelease) && !slot->scroll.dragging && slot->scroll.active);
+    for (int frame_index = 0; frame_index < 96 && slot->scroll.active; ++frame_index) {
+      frame.state.StepAll(16);
+      CHECK(render(std::nullopt));
+    }
+    CHECK(!slot->scroll.active && slot->scroll.offset > 48.0f);
+    const float settled_offset = slot->scroll.offset;
+    for (int i = 0; i < 3; ++i) {
+      CHECK(render(RenderStatus::kIdle));
+    }
+    const auto settled_pixels = backend.Framebuffer();
+
+    CHECK(layers.Push({.id = kModal, .z_layer = 3, .modal = true, .content_bounds = kDialog}));
+    CHECK(render(RenderStatus::kOk) && backend.Framebuffer() != settled_pixels && !confirmed);
+    CHECK(render(RenderStatus::kIdle));
+    const auto* hit = frame.hits.FindById(kConfirm);
+    CHECK(hit != nullptr && !hit->bounds.Empty());
+    const GestureEvent tap{.type = GestureType::kTap, .pos = {hit->bounds.x, hit->bounds.y}};
+    CHECK(render(RenderStatus::kIdle, &tap) && confirmed);
+    CHECK(layers.Pop() && !layers.HasModal());
+    CHECK(render(RenderStatus::kOk) && backend.Framebuffer() == settled_pixels &&
+          slot->scroll.offset == settled_offset);
+    CHECK(render(RenderStatus::kIdle));
+  }
   return true;
 }
 
@@ -5056,7 +5208,7 @@ bool RunTests() {
          ScrollViewClipsDrawingAndTouch() && ScrollViewSliderUsesFullTrack(Axis::kHorizontal) &&
          ScrollViewSliderUsesFullTrack(Axis::kVertical) &&
          ScrollViewTracksRealDragThroughDirectionChanges() &&
-         ScrollViewFollowsKeyboardAndEncoder() &&
+         ScrolledListAndModalMatchFullRedraw() && ScrollViewFollowsKeyboardAndEncoder() &&
          ImmediateScrollRevealPreservesIdsAndHandlesInputOnce() &&
          ImmediateScrollRevealPreservesExternalFocusAndDrag() &&
          ImmediateScrollRevealSkipsDraggingAndModalLayers() &&

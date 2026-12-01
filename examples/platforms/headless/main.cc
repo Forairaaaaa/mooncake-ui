@@ -29,6 +29,7 @@ using render::Compositor;
 using render::DisplayCaps;
 using render::DisplayList;
 using render::PixelFormat;
+using render::RenderMode;
 using render::RenderStatus;
 using render::Surface;
 using Clock = std::chrono::steady_clock;
@@ -59,7 +60,9 @@ class RoundScreenMask final : public render::IMaskSpanProvider {
 struct Options {
   int16_t width = 320;
   int16_t height = 240;
+  int16_t strip_rows = 0;
   bool round = false;
+  bool swapped = false;
   uint32_t frames = 670;
   bool verify_pixels = false;
   const char* png_path = nullptr;
@@ -71,6 +74,8 @@ struct Summary {
   uint32_t rendered_frames = 0;
   uint32_t idle_frames = 0;
   uint64_t pixel_mismatches = 0;
+  uint64_t total_dirty_pixels = 0;
+  uint64_t total_replayed_pixels = 0;
 };
 
 struct PixelReference {
@@ -86,10 +91,15 @@ bool ParseInteger(std::string_view value, Integer& parsed) {
 }
 
 bool ParseOptions(int argc, char** argv, Options& options) {
+  std::optional<int64_t> strip_rows;
   for (int i = 1; i < argc; ++i) {
     const std::string_view name = argv[i];
     if (name == "--round") {
       options.round = true;
+      continue;
+    }
+    if (name == "--swapped") {
+      options.swapped = true;
       continue;
     }
     if (name == "--verify-pixels") {
@@ -107,6 +117,10 @@ bool ParseOptions(int argc, char** argv, Options& options) {
       }
       (name == "--width" ? options.width : options.height) =
           static_cast<int16_t>(std::clamp<int64_t>(size, 64, 1920));
+    } else if (name == "--strip-rows") {
+      if (!ParseInteger(value, strip_rows.emplace())) {
+        return false;
+      }
     } else if (name == "--frames") {
       if (!ParseInteger(value, options.frames) || options.frames == 0) {
         return false;
@@ -119,6 +133,12 @@ bool ParseOptions(int argc, char** argv, Options& options) {
     } else {
       return false;
     }
+  }
+  if (strip_rows) {
+    if (*strip_rows < 1 || *strip_rows > options.height) {
+      return false;
+    }
+    options.strip_rows = static_cast<int16_t>(*strip_rows);
   }
   return true;
 }
@@ -190,6 +210,8 @@ bool RunFrames(IExampleApp& app, const HeadlessBackend& backend, Compositor& com
     } else {
       ++summary.rendered_frames;
     }
+    summary.total_dirty_pixels += stats.dirty_pixels;
+    summary.total_replayed_pixels += stats.replayed_pixels;
     if (pixels != nullptr) {
       ComparePixels(backend, reference, frame, summary.pixel_mismatches);
     }
@@ -210,7 +232,12 @@ bool WriteJson(const Options& options, const char* app_name, const Summary& summ
            << "  \"idle_frames\": " << summary.idle_frames << ",\n"
            << "  \"pixel_verify_enabled\": " << (options.verify_pixels ? "true" : "false") << ",\n"
            << "  \"pixel_mismatches\": " << summary.pixel_mismatches << ",\n"
-           << "  \"status\": \"" << (passed ? "PASS" : "FAIL") << "\"\n"
+           << "  \"status\": \"" << (passed ? "PASS" : "FAIL") << "\",\n"
+           << "  \"format\": \"" << (options.swapped ? "rgb565_swapped" : "rgb565") << "\",\n"
+           << "  \"mode\": \"" << (options.strip_rows > 0 ? "strip" : "direct") << "\",\n"
+           << "  \"strip_rows\": " << options.strip_rows << ",\n"
+           << "  \"total_dirty_pixels\": " << summary.total_dirty_pixels << ",\n"
+           << "  \"total_replayed_pixels\": " << summary.total_replayed_pixels << "\n"
            << "}\n";
     output.close();
     if (output) {
@@ -224,12 +251,18 @@ bool WriteJson(const Options& options, const char* app_name, const Summary& summ
 int Run(const Options& options) {
   const RoundScreenMask mask(options.width, options.height);
   const DisplayCaps caps{
-      .width = options.width, .height = options.height, .format = PixelFormat::kRgb565,
+      .width = options.width,
+      .height = options.height,
+      .format = options.swapped ? PixelFormat::kRgb565Swapped : PixelFormat::kRgb565,
       .mask = options.round ? &mask : nullptr};
+  const bool strip = options.strip_rows > 0;
+  const int16_t surface_height = strip ? options.strip_rows : caps.height;
   render::StdHeapAllocator allocator;
-  render::OwnedSurface framebuffer;
-  if (framebuffer.Create(allocator, caps.width, caps.height, caps.format) != RenderStatus::kOk) {
-    std::fputs("Could not allocate the compositor framebuffer.\n", stderr);
+  render::OwnedSurface primary, secondary;
+  if (primary.Create(allocator, caps.width, surface_height, caps.format) != RenderStatus::kOk ||
+      (strip && secondary.Create(allocator, caps.width, surface_height, caps.format) !=
+                    RenderStatus::kOk)) {
+    std::fputs("Could not allocate the compositor surfaces.\n", stderr);
     return 1;
   }
 
@@ -246,7 +279,9 @@ int Run(const Options& options) {
   render::SoftwareRasterizer rasterizer;
   if (options.round) {
     const render::Rect bounds{0, 0, caps.width, caps.height};
-    rasterizer.FillRectRaw(framebuffer.MutableSurface(), {}, bounds, kClearColor, nullptr);
+    if (!strip) {
+      rasterizer.FillRectRaw(primary.MutableSurface(), {}, bounds, kClearColor, nullptr);
+    }
     if (pixels) {
       pixels->rasterizer.FillRectRaw(pixels->surface.MutableSurface(), {}, bounds, kClearColor,
                                     nullptr);
@@ -256,8 +291,9 @@ int Run(const Options& options) {
   render::StaticDisplayList<256> history;
   std::array<int32_t, decltype(history)::kIndexCapacity> history_index;
   Compositor compositor(backend, rasterizer,
-                        {.mode = render::RenderMode::kDirectBuffer,
-                         .primary_surface = framebuffer.MutableSurface(),
+                        {.mode = strip ? RenderMode::kPartialStrip : RenderMode::kDirectBuffer,
+                         .primary_surface = primary.MutableSurface(),
+                         .secondary_surface = secondary.MutableSurface(),
                          .prev_cmd_storage = history.List().MutableData(),
                          .prev_cmd_capacity = history.List().Capacity(),
                          .clear_color = kClearColor,
@@ -299,7 +335,8 @@ int main(int argc, char** argv) {
   mcui::examples::Options options;
   if (!mcui::examples::ParseOptions(argc, argv, options)) {
     std::fprintf(stderr,
-                 "Usage: %s [--width W] [--height H] [--frames N] [--round] [--verify-pixels] "
+                 "Usage: %s [--width W] [--height H] [--frames N] [--round] [--swapped] "
+                 "[--strip-rows N] [--verify-pixels] "
                  "[--save-png PATH] [--json PATH]\n",
                  argv[0]);
     return 1;

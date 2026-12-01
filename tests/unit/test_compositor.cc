@@ -6,6 +6,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "headless_backend.h"
 #include "mooncake_ui/render/canvas.h"
@@ -68,20 +69,24 @@ class AlignedBackend : public HeadlessBackend {
 
 class CircleMask : public IMaskSpanProvider {
  public:
+  explicit CircleMask(Point center = {39, 28}, int16_t radius = 24)
+      : center_(center), radius_squared_(radius * radius) {}
+
   Span RowSpan(int16_t y) const override {
-    constexpr int16_t kCenterX = 39;
-    constexpr int16_t kCenterY = 28;
-    constexpr int16_t kRadius = 24;
-    const int dy = y - kCenterY;
-    if (dy * dy > kRadius * kRadius) {
+    const int dy = y - center_.y;
+    if (dy * dy > radius_squared_) {
       return {};
     }
     int dx = 0;
-    while ((dx + 1) * (dx + 1) + dy * dy <= kRadius * kRadius) {
+    while ((dx + 1) * (dx + 1) + dy * dy <= radius_squared_) {
       ++dx;
     }
-    return {static_cast<int16_t>(kCenterX - dx), static_cast<int16_t>(kCenterX + dx + 1)};
+    return {static_cast<int16_t>(center_.x - dx), static_cast<int16_t>(center_.x + dx + 1)};
   }
+
+ private:
+  Point center_;
+  int radius_squared_;
 };
 
 bool SubmitScene(DisplayList& list, bool updated, const uint16_t* sprite) {
@@ -2326,6 +2331,205 @@ bool CanvasRejectsOverflowingTranslationsAndClearsHints() {
   return true;
 }
 
+constexpr Rect kLifecycleScreen{0, 0, 192, 192};
+constexpr Point kLifecycleCenter{96, 96};
+constexpr int16_t kLifecycleStripRows = 16;
+constexpr std::size_t kLifecycleCapacity = 8;
+constexpr uint32_t kLifecycleBackground = 1;
+constexpr Color kLifecycleClear = Color::FromHex(0);
+
+class LifecycleCompositor {
+ public:
+  LifecycleCompositor(DisplayCaps caps, RenderMode mode)
+      : backend_(caps),
+        rows_(mode == RenderMode::kPartialStrip ? kLifecycleStripRows : caps.height),
+        primary_(caps.width * rows_),
+        secondary_(mode == RenderMode::kPartialStrip ? primary_.size() : 0),
+        compositor_(backend_, rasterizer_,
+                    {.mode = mode,
+                     .primary_surface = {primary_.data(), caps.width, rows_, caps.width,
+                                         caps.format},
+                     .secondary_surface = secondary_.empty()
+                                              ? Surface{}
+                                              : Surface{secondary_.data(), caps.width, rows_,
+                                                        caps.width, caps.format},
+                     .prev_cmd_storage = history_.data(),
+                     .prev_cmd_capacity = history_.size(),
+                     .clear_color = kLifecycleClear,
+                     .prev_cmd_index_slots = history_index_.data(),
+                     .prev_cmd_index_capacity = history_index_.size()}) {}
+
+  DisplayList& list() { return recording_.List(); }
+
+  bool RenderAndCheck(const Surface& reference, bool idle, FrameStats& stats) {
+    const auto presents = backend_.PresentCallCount();
+    const DrawCmd* recorded = list().Data();
+    stats = compositor_.RenderFrameSwap(list());
+    CHECK(stats.status == (idle ? RenderStatus::kIdle : RenderStatus::kOk));
+    CHECK(list().HasIndex() && list().Count() == 0);
+    if (idle) {
+      CHECK(stats.dirty_pixels == 0 && stats.replayed_pixels == 0 &&
+            backend_.PresentCallCount() == presents);
+    } else {
+      CHECK(list().Data() != recorded && stats.dirty_pixels > 0 &&
+            backend_.PresentCallCount() > presents);
+    }
+    CHECK(std::memcmp(backend_.Framebuffer(), reference.pixels,
+                      backend_.FramebufferPixelCount() * sizeof(uint16_t)) == 0);
+    return true;
+  }
+
+ private:
+  HeadlessBackend backend_;
+  SoftwareRasterizer rasterizer_;
+  int16_t rows_;
+  std::vector<uint16_t> primary_;
+  std::vector<uint16_t> secondary_;
+  StaticDisplayList<kLifecycleCapacity> recording_;
+  std::array<DrawCmd, kLifecycleCapacity> history_{};
+  std::array<int32_t, decltype(recording_)::kIndexCapacity> history_index_{};
+  Compositor compositor_;
+};
+
+struct LifecycleAreas {
+  uint64_t dirty = 0;
+  uint64_t replayed = 0;
+
+  void Add(const FrameStats& stats) {
+    dirty += stats.dirty_pixels;
+    replayed += stats.replayed_pixels;
+  }
+
+  bool BelowBaseline(const LifecycleAreas& baseline) const {
+    return dirty * 5 < baseline.dirty * 4 && replayed * 5 < baseline.replayed * 4;
+  }
+};
+
+template <typename Record, typename IsIdle>
+bool RunLifecycle(int frames, const Record& record, const IsIdle& is_idle, bool check_areas) {
+  const CircleMask mask(kLifecycleCenter, 94);
+  for (const auto format : {PixelFormat::kRgb565, PixelFormat::kRgb565Swapped}) {
+    const DisplayCaps caps{.width = kLifecycleScreen.width, .height = kLifecycleScreen.height,
+                           .format = format, .mask = &mask};
+    LifecycleCompositor direct(caps, RenderMode::kDirectBuffer);
+    LifecycleCompositor strip(caps, RenderMode::kPartialStrip);
+    SoftwareRasterizer reference_rasterizer;
+    std::vector<uint16_t> pixels(kLifecycleScreen.Area());
+    const Surface reference{pixels.data(), caps.width, caps.height, caps.width, format};
+    Rect previous_bounds{};
+    LifecycleAreas baseline, direct_area, strip_area;
+    for (int frame = 0; frame < frames; ++frame) {
+      DisplayList& list = direct.list();
+      Canvas canvas(list, kLifecycleScreen);
+      CHECK(canvas.Clear(kLifecycleBackground, kClear) && record(canvas, frame));
+      Rect current_bounds{};
+      for (std::size_t i = 0; i < list.Count(); ++i) {
+        const DrawCmd& cmd = list.Data()[i];
+        CHECK(strip.list().Push(cmd));
+        if (cmd.id != kLifecycleBackground) {
+          current_bounds = current_bounds.Union(cmd.bounds.Intersect(cmd.clip));
+        }
+      }
+      const bool idle = is_idle(frame);
+      if (check_areas && frame > 0 && !idle) {
+        const Rect full_damage = previous_bounds.Union(current_bounds).Intersect(kLifecycleScreen);
+        baseline.dirty += full_damage.Area();
+        for (std::size_t i = 0; i < list.Count(); ++i) {
+          const DrawCmd& cmd = list.Data()[i];
+          baseline.replayed += full_damage.Intersect(cmd.bounds).Intersect(cmd.clip).Area();
+        }
+      }
+      previous_bounds = current_bounds;
+      CHECK(RenderToSurface(reference_rasterizer, reference, list, kLifecycleClear, true,
+                            caps.mask) == RenderStatus::kOk);
+      FrameStats direct_stats, strip_stats;
+      if (!direct.RenderAndCheck(reference, idle, direct_stats) ||
+          !strip.RenderAndCheck(reference, idle, strip_stats)) {
+        std::cerr << __func__ << " frame " << frame << ", format " << static_cast<int>(format)
+                  << '\n';
+        return false;
+      }
+      if (frame > 0) {
+        direct_area.Add(direct_stats);
+        strip_area.Add(strip_stats);
+      }
+    }
+    CHECK(!check_areas ||
+          (direct_area.BelowBaseline(baseline) && strip_area.BelowBaseline(baseline)));
+  }
+  return true;
+}
+
+bool ArcScrollbarLifecycle() {
+  constexpr int kDragEnd = 28;
+  constexpr int kFadeStart = 36;
+  constexpr int kRemove = 45;
+  const auto record = [kDragEnd](Canvas& canvas, int frame) {
+    if (frame == 0 || frame >= kRemove) {
+      return true;
+    }
+    const int16_t start = 150 + (std::min(frame, kDragEnd) - 1) * 14;
+    const int alpha = 255 - 25 * std::max(0, frame - kFadeStart + 1);
+    const auto color = Color::FromHex(0x62c5ee, static_cast<uint8_t>(alpha));
+    return canvas.Arc(2, kLifecycleCenter, 92, 7, start, start + 700, color);
+  };
+  const auto idle = [](int frame) {
+    return (frame > kDragEnd && frame < kFadeStart) || frame > kRemove;
+  };
+  CHECK(RunLifecycle(50, record, idle, true));
+  return true;
+}
+
+bool ThickMeterRingsLifecycle() {
+  constexpr int kFrames = 40;
+  constexpr int kAdvanceEnd = 22;
+  constexpr int kFadeStart = 32;
+  const auto record = [kAdvanceEnd](Canvas& canvas, int frame) {
+    constexpr std::array<int16_t, 3> kRadii{78, 57, 35};
+    constexpr std::array<int16_t, 3> kInitialSweeps{2100, 2250, 2420};
+    constexpr std::array<uint32_t, 3> kColors{0x2f74ff, 0xd766e8, 0xff741f};
+    const int step = std::min(frame, kAdvanceEnd);
+    const int fade_step = std::max(0, frame - kFadeStart + 1);
+    const int alpha = 255 - 255 * fade_step / (kFrames - kFadeStart);
+    for (std::size_t i = 0; i < kRadii.size(); ++i) {
+      const int16_t end = 2700 + kInitialSweeps[i] + step * (9 + static_cast<int>(i));
+      const auto color = Color::FromHex(kColors[i], static_cast<uint8_t>(alpha));
+      CHECK(canvas.Arc(2 + i, kLifecycleCenter, kRadii[i], 15, 2700, end, color));
+    }
+    return true;
+  };
+  const auto idle = [](int frame) { return frame > kAdvanceEnd && frame < kFadeStart; };
+  CHECK(RunLifecycle(kFrames, record, idle, true));
+  return true;
+}
+
+bool TranslucentPointerLifecycle() {
+  constexpr int kRotateEnd = 26;
+  const auto record = [kRotateEnd](Canvas& canvas, int frame) {
+    constexpr int16_t kWidth = 7;
+    constexpr int16_t kHeight = 24;
+    static constexpr auto kTexture = [] {
+      std::array<uint32_t, kWidth * kHeight> texture{};
+      for (int y = 0; y < kHeight; ++y) {
+        for (int x = 1; x < kWidth - 1; ++x) {
+          if (y >= 5 || x == kWidth / 2) {
+            texture[y * kWidth + x] = (x == 1 || x == kWidth - 2) ? 0x80703020 : 0xffff8844;
+          }
+        }
+      }
+      return texture;
+    }();
+    const auto sprite = SurfaceView::FromArgb8888(kTexture.data(), kWidth, kHeight, kWidth);
+    const auto transform = Matrix2D::Multiply(
+        Matrix2D::Translate(kLifecycleCenter.x, kLifecycleCenter.y),
+        Matrix2D::Multiply(Matrix2D::Rotate(0.17f * std::min(frame, kRotateEnd)),
+                           Matrix2D::Translate(-3.5f, -23.0f)));
+    return canvas.BlitTransform(2, sprite, transform, SampleMode::kBilinear);
+  };
+  CHECK(RunLifecycle(36, record, [](int frame) { return frame > kRotateEnd; }, false));
+  return true;
+}
+
 }
 
 bool RunTests() {
@@ -2363,5 +2567,6 @@ bool RunTests() {
          AlphaMaskHistoryAndOcclusion() &&
          MovingMaskMatchesIndependentReference() && BitmapLayoutWrapsAndSplitsUtf8() &&
          RejectsInvalidSurfaceEnums() && CanvasTransformsCorePrimitivesAndExportsDiagnostics() &&
-         CanvasRejectsOverflowingTranslationsAndClearsHints();
+         CanvasRejectsOverflowingTranslationsAndClearsHints() && ArcScrollbarLifecycle() &&
+         ThickMeterRingsLifecycle() && TranslucentPointerLifecycle();
 }
