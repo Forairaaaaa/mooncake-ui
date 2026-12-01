@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "mooncake_ui/render/canvas.h"
+#include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/dirty_tracker.h"
 #include "mooncake_ui/render/software_rasterizer.h"
 #include "mooncake_ui/render/surface.h"
@@ -13,6 +14,16 @@
 namespace {
 
 using namespace mcui::render;
+
+static_assert(sizeof(DirtyTracker) <= 192);
+static_assert(sizeof(Compositor) <= 384);
+static_assert(sizeof(Canvas) <= 512);
+static_assert(sizeof(SoftwareRasterizer) <= 128);
+#if !MCUI_RENDER_VECTOR && !MCUI_RENDER_TTF
+static_assert(sizeof(DrawCmd) <= 128);
+#else
+static_assert(sizeof(DrawCmd) <= 256);
+#endif
 
 #define CHECK(...)                                                              \
   do {                                                                          \

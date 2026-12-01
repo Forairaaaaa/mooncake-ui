@@ -75,6 +75,17 @@ void AppendRect(RectBuffer& rects, std::size_t& count, const Rect& rect, uint32_
   }
 }
 
+struct DirtyRectCollector {
+  RectBuffer& rects;
+  std::size_t& count;
+  const Rect& screen;
+  uint32_t merge_overhead;
+
+  void operator()(const Rect& rect) const {
+    AppendRect(rects, count, rect.Intersect(screen), merge_overhead);
+  }
+};
+
 bool DrawsBefore(const DrawCmd& a, std::size_t a_index, const DrawCmd& b, std::size_t b_index) {
   return a.z_layer == b.z_layer ? a_index < b_index : a.z_layer < b.z_layer;
 }
@@ -191,11 +202,13 @@ bool ClearsZeroArcMask(const DrawCmd& cmd) {
 
 int SignedAngleDelta(int from, int to) { return NormalizeAngle(to - from + kHalfTurn) - kHalfTurn; }
 
-template <typename AddRect>
-bool TryAddArcChanges(const DrawCmd& old, const DrawCmd& cmd, const Rect& screen,
-                      const AddRect& add) {
-  if (!cmd.dirty_hint.Empty() || old.type != CmdType::kArc || cmd.type != CmdType::kArc ||
-      old.z_layer != cmd.z_layer ||
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+bool ComputeArcChanges(const DrawCmd& old, const DrawCmd& cmd, const Rect& screen,
+                       std::array<Rect, 2>& out, std::size_t& out_count) {
+  out_count = 0;
+  if (old.z_layer != cmd.z_layer ||
       RectEdges::FromRect(old.clip) != RectEdges::FromRect(cmd.clip) ||
       old.color.r != cmd.color.r || old.color.g != cmd.color.g || old.color.b != cmd.color.b ||
       old.color.a != cmd.color.a || old.opaque != cmd.opaque ||
@@ -229,9 +242,9 @@ bool TryAddArcChanges(const DrawCmd& old, const DrawCmd& cmd, const Rect& screen
   const auto add_sector = [&](int start, int sweep) {
     const RectEdges sector = ArcSectorBounds(arc, start, sweep).Intersect(visible);
     if (!sector.Empty()) {
-      add(Rect{static_cast<int16_t>(sector.left), static_cast<int16_t>(sector.top),
-               static_cast<int16_t>(sector.right - sector.left),
-               static_cast<int16_t>(sector.bottom - sector.top)});
+      out[out_count++] = {static_cast<int16_t>(sector.left), static_cast<int16_t>(sector.top),
+                          static_cast<int16_t>(sector.right - sector.left),
+                          static_cast<int16_t>(sector.bottom - sector.top)};
     }
   };
 
@@ -293,10 +306,11 @@ Rect PassOutputAffectedBy(const DrawCmd& pass, const Rect& change) {
           static_cast<int16_t>(right - left), static_cast<int16_t>(bottom - top)};
 }
 
-template <typename AddRect>
-void PropagatePassChanges(const DisplayList& curr, const RectBuffer& rects,
-                          const std::size_t& count, const AddRect& add) {
-  if (count == 0) {
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+void PropagatePassChanges(const DisplayList& curr, const DirtyRectCollector& add) {
+  if (add.count == 0) {
     return;
   }
   int next_layer = 0;
@@ -311,8 +325,8 @@ void PropagatePassChanges(const DisplayList& curr, const RectBuffer& rects,
       if (cmd.z_layer > layer) {
         next_layer = std::min(next_layer, int{cmd.z_layer});
       } else if (cmd.z_layer == layer) {
-        const RectBuffer inputs = rects;
-        const std::size_t input_count = count;
+        const RectBuffer inputs = add.rects;
+        const std::size_t input_count = add.count;
         for (std::size_t j = 0; j < input_count; ++j) {
           const Rect affected = PassOutputAffectedBy(cmd, inputs[j]);
           if (!inputs[j].Contains(affected)) {
@@ -344,8 +358,11 @@ bool UsesCompleteBounds(CmdType type) {
   }
 }
 
-template <typename AddRect>
-void AddOrderChanges(const DisplayList& prev, const DisplayList& curr, const AddRect& add) {
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+void AddOrderChanges(const DisplayList& prev, const DisplayList& curr,
+                     const DirtyRectCollector& add) {
   for (std::size_t i = 0; i < curr.Count(); ++i) {
     const DrawCmd& a = curr.Data()[i];
     const int32_t old_i = prev.FindIndexById(a.id);
@@ -377,9 +394,8 @@ void AddOrderChanges(const DisplayList& prev, const DisplayList& curr, const Add
   }
 }
 
-template <typename AddRect>
 void AddChanges(const DisplayList& prev, const DisplayList& curr, const Rect& screen,
-                const AddRect& add) {
+                const DirtyRectCollector& add) {
   constexpr std::size_t kMaxTrackedLayers = 8;
   struct LayerCursor {
     int32_t last_old_index;
@@ -422,8 +438,15 @@ void AddChanges(const DisplayList& prev, const DisplayList& curr, const Rect& sc
       }
     }
     if (!DrawCmdContentEquals(old, cmd)) {
-      if (TryAddArcChanges(old, cmd, screen, add)) {
-        continue;
+      if (old.type == CmdType::kArc && cmd.type == CmdType::kArc && cmd.dirty_hint.Empty()) {
+        std::array<Rect, 2> arc_rects;
+        std::size_t arc_count;
+        if (ComputeArcChanges(old, cmd, screen, arc_rects, arc_count)) {
+          for (std::size_t k = 0; k < arc_count; ++k) {
+            add(arc_rects[k]);
+          }
+          continue;
+        }
       }
       if (cmd.dirty_hint.Empty() || UsesCompleteBounds(old.type) || UsesCompleteBounds(cmd.type) ||
           old.content_version != cmd.content_version || old.blend_mode != cmd.blend_mode ||
@@ -487,9 +510,7 @@ DirtyResult DirtyTracker::Compute(const DisplayList& prev, const DisplayList& cu
 
   RectBuffer rects{};
   std::size_t count = 0;
-  const auto add = [&](const Rect& rect) {
-    AppendRect(rects, count, rect.Intersect(screen), config_.merge_overhead_px);
-  };
+  const DirtyRectCollector add{rects, count, screen, config_.merge_overhead_px};
   for (std::size_t i = 0; i < manual_count_; ++i) {
     add(manual_[i]);
   }
@@ -497,7 +518,7 @@ DirtyResult DirtyTracker::Compute(const DisplayList& prev, const DisplayList& cu
   AddChanges(prev, curr, screen, add);
 
 #if MCUI_RENDER_EFFECTS
-  PropagatePassChanges(curr, rects, count, add);
+  PropagatePassChanges(curr, add);
 #endif
 
   MergeNearby(rects, count, config_.merge_overhead_px);

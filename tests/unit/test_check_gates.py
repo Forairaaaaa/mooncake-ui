@@ -1,0 +1,390 @@
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+try:
+    import check_gates as gates
+finally:
+    sys.path.pop(0)
+
+
+CANVAS_SOURCE = "src/render/canvas.cc"
+CANVAS_GCC = (
+    "bool mcui::render::Canvas::BlitNineSlice(uint32_t, const mcui::render::SurfaceView&, "
+    "const mcui::render::Rect&, const mcui::render::NineSliceInsets&, const mcui::render::Rect&, "
+    "mcui::render::SampleMode, uint32_t, mcui::render::BlendMode, uint8_t, bool)"
+)
+CANVAS_CLANG = (
+    "mcui::render::Canvas::BlitNineSlice(unsigned int, mcui::render::SurfaceView const&, "
+    "mcui::render::Rect const&, mcui::render::NineSliceInsets const&, mcui::render::Rect const&, "
+    "mcui::render::SampleMode, unsigned int, mcui::render::BlendMode, unsigned char, bool)"
+)
+DIRTY_CLANG = (
+    "mcui::render::DirtyTracker::Compute(mcui::render::DisplayList const&, "
+    "mcui::render::DisplayList const&, mcui::render::DisplayCaps const&)"
+)
+TTF_SIGNATURE = (
+    "bool mcui::render::detail::RasterizeTtf(const mcui::render::TtfFont&, "
+    "mcui::render::TtfScratch, uint8_t*, int, const mcui::render::detail::TtfPlacement&, "
+    "uint16_t, {})"
+)
+
+
+class AllocationSymbolsTest(unittest.TestCase):
+    def test_mach_o_and_elf_undefined_symbols(self):
+        output = """
+libmcui_render.a(canvas.cc.o):
+_malloc
+_free
+__Znwm
+__ZnamSt11align_val_t
+__ZdlPv
+
+display_list.cc.o:
+                 U calloc
+                 U realloc@GLIBC_2.2.5
+                 U _Znwj
+                 w _ZnajRKSt9nothrow_t
+                 U _ZdlPv
+                 U malloc_zone_malloc
+0000000000000030 T malloc
+"""
+        self.assertEqual(
+            gates.allocation_symbols(output),
+            sorted(["_malloc", "_free", "__Znwm", "__ZnamSt11align_val_t", "calloc",
+                    "realloc@GLIBC_2.2.5", "_Znwj", "_ZnajRKSt9nothrow_t"]),
+        )
+
+    def test_allocator_like_names_and_deleting_destructors(self):
+        output = """
+_aligned_free
+_reallocate
+__ZdlPv
+                 U _ZdlPvm
+                 U _ZdlPvj@@CXXABI_1.3.9
+                 U _ZN4mcui6render10IAllocator8AllocateEv
+"""
+        self.assertEqual(gates.allocation_symbols(output), [])
+
+    def test_array_aligned_and_other_delete_variants_fail(self):
+        output = """
+__ZdaPv
+                 U _ZdaPv
+                 U _ZdaPvm
+                 U _ZdlPvSt11align_val_t
+                 w _ZdlPvmSt11align_val_t@CXXABI_1.3.11
+                 U _ZdlPvRKSt9nothrow_t
+"""
+        expected = {
+            "__ZdaPv", "_ZdaPv", "_ZdaPvm", "_ZdlPvSt11align_val_t",
+            "_ZdlPvmSt11align_val_t@CXXABI_1.3.11", "_ZdlPvRKSt9nothrow_t",
+        }
+        self.assertEqual(set(gates.allocation_symbols(output)), expected)
+        with patch.object(gates, "run_command", return_value=output):
+            result = gates.run_gate("heap", lambda: gates.check_heap(gates.ROOT))
+        self.assertEqual(result["status"], "FAIL")
+        self.assertEqual(len(result["errors"]), 4)
+
+
+class StackDiagnosticsTest(unittest.TestCase):
+    def test_clang_function_with_nested_quotes(self):
+        function = "mcui::render::(anonymous namespace)::Arc()::'lambda'(int)::operator()(int)"
+        output = (
+            f"/tmp/mooncake ui/dirty_tracker.cc:231:27: warning: stack frame size (64) exceeds "
+            f"limit (0) in '{function}' [-Wframe-larger-than]\n1 warning generated."
+        )
+        self.assertEqual(gates.parse_stack_frames(output), [
+            gates.StackFrame("/tmp/mooncake ui/dirty_tracker.cc", function, 64),
+        ])
+
+    def test_gcc_member_function_and_free_function_contexts(self):
+        output = """
+src/render/dirty_tracker.cc: In member function 'mcui::render::DirtyResult mcui::render::DirtyTracker::Compute(const mcui::render::DisplayList&, const mcui::render::DisplayList&, const mcui::render::DisplayCaps&)':
+src/render/dirty_tracker.cc:535:1: warning: the frame size of 528 bytes is larger than 512 bytes [-Wframe-larger-than=]
+src/render/codec_jpeg.cc: In function ‘mcui::render::CodecStatus mcui::render::ProbeJpegHeader(mcui::render::ReadStream, mcui::render::ImageInfo&, mcui::render::JpegScale)’:
+src/render/codec_jpeg.cc:893:1: warning: the frame size of 1248 bytes is larger than 1024 bytes [-Wframe-larger-than=]
+"""
+        dirty, jpeg = gates.parse_stack_frames(output)
+        self.assertEqual((dirty.file, dirty.size), (gates.DIRTY_SOURCE, 528))
+        self.assertEqual((jpeg.file, jpeg.size), ("src/render/codec_jpeg.cc", 1248))
+        self.assertTrue(gates.stack_exceeded(dirty.file, dirty, 1024, 512))
+        self.assertFalse(gates.stack_exceeded(jpeg.file, jpeg, 1024, 512))
+
+    def test_gcc_constructor_does_not_inherit_adjacent_ratchet(self):
+        output = """
+../gcc-probe.cc: In member function 'void mcui::render::Canvas::BlitNineSlice(int)':
+../gcc-probe.cc:4:60: warning: the frame size of 1504 bytes is larger than 0 bytes [-Wframe-larger-than=]
+ void Canvas::BlitNineSlice(int) { char p[1500]; escape(p); }
+                                                            ^
+../gcc-probe.cc: In constructor 'mcui::render::Canvas::Canvas()':
+../gcc-probe.cc:5:45: warning: the frame size of 1408 bytes is larger than 0 bytes [-Wframe-larger-than=]
+ Canvas::Canvas() { char p[1400]; escape(p); }
+                                             ^
+"""
+        method, constructor = gates.parse_stack_frames(output)
+        self.assertEqual((method.function, method.size),
+                         ("void mcui::render::Canvas::BlitNineSlice(int)", 1504))
+        self.assertEqual((constructor.function, constructor.size),
+                         ("mcui::render::Canvas::Canvas()", 1408))
+
+        output = output.replace("../gcc-probe.cc", CANVAS_SOURCE).replace(
+            method.function, CANVAS_GCC
+        )
+        method, constructor = gates.parse_stack_frames(output)
+        self.assertEqual(gates.stack_limit(CANVAS_SOURCE, method, 1024, 512), 2176)
+        self.assertFalse(gates.stack_exceeded(CANVAS_SOURCE, method, 1024, 512))
+        self.assertTrue(gates.stack_exceeded(CANVAS_SOURCE, constructor, 1024, 512))
+
+    def test_gcc_named_contexts(self):
+        headings = (
+            ("In function", "void render()"),
+            ("In member function", "void Canvas::Draw()"),
+            ("In static member function", "void Canvas::Clear()"),
+            ("In constructor", "Canvas::Canvas()"),
+            ("In destructor", "Canvas::~Canvas()"),
+            ("In lambda function", "render()::<lambda()>"),
+        )
+        for heading, function in headings:
+            with self.subTest(heading=heading):
+                frame, = gates.parse_stack_frames(
+                    f"probe.cc: {heading} '{function}':\n"
+                    "probe.cc:10:1: warning: the frame size of 48 bytes is larger than 0 bytes"
+                )
+                self.assertEqual(frame.function, function)
+
+    def test_unresolved_gcc_frame_after_context_boundary_fails(self):
+        for boundary in (
+            "probe.cc: At global scope:",
+            "probe.cc: In lambda function:",
+            "probe.cc: In instantiation of 'void Inspect(T)':",
+            "In file included from probe.cc:1:",
+            "other.cc: In function 'void Other()':",
+        ):
+            with self.subTest(boundary=boundary), self.assertRaises(gates.GateError):
+                gates.parse_stack_frames(
+                    f"probe.cc: In member function '{CANVAS_GCC}':\n{boundary}\n"
+                    "probe.cc:10:1: warning: the frame size of 1408 bytes is larger than 0 bytes"
+                )
+
+    def test_gcc_frame_does_not_reuse_consumed_context(self):
+        with self.assertRaises(gates.GateError):
+            gates.parse_stack_frames(
+                f"probe.cc: In member function '{CANVAS_GCC}':\n"
+                "probe.cc:10:1: warning: the frame size of 1504 bytes is larger than 0 bytes\n"
+                "probe.cc:20:1: warning: the frame size of 1408 bytes is larger than 0 bytes"
+            )
+
+    def test_unresolved_gcc_frame_fails(self):
+        with self.assertRaises(gates.GateError):
+            gates.parse_stack_frames(
+                "test.cc:10:1: warning: the frame size of 48 bytes is larger than 0 bytes "
+                "[-Wframe-larger-than=]"
+            )
+
+
+class StackThresholdsTest(unittest.TestCase):
+    def check_boundary(self, source, function, limit, global_limit=1024, dirty_limit=512,
+                       size_type=None):
+        for size, exceeds in ((limit, False), (limit + 1, True)):
+            frame = gates.StackFrame(source, function, size)
+            with self.subTest(source=source, function=function, size=size):
+                self.assertEqual(
+                    gates.stack_limit(source, frame, global_limit, dirty_limit, size_type), limit
+                )
+                self.assertEqual(
+                    gates.stack_exceeded(source, frame, global_limit, dirty_limit, size_type),
+                    exceeds,
+                )
+
+    def test_global_and_dirty_compute_limits(self):
+        source, compute = gates.DIRTY_SOURCE, DIRTY_CLANG
+        self.check_boundary(source, compute, 512)
+        self.check_boundary(source, compute, 384, global_limit=384)
+        self.check_boundary(source, compute, 672, dirty_limit=672)
+        self.check_boundary(source, compute + "::$_0::operator()(Rect const&) const", 1024)
+        self.check_boundary(source, "mcui::render::DirtyTracker::ComputeOther()", 1024)
+        self.check_boundary("src/core/gesture.cc", compute, 1024)
+
+    def test_exact_ratchet_signatures_have_their_limits(self):
+        cases = (
+            (CANVAS_SOURCE, CANVAS_CLANG, 2176),
+            (CANVAS_SOURCE, CANVAS_GCC, 2176),
+            ("src/kit/number_flow.cc",
+             "mcui::kit::PageBuilder::NumberFlow(mcui::kit::NumberFlowProps const&)",
+             1536),
+            ("src/render/codec_jpeg.cc",
+             "mcui::render::ProbeJpegHeader(mcui::render::ReadStream, mcui::render::ImageInfo&, "
+             "mcui::render::JpegScale)",
+             1344),
+            ("src/render/codec_gif.cc",
+             "mcui::render::GifDecoder::Open(mcui::render::ReadStream, mcui::render::CodecScratch, "
+             "mcui::render::GifInfo&)",
+             1280),
+            (gates.TTF_SOURCE, TTF_SIGNATURE.format("std::size_t&"), 1152),
+        )
+        for source, function, limit in cases:
+            size_type = "unsigned long" if source == gates.TTF_SOURCE else None
+            self.check_boundary(source, function, limit, size_type=size_type)
+            self.check_boundary(source, function, 4096, global_limit=4096, size_type=size_type)
+            self.check_boundary(source, function + "::$_0::operator()()", 1024)
+            self.check_boundary("src/core/gesture.cc", function, 1024)
+        self.check_boundary(
+            "src/render/codec_jpeg.cc", "mcui::render::ProbeJpegHeader(unsigned char const*)",
+            1024,
+        )
+
+    def test_ratchet_rejects_wrong_namespace(self):
+        wrong_function = CANVAS_CLANG.replace("mcui::render::Canvas", "mcui::kit::Canvas")
+        self.check_boundary(CANVAS_SOURCE, wrong_function, 1024)
+
+    def test_ratchet_rejects_same_name_overload(self):
+        self.check_boundary(CANVAS_SOURCE, "mcui::render::Canvas::BlitNineSlice(int)", 1024)
+        self.check_boundary(CANVAS_SOURCE, CANVAS_GCC.replace("uint8_t", "int"), 1024)
+
+    def test_ratchet_rejects_definition_in_header(self):
+        frame = gates.StackFrame("include/mooncake_ui/render/canvas.h", CANVAS_GCC, 1504)
+        self.assertEqual(gates.stack_limit(CANVAS_SOURCE, frame, 1024, 512), 1024)
+        self.assertTrue(gates.stack_exceeded(CANVAS_SOURCE, frame, 1024, 512))
+
+
+class TargetSizeTypeTest(unittest.TestCase):
+    def test_ttf_ratchet_distinguishes_32_bit_and_lp64_overloads(self):
+        for size_type, other in (("unsigned int", "unsigned long"),
+                                 ("unsigned long", "unsigned int")):
+            for argument, limit in ((f"{size_type}&", 1152),
+                                    (f"{other}&", 1024), ("std::size_t&", 1152)):
+                with self.subTest(size_type=size_type, argument=argument):
+                    source = gates.TTF_SOURCE
+                    frame = gates.StackFrame(source, TTF_SIGNATURE.format(argument), 1100)
+                    self.assertEqual(gates.stack_limit(source, frame, 1024, 512, size_type),
+                                     limit)
+                    self.assertEqual(gates.stack_exceeded(source, frame, 1024, 512, size_type),
+                                     limit == 1024)
+
+    def test_probe_preserves_compile_target_flags_and_normalizes_macros(self):
+        directory = gates.ROOT / "build" / "headless-all"
+        source = gates.ROOT / gates.TTF_SOURCE
+        for flags, macro, expected in (
+            (["-target", "i386-unknown-linux-gnu", "-m32"], "unsigned int", "unsigned int"),
+            (["--target=x86_64-unknown-linux-gnu", "-m64"], "long unsigned int", "unsigned long"),
+            (["-arch", "arm64"], "unsigned long int", "unsigned long"),
+        ):
+            with self.subTest(flags=flags):
+                driver = ["/compiler/c++", *flags, "-std=c++20"]
+                argv = [*driver, "-o", "original.o", "-c", str(source)]
+                output = f"#define __SIZE_TYPE__ {macro}\n"
+                with patch.object(gates, "run_command", return_value=output) as run:
+                    self.assertEqual(gates.probe_size_type(argv, directory, source), expected)
+                run.assert_called_once_with(
+                    [*driver, "-o", "-", "-E", "-x", "c++", os.devnull, "-dM"], directory
+                )
+
+    def test_probe_reads_real_compiler_size_type(self):
+        compiler = shutil.which("c++")
+        if compiler is None:
+            self.skipTest("requires a C++ compiler")
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp).resolve()
+            source = directory / "test.cc"
+            argv = [compiler, "-std=c++20", "-o", "test.o", "-c", "test.cc"]
+            size_type = gates.probe_size_type(argv, directory, source)
+            self.assertEqual(list(directory.iterdir()), [])
+            source.write_text(
+                "template <typename A, typename B> constexpr bool same = false;\n"
+                "template <typename A> constexpr bool same<A, A> = true;\n"
+                f"static_assert(same<decltype(sizeof(0)), {size_type}>);\n",
+                encoding="utf-8",
+            )
+            gates.run_command(argv, directory)
+
+    def test_missing_invalid_or_failed_probe_fails_the_stack_gate(self):
+        source = gates.TTF_SOURCE
+        directory = gates.ROOT
+        commands = [(source, directory, ["c++", "-o", "test.o", "-c", source])]
+        for output, reason in (
+            ("#define __SIZEOF_SIZE_T__ 8\n", "did not report"),
+            ("#define __SIZE_TYPE__ signed int\n", "unsupported"),
+            (gates.GateError("unknown target"), "unknown target"),
+        ):
+            with (
+                self.subTest(reason=reason),
+                patch.object(gates, "check_matrix_cache"),
+                patch.object(gates, "stack_commands", return_value=commands),
+                patch.object(gates, "run_command", side_effect=[output, output]) as run,
+            ):
+                result = gates.run_gate("stack", lambda: gates.check_stack(directory, 1024, 512))
+                self.assertEqual(result["status"], "FAIL")
+                self.assertEqual(run.call_count, 2)
+                self.assertEqual(len(result["errors"]), 2)
+                for error in result["errors"]:
+                    self.assertIn(source, error)
+                    self.assertIn("__SIZE_TYPE__", error)
+                    self.assertIn(reason, error)
+
+
+class MatrixCacheTest(unittest.TestCase):
+    def write_cache(self, root, matrix, values):
+        file = root / "build" / matrix / "CMakeCache.txt"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("".join(f"{name}:BOOL={value}\n" for name, value in values.items()),
+                        encoding="utf-8")
+
+    def test_skip_build_rejects_stale_matrix_caches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            off = dict.fromkeys(gates.RENDER_MODULES, "OFF")
+            on = dict.fromkeys(gates.RENDER_MODULES, "ON")
+            self.write_cache(root, "headless", {**off, "MCUI_RENDER_VECTOR": "ON"})
+            del on["MCUI_RENDER_CODEC_PNG"]
+            self.write_cache(root, "headless-all", on)
+            with (
+                patch.object(gates, "ROOT", root),
+                patch.object(sys, "argv", ["check_gates.py", "--skip-build", "--json"]),
+                patch.object(gates, "check_heap", return_value={}),
+                patch.object(gates, "test_python", return_value={}),
+                patch.object(gates, "stack_commands") as stack_commands,
+                contextlib.redirect_stdout(io.StringIO()) as output,
+            ):
+                self.assertEqual(gates.main(), 1)
+                stack_commands.assert_not_called()
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["gates"][0]["status"], "SKIP")
+        self.assertEqual(report["gates"][2]["status"], "FAIL")
+        off_error, on_error = report["gates"][2]["errors"]
+        self.assertIn("MCUI_RENDER_VECTOR expected OFF, found ON", off_error)
+        self.assertIn("MCUI_RENDER_CODEC_PNG expected ON, found <missing>", on_error)
+
+    def test_matrix_cache_requires_literal_preset_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            values = dict.fromkeys(gates.RENDER_MODULES, "ON")
+            self.write_cache(root, "headless-all", values)
+            gates.check_matrix_cache(root, "headless-all")
+            values["MCUI_RENDER_CODEC_QOI"] = "TRUE"
+            self.write_cache(root, "headless-all", values)
+            with self.assertRaisesRegex(gates.GateError, "expected ON, found TRUE"):
+                gates.check_matrix_cache(root, "headless-all")
+
+
+class PythonGateTest(unittest.TestCase):
+    def test_python_gate_disables_bytecode(self):
+        with patch.object(gates, "run_command", return_value="OK") as command:
+            gates.test_python(gates.ROOT)
+        command.assert_called_once_with(
+            [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests/unit",
+             "-p", "test_*.py"],
+            gates.ROOT,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,8 +7,34 @@
       "binaryDir": "${sourceDir}/build/headless",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "MCUI_BUILD_HEADLESS": "ON",
-        "BUILD_TESTING": "ON"
+        "BUILD_TESTING": "ON",
+        "MCUI_RENDER_VECTOR": "OFF",
+        "MCUI_RENDER_EFFECTS": "OFF",
+        "MCUI_RENDER_TTF": "OFF",
+        "MCUI_RENDER_CODEC_QOI": "OFF",
+        "MCUI_RENDER_CODEC_PNG": "OFF",
+        "MCUI_RENDER_CODEC_JPEG": "OFF",
+        "MCUI_RENDER_CODEC_GIF": "OFF"
+      }
+    },
+    {
+      "name": "headless-all",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/headless-all",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "MCUI_BUILD_HEADLESS": "ON",
+        "BUILD_TESTING": "ON",
+        "MCUI_RENDER_VECTOR": "ON",
+        "MCUI_RENDER_EFFECTS": "ON",
+        "MCUI_RENDER_TTF": "ON",
+        "MCUI_RENDER_CODEC_QOI": "ON",
+        "MCUI_RENDER_CODEC_PNG": "ON",
+        "MCUI_RENDER_CODEC_JPEG": "ON",
+        "MCUI_RENDER_CODEC_GIF": "ON"
       }
     },
     {
@@ -27,12 +53,18 @@
   ],
   "buildPresets": [
     { "name": "headless", "configurePreset": "headless" },
+    { "name": "headless-all", "configurePreset": "headless-all" },
     { "name": "wasm", "configurePreset": "wasm" }
   ],
   "testPresets": [
     {
       "name": "headless",
       "configurePreset": "headless",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "headless-all",
+      "configurePreset": "headless-all",
       "output": { "outputOnFailure": true }
     }
   ]

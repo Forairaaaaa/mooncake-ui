@@ -1,0 +1,408 @@
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MATRICES = ("headless", "headless-all")
+RENDER_MODULES = (
+    "MCUI_RENDER_VECTOR", "MCUI_RENDER_EFFECTS", "MCUI_RENDER_TTF",
+    "MCUI_RENDER_CODEC_QOI", "MCUI_RENDER_CODEC_PNG", "MCUI_RENDER_CODEC_JPEG",
+    "MCUI_RENDER_CODEC_GIF",
+)
+CORE_DIRS = {"src/render", "src/core", "src/kit"}
+DIRTY_SOURCE = "src/render/dirty_tracker.cc"
+DIRTY_FUNCTION = "DirtyTracker::Compute"
+TTF_SOURCE = "src/render/ttf_font.cc"
+DIRTY_SIGNATURE = (
+    "mcui::render::DirtyTracker::Compute",
+    ("const mcui::render::DisplayList&", "const mcui::render::DisplayList&",
+     "const mcui::render::DisplayCaps&"),
+)
+RATCHET_LIMITS = {
+    "src/render/canvas.cc": (
+        "mcui::render::Canvas::BlitNineSlice",
+        ("unsigned int", "const mcui::render::SurfaceView&", "const mcui::render::Rect&",
+         "const mcui::render::NineSliceInsets&", "const mcui::render::Rect&",
+         "mcui::render::SampleMode", "unsigned int", "mcui::render::BlendMode",
+         "unsigned char", "bool"),
+        2176,
+    ),
+    "src/kit/number_flow.cc": (
+        "mcui::kit::PageBuilder::NumberFlow", ("const mcui::kit::NumberFlowProps&",), 1536,
+    ),
+    "src/render/codec_jpeg.cc": (
+        "mcui::render::ProbeJpegHeader",
+        ("mcui::render::ReadStream", "mcui::render::ImageInfo&", "mcui::render::JpegScale"),
+        1344,
+    ),
+    "src/render/codec_gif.cc": (
+        "mcui::render::GifDecoder::Open",
+        ("mcui::render::ReadStream", "mcui::render::CodecScratch", "mcui::render::GifInfo&"),
+        1280,
+    ),
+    TTF_SOURCE: (
+        "mcui::render::detail::RasterizeTtf",
+        ("const mcui::render::TtfFont&", "mcui::render::TtfScratch", "unsigned char*", "int",
+         "const mcui::render::detail::TtfPlacement&", "unsigned short", "std::size_t&"),
+        1152,
+    ),
+}
+
+TYPE_ALIASES = {
+    "uint8_t": "unsigned char", "uint16_t": "unsigned short", "uint32_t": "unsigned int",
+    "std::uint8_t": "unsigned char", "std::uint16_t": "unsigned short",
+    "std::uint32_t": "unsigned int",
+    "unsigned": "unsigned int", "long unsigned int": "unsigned long",
+    "unsigned long int": "unsigned long", "short unsigned int": "unsigned short",
+    "unsigned short int": "unsigned short",
+    "long long unsigned int": "unsigned long long",
+    "unsigned long long int": "unsigned long long",
+}
+SIZE_TYPES = {"unsigned char", "unsigned short", "unsigned int", "unsigned long",
+              "unsigned long long"}
+SIZE_TYPE_MACRO = re.compile(r"^#define __SIZE_TYPE__[ \t]+(.+)$", re.MULTILINE)
+HEAP_SYMBOL = re.compile(r"(?:malloc|calloc|realloc|free)|_Zn[aw][mjy]\w*")
+DELETING_DESTRUCTORS = {"_ZdlPv", "_ZdlPvm", "_ZdlPvj"}
+CLANG_FRAME = re.compile(
+    r"^(.+?):\d+(?::\d+)?: warning: stack frame size \((\d+)\) exceeds limit "
+    r"\(\d+\) in '(.+)'(?: \[.*\])?$"
+)
+GCC_FRAME = re.compile(
+    r"^(.+?):\d+(?::\d+)?: warning: the frame size of (\d+) bytes is larger than \d+ bytes"
+)
+GCC_CONTEXT = re.compile(r"^(\S.*?):(?:\d+(?::\d+)?:)? ([A-Z].*):$")
+GCC_FUNCTION = re.compile(
+    r"In (?:function|member function|static member function|lambda function|constructor|"
+    r"destructor) (?:'(.+)'|‘(.+)’)"
+)
+FUNCTION_SIGNATURE = re.compile(
+    r"(?:[^()]*\s)?((?:\w+::)+\w+)\(([^()]*)\)"
+)
+
+
+@dataclass(frozen=True)
+class StackFrame:
+    file: str
+    function: str
+    size: int
+
+
+class GateError(Exception):
+    pass
+
+
+def run_command(argv, cwd):
+    try:
+        result = subprocess.run(
+            argv, cwd=cwd, env={**os.environ, "LC_ALL": "C"}, text=True, errors="replace",
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+    except OSError as error:
+        raise GateError(f"{argv[0]}: {error.strerror}") from error
+    if result.returncode != 0:
+        raise GateError(f"{shlex.join(argv)} exited {result.returncode}\n{result.stdout.rstrip()}")
+    return result.stdout
+
+
+def check_matrix_cache(root, matrix):
+    cache = root / "build" / matrix / "CMakeCache.txt"
+    try:
+        lines = cache.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as error:
+        raise GateError(f"{cache}: {error}") from error
+    values = {}
+    for line in lines:
+        entry, equals, value = line.partition("=")
+        name, colon, _ = entry.partition(":")
+        if name in RENDER_MODULES and equals and colon:
+            if name in values:
+                raise GateError(f"{cache}: duplicate {name}")
+            values[name] = value
+    expected = "OFF" if matrix == "headless" else "ON"
+    mismatches = [f"{name} expected {expected}, found {values.get(name, '<missing>')}"
+                  for name in RENDER_MODULES if values.get(name) != expected]
+    if mismatches:
+        raise GateError(f"{cache}: {', '.join(mismatches)}")
+
+
+def build_and_test(root):
+    results = {}
+    errors = []
+    for matrix in MATRICES:
+        try:
+            run_command(["cmake", "--preset", matrix], root)
+            check_matrix_cache(root, matrix)
+            run_command(["cmake", "--build", "--preset", matrix], root)
+            results[matrix] = run_command(
+                ["ctest", "--preset", matrix, "--output-on-failure", "--no-tests=error"], root
+            ).strip()
+        except GateError as error:
+            errors.append(f"{matrix}: {error}")
+    return {"matrices": results, "errors": errors}
+
+
+def allocation_symbols(output):
+    symbols = set()
+    for line in output.splitlines():
+        fields = line.split()
+        if not fields or (len(fields) > 1 and fields[-2] not in {"U", "w", "v"}):
+            continue
+        symbol = fields[-1]
+        normalized = symbol.partition("@")[0]
+        if not normalized.startswith("_Z"):
+            normalized = normalized.removeprefix("_")
+        if HEAP_SYMBOL.fullmatch(normalized) or (
+            normalized.startswith(("_Zdl", "_Zda")) and normalized not in DELETING_DESTRUCTORS
+        ):
+            symbols.add(symbol)
+    return sorted(symbols)
+
+
+def check_heap(root):
+    archives = {}
+    errors = []
+    for matrix in MATRICES:
+        for layer in ("render", "core"):
+            archive = f"build/{matrix}/libmcui_{layer}.a"
+            try:
+                symbols = allocation_symbols(run_command(["nm", "-u", archive], root))
+                archives[archive] = symbols
+                if symbols:
+                    errors.append(f"{archive}: undefined heap symbols {', '.join(symbols)}")
+            except GateError as error:
+                errors.append(f"{archive}: {error}")
+    return {"archives": archives, "errors": errors}
+
+
+def parse_stack_frames(output):
+    context_file = function = None
+    frames = []
+    for line in output.splitlines():
+        context = GCC_CONTEXT.match(line)
+        if context:
+            context_file = context[1]
+            heading = GCC_FUNCTION.fullmatch(context[2])
+            function = (heading[1] or heading[2]) if heading else None
+            continue
+        if line.startswith("In file included from "):
+            context_file = function = None
+            continue
+        clang = CLANG_FRAME.match(line)
+        gcc = GCC_FRAME.match(line)
+        if clang:
+            frames.append(StackFrame(clang[1], clang[3], int(clang[2])))
+            context_file = function = None
+        elif gcc and function and Path(gcc[1]) == Path(context_file):
+            frames.append(StackFrame(gcc[1], function, int(gcc[2])))
+            context_file = function = None
+        elif gcc or ("warning:" in line and "[-Wframe-larger-than" in line):
+            raise GateError(f"Could not identify the function for stack diagnostic: {line}")
+    return frames
+
+
+def normalize_parameter(parameter, size_type=None):
+    spelling = " ".join(parameter.split())
+    suffix = spelling[-1:] if spelling.endswith(("&", "*")) else ""
+    base = spelling.removesuffix(suffix).rstrip() if suffix else spelling
+    qualifier = ""
+    if base.startswith("const "):
+        base = base.removeprefix("const ")
+        qualifier = "const "
+    elif base.endswith(" const"):
+        base = base.removesuffix(" const")
+        qualifier = "const "
+    if size_type is not None and base in {"size_t", "std::size_t"}:
+        base = size_type
+    return qualifier + TYPE_ALIASES.get(base, base) + suffix
+
+
+def stack_function(source, frame, size_type=None):
+    if frame.file != source:
+        return None
+    signature = FUNCTION_SIGNATURE.fullmatch(frame.function)
+    if signature is None:
+        return None
+    name, parameters = signature.groups()
+    arguments = (
+        tuple(normalize_parameter(p, size_type) for p in parameters.split(","))
+        if parameters.strip() else ()
+    )
+    identity = (name, arguments)
+    if source == DIRTY_SOURCE and identity == DIRTY_SIGNATURE:
+        return DIRTY_FUNCTION
+    ratchet = RATCHET_LIMITS.get(source)
+    if ratchet is None or name != ratchet[0]:
+        return None
+    expected = ratchet[1]
+    if source == TTF_SOURCE:
+        if size_type is None:
+            raise GateError(f"{source}: missing probed target __SIZE_TYPE__")
+        expected = (*expected[:-1], normalize_parameter(expected[-1], size_type))
+    if arguments != expected:
+        return None
+    return name.removeprefix("mcui::render::").removeprefix("mcui::kit::")
+
+
+def stack_limit(source, frame, max_frame_bytes, max_dirty_compute_bytes, size_type=None):
+    function = stack_function(source, frame, size_type)
+    if function == DIRTY_FUNCTION:
+        return min(max_frame_bytes, max_dirty_compute_bytes)
+    if function is not None:
+        return max(max_frame_bytes, RATCHET_LIMITS[source][2])
+    return max_frame_bytes
+
+
+def stack_exceeded(source, frame, max_frame_bytes, max_dirty_compute_bytes, size_type=None):
+    return frame.size > stack_limit(
+        source, frame, max_frame_bytes, max_dirty_compute_bytes, size_type
+    )
+
+
+def stack_commands(root, matrix):
+    database = root / "build" / matrix / "compile_commands.json"
+    with database.open(encoding="utf-8") as stream:
+        entries = json.load(stream)
+    commands = []
+    for entry in entries:
+        directory = Path(entry["directory"])
+        path = (directory / entry["file"]).resolve()
+        if not path.is_relative_to(root):
+            continue
+        source = path.relative_to(root)
+        if source.suffix == ".cc" and source.parent.as_posix() in CORE_DIRS:
+            argv = entry.get("arguments") or shlex.split(entry["command"])
+            commands.append((source.as_posix(), directory, argv))
+    sources = {source for source, _, _ in commands}
+    if DIRTY_SOURCE not in sources or {str(Path(s).parent) for s in sources} != CORE_DIRS:
+        raise GateError(f"Incomplete core translation unit list in {database}")
+    return commands
+
+
+def probe_size_type(argv, directory, source_path):
+    command = argv.copy()
+    try:
+        command[command.index("-o") + 1] = "-"
+        command[command.index("-c")] = "-E"
+        source_index = next(index for index, arg in enumerate(command[1:], 1)
+                            if (directory / arg).resolve() == source_path)
+        command[source_index:source_index + 1] = ["-x", "c++", os.devnull]
+        output = run_command([*command, "-dM"], directory)
+    except (GateError, IndexError, StopIteration, ValueError) as error:
+        raise GateError(f"{source_path}: could not probe target __SIZE_TYPE__: {error}") from error
+    match = SIZE_TYPE_MACRO.search(output)
+    if not match:
+        raise GateError(f"{source_path}: compiler did not report target __SIZE_TYPE__")
+    size_type = normalize_parameter(match[1])
+    if size_type not in SIZE_TYPES:
+        raise GateError(f"{source_path}: unsupported target __SIZE_TYPE__ {match[1]!r}")
+    return size_type
+
+
+def check_stack(root, max_frame_bytes, max_dirty_compute_bytes):
+    matrices = {}
+    errors = []
+    with tempfile.TemporaryDirectory() as tmp:
+        target = str(Path(tmp) / "frame.o")
+        for matrix in MATRICES:
+            maxima = {}
+            functions = {}
+            matrices[matrix] = {"maxima_bytes": maxima, "functions_bytes": functions}
+            try:
+                check_matrix_cache(root, matrix)
+                commands = stack_commands(root, matrix)
+                for source, directory, argv in commands:
+                    size_type = (probe_size_type(argv, directory, root / source)
+                                 if source == TTF_SOURCE else None)
+                    argv = argv.copy()
+                    argv[argv.index("-o") + 1] = target
+                    argv += ["-O2", "-fno-exceptions", "-fno-rtti", "-Wframe-larger-than=0",
+                             "-fdiagnostics-color=never"]
+                    frames = parse_stack_frames(run_command(argv, directory))
+                    maximum = max((frame.size for frame in frames), default=0)
+                    maxima[source] = max(maxima.get(source, 0), maximum)
+                    for frame in frames:
+                        path = (directory / frame.file).resolve()
+                        file = path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)
+                        frame = StackFrame(file, frame.function, frame.size)
+                        function = stack_function(source, frame, size_type)
+                        if function is not None:
+                            functions[function] = max(functions.get(function, 0), frame.size)
+                        if stack_exceeded(source, frame, max_frame_bytes,
+                                          max_dirty_compute_bytes, size_type):
+                            limit = stack_limit(source, frame, max_frame_bytes,
+                                                max_dirty_compute_bytes, size_type)
+                            errors.append(
+                                f"{matrix} {source}: {frame.function}: "
+                                f"{frame.size} B exceeds {limit} B ({frame.file})"
+                            )
+                if DIRTY_FUNCTION not in functions:
+                    errors.append(f"{matrix} {DIRTY_SOURCE}: no frame size for {DIRTY_FUNCTION}")
+            except (GateError, OSError, ValueError, KeyError, IndexError, TypeError) as error:
+                errors.append(f"{matrix}: {error}")
+    return {"matrices": matrices, "errors": errors}
+
+
+def test_python(root):
+    output = run_command(
+        [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests/unit", "-p", "test_*.py"],
+        root,
+    )
+    return {"output": output.strip()}
+
+
+def run_gate(name, check):
+    try:
+        result = check()
+    except GateError as error:
+        result = {"errors": [str(error)]}
+    return {"name": name, "status": "FAIL" if result.get("errors") else "PASS", **result}
+
+
+def byte_limit(value):
+    limit = int(value)
+    if limit < 0:
+        raise argparse.ArgumentTypeError("expected a non-negative byte limit")
+    return limit
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run the mooncake-ui release gates.")
+    parser.add_argument("--skip-build", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--max-frame-bytes", type=byte_limit, default=1024)
+    parser.add_argument("--max-dirty-compute-bytes", type=byte_limit, default=512)
+    args = parser.parse_args()
+
+    build_name = "CMake build and CTest"
+    gates = [
+        {"name": build_name, "status": "SKIP"} if args.skip_build else
+        run_gate(build_name, lambda: build_and_test(ROOT)),
+        run_gate("Undefined heap symbols", lambda: check_heap(ROOT)),
+        run_gate("C++ stack frames", lambda: check_stack(
+            ROOT, args.max_frame_bytes, args.max_dirty_compute_bytes
+        )),
+        run_gate("Python unit tests", lambda: test_python(ROOT)),
+    ]
+    failed = any(gate["status"] == "FAIL" for gate in gates)
+    if args.json:
+        print(json.dumps({"status": "FAIL" if failed else "PASS", "gates": gates}, indent=2))
+    else:
+        for gate in gates:
+            print(f"{gate['status']} {gate['name']}")
+            for error in gate.get("errors", []):
+                print(error)
+        passed = sum(gate["status"] == "PASS" for gate in gates)
+        print(f"{passed}/{len(gates)} PASS")
+    return int(failed)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

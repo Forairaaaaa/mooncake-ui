@@ -47,7 +47,7 @@ static_assert(!std::is_copy_constructible_v<PageBuilder> &&
               !std::is_copy_assignable_v<PageBuilder> &&
               !std::is_move_constructible_v<PageBuilder> &&
               !std::is_move_assignable_v<PageBuilder>);
-static_assert(sizeof(PageBuilder) <= 1600);
+static_assert(sizeof(PageBuilder) <= 1408);
 
 bool SameRect(const Rect& a, const Rect& b) {
   return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;

@@ -129,7 +129,7 @@ mooncake-ui/
 ├── README.zh-CN.md               # Chinese repository overview and quick start
 ├── AGENTS.md                     # Coding agent conventions and hard rules
 ├── CMakeLists.txt                # Dual mode: ESP-IDF component + host/WASM CMake targets
-├── CMakePresets.json             # headless and wasm presets
+├── CMakePresets.json             # headless, headless-all, and wasm presets
 ├── idf_component.yml             # ESP-IDF component manifest
 ├── Kconfig                       # ESP-IDF layer and 7-module feature flags
 ├── library.json                  # PlatformIO library manifest
@@ -146,7 +146,7 @@ mooncake-ui/
 ├── third_party/                  # Permissive third-party kernels (stb/pngdec/jpegdec/animatedgif)
 ├── backends/                     # Display & simulation backends: m5gfx/, headless/, wasm/
 ├── docker/                       # Unified ESP-IDF + PlatformIO Docker environment
-├── tools/                        # emsdk / dev_shell / flash_host / pio_build / asset_baker
+├── tools/                        # check_gates / emsdk / dev_shell / flash_host / pio_build / asset_baker
 ├── examples/                     # Decoupled apps/ x platforms/ examples (common/ contract; desktop, web & board hosts)
 └── tests/unit/                   # Zero-dependency C++ unit tests and Python tool tests
 ```
