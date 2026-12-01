@@ -1,6 +1,6 @@
 {
   "name": "mooncake-ui",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Agent-native C++20 2D graphics engine and UI development toolkit for embedded devices",
   "license": "MIT",
   "frameworks": ["arduino", "espidf"],
