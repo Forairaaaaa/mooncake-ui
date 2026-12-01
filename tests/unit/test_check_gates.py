@@ -389,36 +389,113 @@ class PythonGateTest(unittest.TestCase):
 
 class HeadlessGateTest(unittest.TestCase):
     stdout = "example | PIXEL_VERIFY: PASS | RESULT: PASS\n"
-    report = {"app": "l1_benchmark", "status": "PASS", "pixel_verify_enabled": True,
-              "pixel_mismatches": 0, "rendered_frames": 5, "idle_frames": 3}
-    summary = {"rendered_frames": 5, "idle_frames": 3, "pixel_mismatches": 0}
+    config = gates.HeadlessConfig(frames=670)
+    report = {
+        "app": "l1_benchmark", "width": 468, "height": 466, "frames_executed": 670,
+        "rendered_frames": 618, "idle_frames": 52, "pixel_verify_enabled": True,
+        "pixel_mismatches": 0, "status": "PASS", "format": "rgb565_swapped", "mode": "strip",
+        "strip_rows": 16, "total_dirty_pixels": 37367093, "total_replayed_pixels": 59104998,
+        "round": True,
+    }
+    summary = {
+        "rendered_frames": 618, "idle_frames": 52, "pixel_mismatches": 0, "frames_executed": 670,
+        "format": "rgb565_swapped", "mode": "strip", "strip_rows": 16, "round": True,
+    }
+    meters_report = {
+        **report, "app": "l3_meters", "frames_executed": 1313, "rendered_frames": 533,
+        "idle_frames": 780, "total_dirty_pixels": 8159478, "total_replayed_pixels": 21307987,
+    }
+    meters_summary = {**summary, "frames_executed": 1313, "rendered_frames": 533, "idle_frames": 780}
 
     def test_requires_stdout_markers_and_valid_json(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "headless.json"
             with self.assertRaisesRegex(gates.GateError, "could not read headless JSON"):
-                gates.read_headless_summary(self.stdout, path, "l1_benchmark")
+                gates.read_headless_summary(self.stdout, path, "l1_benchmark", self.config)
             path.write_text("{", encoding="utf-8")
             with self.assertRaisesRegex(gates.GateError, "could not read headless JSON"):
-                gates.read_headless_summary(self.stdout, path, "l1_benchmark")
+                gates.read_headless_summary(self.stdout, path, "l1_benchmark", self.config)
+            path.write_text("[]", encoding="utf-8")
+            with self.assertRaisesRegex(gates.GateError, "expected a headless JSON object"):
+                gates.read_headless_summary(self.stdout, path, "l1_benchmark", self.config)
             path.write_text(json.dumps(self.report), encoding="utf-8")
-            self.assertEqual(gates.read_headless_summary(self.stdout, path, "l1_benchmark"),
-                             self.summary)
+            self.assertEqual(
+                gates.read_headless_summary(self.stdout, path, "l1_benchmark", self.config),
+                self.summary,
+            )
             for marker in ("PIXEL_VERIFY", "RESULT"):
                 with self.subTest(marker=marker), self.assertRaisesRegex(gates.GateError, marker):
                     gates.read_headless_summary(self.stdout.replace(f"{marker}: PASS", ""), path,
-                                                "l1_benchmark")
-            for update, error in (
-                ({"status": "FAIL"}, "status PASS"),
-                ({"pixel_verify_enabled": 1}, "pixel_verify_enabled true"),
-                ({"pixel_mismatches": 9}, "pixel_mismatches=9"),
-                ({"pixel_mismatches": False}, "integer pixel_mismatches"),
-                ({"rendered_frames": None}, "integer rendered_frames"),
-                ({"idle_frames": -1}, "integer idle_frames"),
+                                                "l1_benchmark", self.config)
+
+    def test_rejects_one_frame_native_rgb565_direct_report(self):
+        report = {
+            "app": "l1_benchmark", "width": 64, "height": 64, "frames_executed": 1,
+            "rendered_frames": 1, "idle_frames": 0, "pixel_verify_enabled": True,
+            "pixel_mismatches": 0, "status": "PASS", "format": "rgb565", "mode": "direct",
+            "strip_rows": 0, "total_dirty_pixels": 4096, "total_replayed_pixels": 4096,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "headless.json"
+            path.write_text(json.dumps(report), encoding="utf-8")
+            with self.assertRaisesRegex(gates.GateError, "width expected 468, found 64"):
+                gates.read_headless_summary(self.stdout, path, "l1_benchmark", self.config)
+
+    def test_rejects_invalid_summary_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "headless.json"
+            for name, value, expected in (
+                ("status", "FAIL", "'PASS'"),
+                ("pixel_verify_enabled", 1, "True"),
+                ("pixel_mismatches", 9, "0"),
+                ("pixel_mismatches", False, "0"),
+                ("width", 64, "468"),
+                ("width", True, "468"),
+                ("width", 468.0, "468"),
+                ("height", 64, "466"),
+                ("round", False, "True"),
+                ("round", 1, "True"),
+                ("format", "rgb565", "'rgb565_swapped'"),
+                ("format", 565, "'rgb565_swapped'"),
+                ("mode", "direct", "'strip'"),
+                ("mode", True, "'strip'"),
+                ("strip_rows", 0, "16"),
+                ("strip_rows", True, "16"),
+                ("frames_executed", 1, "670"),
+                ("frames_executed", 670.0, "670"),
+                ("rendered_frames", None, "a non-negative integer"),
+                ("rendered_frames", -1, "a non-negative integer"),
+                ("idle_frames", -1, "a non-negative integer"),
+                ("idle_frames", True, "a non-negative integer"),
+                ("total_dirty_pixels", -1, "a non-negative integer"),
+                ("total_dirty_pixels", True, "a non-negative integer"),
+                ("total_replayed_pixels", -1, "a non-negative integer"),
+                ("total_replayed_pixels", "0", "a non-negative integer"),
             ):
-                with self.subTest(update=update), self.assertRaisesRegex(gates.GateError, error):
-                    path.write_text(json.dumps({**self.report, **update}), encoding="utf-8")
-                    gates.read_headless_summary(self.stdout, path, "l1_benchmark")
+                with self.subTest(name=name, value=value):
+                    path.write_text(json.dumps({**self.report, name: value}), encoding="utf-8")
+                    with self.assertRaises(gates.GateError) as error:
+                        gates.read_headless_summary(self.stdout, path, "l1_benchmark", self.config)
+                    self.assertEqual(str(error.exception),
+                                     f"headless JSON {name} expected {expected}, found {value!r}")
+            report = self.report.copy()
+            del report["round"]
+            path.write_text(json.dumps(report), encoding="utf-8")
+            with self.assertRaisesRegex(gates.GateError, "round expected True, found <missing>"):
+                gates.read_headless_summary(self.stdout, path, "l1_benchmark", self.config)
+
+    def test_requires_consistent_counts_and_at_least_one_rendered_frame(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "headless.json"
+            for rendered, idle, error in (
+                (1, 0, r"rendered_frames \+ idle_frames expected 670, found 1"),
+                (0, 670, "rendered_frames expected at least 1, found 0"),
+            ):
+                with self.subTest(rendered=rendered, idle=idle):
+                    report = {**self.report, "rendered_frames": rendered, "idle_frames": idle}
+                    path.write_text(json.dumps(report), encoding="utf-8")
+                    with self.assertRaisesRegex(gates.GateError, error):
+                        gates.read_headless_summary(self.stdout, path, "l1_benchmark", self.config)
 
     def test_build_and_skip_build_run_the_same_examples(self):
         for skip_build in (False, True):
@@ -439,10 +516,10 @@ class HeadlessGateTest(unittest.TestCase):
                     path = Path(argv[-1])
                     self.assertFalse(path.is_relative_to(root))
                     reports.append(path)
-                    app = {bench: "l1_benchmark", meters: "l3_meters"}[
+                    report = {bench: self.report, meters: self.meters_report}[
                         Path(argv[0]).parent.relative_to(root).as_posix()
                     ]
-                    path.write_text(json.dumps({**self.report, "app": app}), encoding="utf-8")
+                    path.write_text(json.dumps(report), encoding="utf-8")
                     return self.stdout
 
                 expected = []
@@ -467,10 +544,55 @@ class HeadlessGateTest(unittest.TestCase):
                 actual = [call.args[0] if call.args[0][0] == "cmake" else call.args[0][:-1]
                           for call in command.call_args_list]
                 self.assertEqual(actual, expected)
-                self.assertEqual(result, {"examples": {"l1_benchmark": self.summary,
-                                                       "l3_meters": self.summary}, "errors": []})
+                self.assertEqual(result, {
+                    "examples": {"l1_benchmark": self.summary, "l3_meters": self.meters_summary},
+                    "errors": [],
+                })
                 self.assertEqual(len(reports), 2)
                 self.assertTrue(all(not path.parent.exists() for path in reports))
+
+    def test_run_and_validation_follow_changed_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "build/examples/headless-bench/mcui_example_headless"
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            for strip_rows, mode, strip_args in (
+                (0, "direct", []),
+                (8, "strip", ["--strip-rows", "8"]),
+            ):
+                config = gates.HeadlessConfig(frames=2, width=128, height=96, round=False,
+                                              swapped=False, strip_rows=strip_rows)
+                report = {
+                    **self.report, "width": 128, "height": 96, "frames_executed": 2,
+                    "rendered_frames": 2, "idle_frames": 0, "round": False,
+                    "format": "rgb565", "mode": mode, "strip_rows": strip_rows,
+                }
+
+                def run(argv, cwd):
+                    self.assertEqual(cwd, root)
+                    self.assertEqual(argv[:-1], [
+                        str(binary), "--width", "128", "--height", "96", *strip_args,
+                        "--frames", "2", "--verify-pixels", "--json",
+                    ])
+                    Path(argv[-1]).write_text(json.dumps(report), encoding="utf-8")
+                    return self.stdout
+
+                with (
+                    self.subTest(strip_rows=strip_rows),
+                    patch.object(gates, "HEADLESS_EXAMPLES", (("bench", "l1_benchmark", config),)),
+                    patch.object(gates, "run_command", side_effect=run) as command,
+                ):
+                    result = gates.check_headless(root, True)
+                    command.assert_called_once()
+                    self.assertEqual(result, {
+                        "examples": {"l1_benchmark": {
+                            **self.summary, "frames_executed": 2, "rendered_frames": 2,
+                            "idle_frames": 0, "round": False, "format": "rgb565",
+                            "mode": mode, "strip_rows": strip_rows,
+                        }},
+                        "errors": [],
+                    })
 
     def test_skip_build_rejects_missing_executable(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -59,5 +59,6 @@ additional per-command median.
 
 The example summary includes `format` (`rgb565` or `rgb565_swapped`), `mode`
 (`direct` or `strip`), `strip_rows` (0 in direct mode), `total_dirty_pixels`,
-and `total_replayed_pixels`. The two totals sum the compositor's per-frame
-work over the run.
+`total_replayed_pixels`, and `round` (`true` when `--round` is enabled and
+`false` otherwise). The two totals sum the compositor's per-frame work over
+the run.

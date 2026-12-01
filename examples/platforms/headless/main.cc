@@ -237,7 +237,8 @@ bool WriteJson(const Options& options, const char* app_name, const Summary& summ
            << "  \"mode\": \"" << (options.strip_rows > 0 ? "strip" : "direct") << "\",\n"
            << "  \"strip_rows\": " << options.strip_rows << ",\n"
            << "  \"total_dirty_pixels\": " << summary.total_dirty_pixels << ",\n"
-           << "  \"total_replayed_pixels\": " << summary.total_replayed_pixels << "\n"
+           << "  \"total_replayed_pixels\": " << summary.total_replayed_pixels << ",\n"
+           << "  \"round\": " << (options.round ? "true" : "false") << "\n"
            << "}\n";
     output.close();
     if (output) {

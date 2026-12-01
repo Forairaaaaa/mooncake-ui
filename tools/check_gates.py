@@ -12,7 +12,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MATRICES = ("headless", "headless-all")
-HEADLESS_EXAMPLES = (("bench", "l1_benchmark", 670), ("meters", "l3_meters", 1313))
 RENDER_MODULES = (
     "MCUI_RENDER_VECTOR", "MCUI_RENDER_EFFECTS", "MCUI_RENDER_TTF",
     "MCUI_RENDER_CODEC_QOI", "MCUI_RENDER_CODEC_PNG", "MCUI_RENDER_CODEC_JPEG",
@@ -94,6 +93,30 @@ class StackFrame:
     file: str
     function: str
     size: int
+
+
+@dataclass(frozen=True)
+class HeadlessConfig:
+    frames: int
+    width: int = 468
+    height: int = 466
+    round: bool = True
+    swapped: bool = True
+    strip_rows: int = 16
+
+    @property
+    def format(self):
+        return "rgb565_swapped" if self.swapped else "rgb565"
+
+    @property
+    def mode(self):
+        return "strip" if self.strip_rows > 0 else "direct"
+
+
+HEADLESS_EXAMPLES = (
+    ("bench", "l1_benchmark", HeadlessConfig(frames=670)),
+    ("meters", "l3_meters", HeadlessConfig(frames=1313)),
+)
 
 
 class GateError(Exception):
@@ -359,7 +382,12 @@ def test_python(root):
     return {"output": output.strip()}
 
 
-def read_headless_summary(output, report_path, expected_app):
+def headless_field_error(report, name, expected):
+    actual = repr(report[name]) if name in report else "<missing>"
+    return GateError(f"headless JSON {name} expected {expected}, found {actual}")
+
+
+def read_headless_summary(output, report_path, expected_app, config):
     markers = {field.strip() for line in output.splitlines() for field in line.split(" | ")}
     for marker in ("PIXEL_VERIFY: PASS", "RESULT: PASS"):
         if marker not in markers:
@@ -370,28 +398,44 @@ def read_headless_summary(output, report_path, expected_app):
         raise GateError(f"could not read headless JSON: {error}") from error
     if not isinstance(report, dict):
         raise GateError("expected a headless JSON object")
-    actual_app = report.get("app")
-    if actual_app != expected_app:
-        actual = repr(actual_app) if "app" in report else "<missing>"
-        raise GateError(f"headless JSON app expected {expected_app!r}, found {actual}")
-    if report.get("status") != "PASS" or report.get("pixel_verify_enabled") is not True:
-        raise GateError("headless JSON requires status PASS and pixel_verify_enabled true")
-    summary = {}
-    for name in ("rendered_frames", "idle_frames", "pixel_mismatches"):
+    expected_fields = {
+        "app": expected_app,
+        "status": "PASS",
+        "pixel_verify_enabled": True,
+        "pixel_mismatches": 0,
+        "width": config.width,
+        "height": config.height,
+        "strip_rows": config.strip_rows,
+        "round": config.round,
+        "format": config.format,
+        "mode": config.mode,
+        "frames_executed": config.frames,
+    }
+    for name, expected in expected_fields.items():
+        value = report.get(name)
+        if type(value) is not type(expected) or value != expected:
+            raise headless_field_error(report, name, repr(expected))
+    for name in ("rendered_frames", "idle_frames", "total_dirty_pixels", "total_replayed_pixels"):
         value = report.get(name)
         if type(value) is not int or value < 0:
-            raise GateError(f"headless JSON requires a non-negative integer {name}")
-        summary[name] = value
-    if summary["pixel_mismatches"] != 0:
-        raise GateError(f"headless JSON reported pixel_mismatches={summary['pixel_mismatches']}")
-    return summary
+            raise headless_field_error(report, name, "a non-negative integer")
+    accounted_frames = report["rendered_frames"] + report["idle_frames"]
+    if accounted_frames != config.frames:
+        raise GateError(f"headless JSON rendered_frames + idle_frames expected {config.frames}, "
+                        f"found {accounted_frames}")
+    if report["rendered_frames"] == 0:
+        raise headless_field_error(report, "rendered_frames", "at least 1")
+    return {name: report[name] for name in (
+        "rendered_frames", "idle_frames", "pixel_mismatches", "frames_executed",
+        "format", "mode", "strip_rows", "round",
+    )}
 
 
 def check_headless(root, skip_build):
     examples = {}
     errors = []
     with tempfile.TemporaryDirectory() as tmp:
-        for suffix, app, frames in HEADLESS_EXAMPLES:
+        for suffix, app, config in HEADLESS_EXAMPLES:
             build_dir = f"build/examples/headless-{suffix}"
             binary = root / build_dir / "mcui_example_headless"
             report = Path(tmp) / f"{app}.json"
@@ -402,12 +446,17 @@ def check_headless(root, skip_build):
                     run_command(["cmake", "--build", build_dir], root)
                 if not binary.is_file():
                     raise GateError(f"missing executable {binary}")
-                output = run_command(
-                    [str(binary), "--width", "468", "--height", "466", "--round", "--swapped",
-                     "--strip-rows", "16", "--frames", str(frames), "--verify-pixels",
-                     "--json", str(report)], root,
-                )
-                examples[app] = read_headless_summary(output, report, app)
+                argv = [str(binary), "--width", str(config.width), "--height", str(config.height)]
+                if config.round:
+                    argv.append("--round")
+                if config.swapped:
+                    argv.append("--swapped")
+                if config.strip_rows > 0:
+                    argv.extend(["--strip-rows", str(config.strip_rows)])
+                argv.extend(["--frames", str(config.frames), "--verify-pixels", "--json",
+                             str(report)])
+                output = run_command(argv, root)
+                examples[app] = read_headless_summary(output, report, app, config)
             except GateError as error:
                 errors.append(f"{app}: {error}")
     return {"examples": examples, "errors": errors}
