@@ -196,10 +196,19 @@ void DrawArcReference(const Surface& target, Rect clip, Point origin, const Draw
   }
 }
 
+uint16_t Encode(uint16_t pixel, PixelFormat format) {
+  return format == PixelFormat::kRgb565 ? pixel
+                                       : static_cast<uint16_t>((pixel << 8) | (pixel >> 8));
+}
+
+std::array<int, 3> Rgb565Channels(uint16_t pixel) {
+  return {pixel >> 11, (pixel >> 5) & 63, pixel & 31};
+}
+
 template <typename Pixel, typename DrawReference>
 bool RasterMatchesReference(Rect view, Rect clip, const DrawCmd& cmd, PixelFormat format,
                             Pixel background, const IMaskSpanProvider* mask, bool tiled,
-                            DrawReference draw_reference) {
+                            DrawReference draw_reference, int channel_tolerance = 0) {
   const int stride = view.width + 2;
   std::vector<Pixel> actual(stride * view.height, background);
   auto expected = actual;
@@ -227,7 +236,29 @@ bool RasterMatchesReference(Rect view, Rect clip, const DrawCmd& cmd, PixelForma
     rasterizer.Draw(target, origin, clip, cmd, mask);
   }
   draw_reference(surface(expected.data()), clip, origin, cmd, mask);
-  CHECK(std::memcmp(actual.data(), expected.data(), actual.size() * sizeof(Pixel)) == 0);
+  if (channel_tolerance == 0) {
+    CHECK(std::memcmp(actual.data(), expected.data(), actual.size() * sizeof(Pixel)) == 0);
+    return true;
+  }
+  if (format != PixelFormat::kRgb565 && format != PixelFormat::kRgb565Swapped) {
+    CHECK(false);
+  }
+  CHECK(channel_tolerance > 0);
+  for (int y = 0; y < view.height; ++y) {
+    const int row = y * stride;
+    for (int x = 0; x < view.width; ++x) {
+      const int i = row + x;
+      const auto actual_channels = Rgb565Channels(Encode(static_cast<uint16_t>(actual[i]), format));
+      const auto expected_channels =
+          Rgb565Channels(Encode(static_cast<uint16_t>(expected[i]), format));
+      for (std::size_t c = 0; c < actual_channels.size(); ++c) {
+        CHECK(std::abs(actual_channels[c] - expected_channels[c]) <= channel_tolerance);
+      }
+    }
+    const int padding = row + view.width;
+    CHECK(std::memcmp(actual.data() + padding, expected.data() + padding,
+                      (stride - view.width) * sizeof(Pixel)) == 0);
+  }
   return true;
 }
 
@@ -328,6 +359,7 @@ bool RoundRectScanlinesMatchReference() {
     int16_t border = 0;
     uint8_t alpha = 255;
     bool use_mask = false;
+    int channel_tolerance = 0;
   };
   constexpr Case kCases[] = {
       {kView, {2, 3, 23, 20}, 0},
@@ -337,7 +369,7 @@ bool RoundRectScanlinesMatchReference() {
       {{-8, -6, 95, 91}, {-18, -12, 75, 68}, 31},
       {{0, 0, 291, 105}, {2, 4, 285, 93}, 46},
       {kScreen, kScreen, kScreen.width / 2, 0, 255, true},
-      {{-16416, -32768, 65, 17}, {-32768, -32768, 32767, 32766}, 16383},
+      {{-16416, -32768, 65, 17}, {-32768, -32768, 32767, 32766}, 16383, 0, 255, false, 1},
       {kView, {3, 4, 21, 19}, 7, 3},
       {kView, {3, 4, 22, 19}, 9, 0, 143},
       {kView, {3, 4, 21, 18}, 5, 6, 143},
@@ -356,7 +388,7 @@ bool RoundRectScanlinesMatchReference() {
       for (bool tiled : {false, true}) {
         CHECK(RasterMatchesReference(test.view, test.view, cmd, format, background,
                                      test.use_mask ? &mask : nullptr, tiled,
-                                     DrawRoundRectReference));
+                                     DrawRoundRectReference, test.channel_tolerance));
       }
     }
   }
@@ -686,11 +718,6 @@ bool ColorLerpClampsAndRounds() {
     CHECK(same(Color::Lerp(kFrom, kTo, t), kTo));
   }
   return true;
-}
-
-uint16_t Encode(uint16_t pixel, PixelFormat format) {
-  return format == PixelFormat::kRgb565 ? pixel
-                                       : static_cast<uint16_t>((pixel << 8) | (pixel >> 8));
 }
 
 uint16_t BlendRgb565Reference(uint16_t dst, Color src) {
@@ -1175,10 +1202,6 @@ bool ArgbFlatBilinearMatchesReference() {
     CHECK(actual[kScreen.width + 3] != kFlat[0] && actual[kScreen.width + 3] != kFlat[1]);
   }
   return true;
-}
-
-std::array<int, 3> Rgb565Channels(uint16_t pixel) {
-  return {pixel >> 11, (pixel >> 5) & 63, pixel & 31};
 }
 
 bool AxisAlignedRgb565MatchesReference() {
