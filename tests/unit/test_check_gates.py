@@ -17,23 +17,48 @@ finally:
     sys.path.pop(0)
 
 
-CANVAS_SOURCE = "src/render/canvas.cc"
-CANVAS_GCC = (
-    "bool mcui::render::Canvas::BlitNineSlice(uint32_t, const mcui::render::SurfaceView&, "
+PROBE_SOURCE = "src/render/probe.cc"
+PROBE_SIGNATURE = (
+    "sample::Probe(mcui::render::ReadStream, mcui::render::ImageInfo&, mcui::render::JpegScale)"
+)
+RATCHET_SOURCE = "src/render/sample.cc"
+RATCHET_GCC = (
+    "bool sample::Canvas::Draw(uint32_t, const mcui::render::SurfaceView&, "
     "const mcui::render::Rect&, const mcui::render::NineSliceInsets&, const mcui::render::Rect&, "
     "mcui::render::SampleMode, uint32_t, mcui::render::BlendMode, uint8_t, bool)"
 )
-CANVAS_CLANG = (
-    "mcui::render::Canvas::BlitNineSlice(unsigned int, mcui::render::SurfaceView const&, "
+RATCHET_CLANG = (
+    "sample::Canvas::Draw(unsigned int, mcui::render::SurfaceView const&, "
     "mcui::render::Rect const&, mcui::render::NineSliceInsets const&, mcui::render::Rect const&, "
     "mcui::render::SampleMode, unsigned int, mcui::render::BlendMode, unsigned char, bool)"
 )
+SYNTHETIC_RATCHETS = {
+    PROBE_SOURCE: (
+        "sample::Probe",
+        ("mcui::render::ReadStream", "mcui::render::ImageInfo&", "mcui::render::JpegScale"),
+        1344,
+    ),
+    RATCHET_SOURCE: (
+        "sample::Canvas::Draw",
+        ("unsigned int", "const mcui::render::SurfaceView&", "const mcui::render::Rect&",
+         "const mcui::render::NineSliceInsets&", "const mcui::render::Rect&",
+         "mcui::render::SampleMode", "unsigned int", "mcui::render::BlendMode",
+         "unsigned char", "bool"),
+        2176,
+    ),
+    gates.TTF_SOURCE: (
+        "sample::Rasterize",
+        ("const mcui::render::TtfFont&", "mcui::render::TtfScratch", "unsigned char*", "int",
+         "const mcui::render::detail::TtfPlacement&", "unsigned short", "std::size_t&"),
+        1152,
+    ),
+}
 DIRTY_CLANG = (
     "mcui::render::DirtyTracker::Compute(mcui::render::DisplayList const&, "
     "mcui::render::DisplayList const&, mcui::render::DisplayCaps const&)"
 )
 TTF_SIGNATURE = (
-    "bool mcui::render::detail::RasterizeTtf(const mcui::render::TtfFont&, "
+    "bool sample::Rasterize(const mcui::render::TtfFont&, "
     "mcui::render::TtfScratch, uint8_t*, int, const mcui::render::detail::TtfPlacement&, "
     "uint16_t, {})"
 )
@@ -106,43 +131,47 @@ class StackDiagnosticsTest(unittest.TestCase):
             gates.StackFrame("/tmp/mooncake ui/dirty_tracker.cc", function, 64),
         ])
 
+    @patch.dict(gates.RATCHET_LIMITS, SYNTHETIC_RATCHETS, clear=True)
     def test_gcc_member_function_and_free_function_contexts(self):
         output = """
 src/render/dirty_tracker.cc: In member function 'mcui::render::DirtyResult mcui::render::DirtyTracker::Compute(const mcui::render::DisplayList&, const mcui::render::DisplayList&, const mcui::render::DisplayCaps&)':
 src/render/dirty_tracker.cc:535:1: warning: the frame size of 528 bytes is larger than 512 bytes [-Wframe-larger-than=]
-src/render/codec_jpeg.cc: In function ‘mcui::render::CodecStatus mcui::render::ProbeJpegHeader(mcui::render::ReadStream, mcui::render::ImageInfo&, mcui::render::JpegScale)’:
-src/render/codec_jpeg.cc:893:1: warning: the frame size of 1248 bytes is larger than 1024 bytes [-Wframe-larger-than=]
-"""
-        dirty, jpeg = gates.parse_stack_frames(output)
+""" + (
+            f"{PROBE_SOURCE}: In function ‘mcui::render::CodecStatus {PROBE_SIGNATURE}’:\n"
+            f"{PROBE_SOURCE}:893:1: warning: the frame size of 1248 bytes is larger than "
+            "1024 bytes [-Wframe-larger-than=]"
+        )
+        dirty, probe = gates.parse_stack_frames(output)
         self.assertEqual((dirty.file, dirty.size), (gates.DIRTY_SOURCE, 528))
-        self.assertEqual((jpeg.file, jpeg.size), ("src/render/codec_jpeg.cc", 1248))
+        self.assertEqual((probe.file, probe.size), (PROBE_SOURCE, 1248))
         self.assertTrue(gates.stack_exceeded(dirty.file, dirty, 1024, 512))
-        self.assertFalse(gates.stack_exceeded(jpeg.file, jpeg, 1024, 512))
+        self.assertFalse(gates.stack_exceeded(probe.file, probe, 1024, 512))
 
+    @patch.dict(gates.RATCHET_LIMITS, SYNTHETIC_RATCHETS, clear=True)
     def test_gcc_constructor_does_not_inherit_adjacent_ratchet(self):
         output = """
-../gcc-probe.cc: In member function 'void mcui::render::Canvas::BlitNineSlice(int)':
+../gcc-probe.cc: In member function 'void sample::Canvas::Draw(int)':
 ../gcc-probe.cc:4:60: warning: the frame size of 1504 bytes is larger than 0 bytes [-Wframe-larger-than=]
- void Canvas::BlitNineSlice(int) { char p[1500]; escape(p); }
+ void Canvas::Draw(int) { char p[1500]; escape(p); }
                                                             ^
-../gcc-probe.cc: In constructor 'mcui::render::Canvas::Canvas()':
+../gcc-probe.cc: In constructor 'sample::Canvas::Canvas()':
 ../gcc-probe.cc:5:45: warning: the frame size of 1408 bytes is larger than 0 bytes [-Wframe-larger-than=]
  Canvas::Canvas() { char p[1400]; escape(p); }
                                              ^
 """
         method, constructor = gates.parse_stack_frames(output)
         self.assertEqual((method.function, method.size),
-                         ("void mcui::render::Canvas::BlitNineSlice(int)", 1504))
+                         ("void sample::Canvas::Draw(int)", 1504))
         self.assertEqual((constructor.function, constructor.size),
-                         ("mcui::render::Canvas::Canvas()", 1408))
+                         ("sample::Canvas::Canvas()", 1408))
 
-        output = output.replace("../gcc-probe.cc", CANVAS_SOURCE).replace(
-            method.function, CANVAS_GCC
+        output = output.replace("../gcc-probe.cc", RATCHET_SOURCE).replace(
+            method.function, RATCHET_GCC
         )
         method, constructor = gates.parse_stack_frames(output)
-        self.assertEqual(gates.stack_limit(CANVAS_SOURCE, method, 1024, 512), 2176)
-        self.assertFalse(gates.stack_exceeded(CANVAS_SOURCE, method, 1024, 512))
-        self.assertTrue(gates.stack_exceeded(CANVAS_SOURCE, constructor, 1024, 512))
+        self.assertEqual(gates.stack_limit(RATCHET_SOURCE, method, 1024, 512), 2176)
+        self.assertFalse(gates.stack_exceeded(RATCHET_SOURCE, method, 1024, 512))
+        self.assertTrue(gates.stack_exceeded(RATCHET_SOURCE, constructor, 1024, 512))
 
     def test_gcc_named_contexts(self):
         headings = (
@@ -171,14 +200,14 @@ src/render/codec_jpeg.cc:893:1: warning: the frame size of 1248 bytes is larger 
         ):
             with self.subTest(boundary=boundary), self.assertRaises(gates.GateError):
                 gates.parse_stack_frames(
-                    f"probe.cc: In member function '{CANVAS_GCC}':\n{boundary}\n"
+                    f"probe.cc: In member function '{RATCHET_GCC}':\n{boundary}\n"
                     "probe.cc:10:1: warning: the frame size of 1408 bytes is larger than 0 bytes"
                 )
 
     def test_gcc_frame_does_not_reuse_consumed_context(self):
         with self.assertRaises(gates.GateError):
             gates.parse_stack_frames(
-                f"probe.cc: In member function '{CANVAS_GCC}':\n"
+                f"probe.cc: In member function '{RATCHET_GCC}':\n"
                 "probe.cc:10:1: warning: the frame size of 1504 bytes is larger than 0 bytes\n"
                 "probe.cc:20:1: warning: the frame size of 1408 bytes is larger than 0 bytes"
             )
@@ -191,6 +220,7 @@ src/render/codec_jpeg.cc:893:1: warning: the frame size of 1248 bytes is larger 
             )
 
 
+@patch.dict(gates.RATCHET_LIMITS, SYNTHETIC_RATCHETS, clear=True)
 class StackThresholdsTest(unittest.TestCase):
     def check_boundary(self, source, function, limit, global_limit=1024, dirty_limit=512,
                        size_type=None):
@@ -216,19 +246,9 @@ class StackThresholdsTest(unittest.TestCase):
 
     def test_exact_ratchet_signatures_have_their_limits(self):
         cases = (
-            (CANVAS_SOURCE, CANVAS_CLANG, 2176),
-            (CANVAS_SOURCE, CANVAS_GCC, 2176),
-            ("src/kit/number_flow.cc",
-             "mcui::kit::PageBuilder::NumberFlow(mcui::kit::NumberFlowProps const&)",
-             1536),
-            ("src/render/codec_jpeg.cc",
-             "mcui::render::ProbeJpegHeader(mcui::render::ReadStream, mcui::render::ImageInfo&, "
-             "mcui::render::JpegScale)",
-             1344),
-            ("src/render/codec_gif.cc",
-             "mcui::render::GifDecoder::Open(mcui::render::ReadStream, mcui::render::CodecScratch, "
-             "mcui::render::GifInfo&)",
-             1280),
+            (PROBE_SOURCE, PROBE_SIGNATURE, 1344),
+            (RATCHET_SOURCE, RATCHET_CLANG, 2176),
+            (RATCHET_SOURCE, RATCHET_GCC, 2176),
             (gates.TTF_SOURCE, TTF_SIGNATURE.format("std::size_t&"), 1152),
         )
         for source, function, limit in cases:
@@ -237,26 +257,24 @@ class StackThresholdsTest(unittest.TestCase):
             self.check_boundary(source, function, 4096, global_limit=4096, size_type=size_type)
             self.check_boundary(source, function + "::$_0::operator()()", 1024)
             self.check_boundary("src/core/gesture.cc", function, 1024)
-        self.check_boundary(
-            "src/render/codec_jpeg.cc", "mcui::render::ProbeJpegHeader(unsigned char const*)",
-            1024,
-        )
 
     def test_ratchet_rejects_wrong_namespace(self):
-        wrong_function = CANVAS_CLANG.replace("mcui::render::Canvas", "mcui::kit::Canvas")
-        self.check_boundary(CANVAS_SOURCE, wrong_function, 1024)
+        wrong_function = RATCHET_CLANG.replace("sample::Canvas", "other::Canvas")
+        self.check_boundary(RATCHET_SOURCE, wrong_function, 1024)
 
     def test_ratchet_rejects_same_name_overload(self):
-        self.check_boundary(CANVAS_SOURCE, "mcui::render::Canvas::BlitNineSlice(int)", 1024)
-        self.check_boundary(CANVAS_SOURCE, CANVAS_GCC.replace("uint8_t", "int"), 1024)
+        self.check_boundary(PROBE_SOURCE, "sample::Probe(unsigned char const*)", 1024)
+        self.check_boundary(RATCHET_SOURCE, "sample::Canvas::Draw(int)", 1024)
+        self.check_boundary(RATCHET_SOURCE, RATCHET_GCC.replace("uint8_t", "int"), 1024)
 
     def test_ratchet_rejects_definition_in_header(self):
-        frame = gates.StackFrame("include/mooncake_ui/render/canvas.h", CANVAS_GCC, 1504)
-        self.assertEqual(gates.stack_limit(CANVAS_SOURCE, frame, 1024, 512), 1024)
-        self.assertTrue(gates.stack_exceeded(CANVAS_SOURCE, frame, 1024, 512))
+        frame = gates.StackFrame("include/mooncake_ui/render/sample.h", RATCHET_GCC, 1504)
+        self.assertEqual(gates.stack_limit(RATCHET_SOURCE, frame, 1024, 512), 1024)
+        self.assertTrue(gates.stack_exceeded(RATCHET_SOURCE, frame, 1024, 512))
 
 
 class TargetSizeTypeTest(unittest.TestCase):
+    @patch.dict(gates.RATCHET_LIMITS, SYNTHETIC_RATCHETS, clear=True)
     def test_ttf_ratchet_distinguishes_32_bit_and_lp64_overloads(self):
         for size_type, other in (("unsigned int", "unsigned long"),
                                  ("unsigned long", "unsigned int")):

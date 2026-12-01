@@ -164,6 +164,28 @@ bool MatchesDirectAndStrip() {
   return true;
 }
 
+bool RasterizedGlyphMatchesBaseline() {
+  TtfFont font;
+  CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 1));
+  Fixture<1> f;
+  alignas(std::max_align_t) uint8_t scratch[4096]{};
+  f.rasterizer.SetTtfCache(&f.cache, {scratch, sizeof(scratch)});
+  CHECK(f.canvas.TextTtf(1, {4, 0}, "A", font, 20, kInk));
+  CHECK(f.rasterizer.PrepareFrame(f.list, kScreen) == RenderStatus::kOk);
+  CHECK(f.slots[0].occupied && f.slots[0].width == 11 && f.slots[0].height == 13);
+  const auto peak = f.rasterizer.LastTtfScratchPeakBytes();
+  CHECK(peak > 0);
+  if constexpr (sizeof(void*) == 8 && alignof(std::max_align_t) == 8) {
+    CHECK(peak == 1288);
+  }
+  uint64_t hash = 14695981039346656037ull;
+  for (const auto pixel : f.atlas) {
+    hash = (hash ^ pixel) * 1099511628211ull;
+  }
+  CHECK(hash == 0x49a73ed561eb5309ull);
+  return true;
+}
+
 bool Rgb565TtfMatchesScalarBlend() {
   constexpr Rect kTarget{6, 6, 18, 19};
   constexpr Rect kCommandClip{10, 9, 12, 15};
@@ -996,7 +1018,8 @@ bool ExportsGlyphPath() {
 
 bool RunTests() {
   return LoadsAndMeasuresFonts() && ConvertsEmToPixelHeight() && MatchesDirectAndStrip() &&
-         Rgb565TtfMatchesScalarBlend() && SrcLeavesUncoveredPixels() &&
+         RasterizedGlyphMatchesBaseline() && Rgb565TtfMatchesScalarBlend() &&
+         SrcLeavesUncoveredPixels() &&
          PreflightFailureAndRetry() && ValidatesGlyphsLazily() &&
          ValidatesCompositeInstructionTail() && ValidatesCompositeDepthBoundary() &&
          ValidatesCompositePointBudgetBoundary() &&

@@ -4802,6 +4802,165 @@ bool NumberFlowFormattingAndNonFinite() {
   return true;
 }
 
+bool NumberFlowImmediateRevealMatchesBaseline() {
+  constexpr Rect kViewport{0, 0, 60, 32};
+  constexpr WidgetId kScroll = 100;
+  constexpr WidgetId kFlow = 101;
+  constexpr WidgetId kButton = 102;
+  struct ExpectedFrame {
+    double value;
+    int width;
+    int offset;
+    uint8_t precision = 0;
+    bool animating = true;
+  };
+  constexpr ExpectedFrame kFrames[] = {
+      {1, 10, 0, 0, false}, {123456789, 44, 16}, {123456789, 75, 47}, {1, 79, 51},
+      {1, 74, 46}, {1, 72, 44}, {1, 66, 38}, {1, 41, 13}, {1, 21, 0}, {1, 13, 0},
+      {1, 10, 0}, {std::numeric_limits<double>::infinity(), 22, 0, 0, false},
+      {1, 80, 52, 6, false},
+  };
+  for (const bool use_store : {false, true}) {
+    FrameStorage frame;
+    FocusManager focus;
+    NumberFlowState flow;
+    KitStateStore store;
+    int last_offset = 0;
+    for (const auto& expected : kFrames) {
+      frame.hits.Clear();
+      frame.list.Clear();
+      const auto* scroll = frame.state.Find(kScroll);
+      const float offset_before = scroll == nullptr ? 0 : scroll->scroll.offset;
+      PageBuilder page({.canvas = &frame.canvas, .viewport = kViewport, .state_store = &frame.state,
+                        .next_hits = &frame.hits, .focus = &focus, .dt_ms = 80,
+                        .kit_state = use_store ? &store : nullptr});
+      std::array<NumberFlowResult, 2> passes{};
+      int count = 0;
+      page.ScrollView({.id = kScroll, .axis = Axis::kHorizontal, .gap = 0,
+                       .show_scrollbar = false, .immediate_focus_reveal = true}, [&] {
+        const auto result = page.NumberFlow({.id = kFlow, .value = expected.value,
+                                             .precision = expected.precision,
+                                             .state = use_store ? nullptr : &flow,
+                                             .motion = MotionMode::kEnabled});
+        if (count < static_cast<int>(passes.size())) {
+          passes[count] = result;
+        }
+        ++count;
+        page.Button({.id = kButton, .label = "OK", .width = 32, .height = 26});
+      });
+      const float offset_after = frame.state.Find(kScroll)->scroll.offset;
+      CHECK(offset_before == last_offset && offset_after == expected.offset);
+      const auto* hit = frame.hits.FindById(kButton);
+      CHECK(hit != nullptr && SameRect(hit->bounds, {
+          static_cast<int16_t>(expected.width - expected.offset), 0, 32, 26}));
+      CHECK(kViewport.Contains(hit->bounds));
+      if (&expected == kFrames) {
+        CHECK(count == 1 && focus.SetFocus(kButton, frame.hits));
+      } else {
+        CHECK(count == 2);
+        CHECK(passes[0].rect.width == passes[1].rect.width &&
+              passes[0].rect.height == passes[1].rect.height);
+        CHECK(passes[0].rect.x - passes[1].rect.x == offset_after - offset_before &&
+              passes[0].rect.y == passes[1].rect.y);
+      }
+      for (int i = 0; i < count; ++i) {
+        const auto offset = i == 0 ? last_offset : expected.offset;
+        CHECK(SameRect(passes[i].rect, {static_cast<int16_t>(-offset), 0,
+                                       static_cast<int16_t>(expected.width), 18}));
+        CHECK(passes[i].animating == expected.animating);
+      }
+      last_offset = expected.offset;
+    }
+  }
+  return true;
+}
+
+struct ValueRewritingState {
+  NumberFlowProps* props = nullptr;
+  ~ValueRewritingState() {
+    if (props != nullptr) {
+      props->value = 12345;
+    }
+  }
+};
+
+bool NumberFlowReadsPropsAfterReplacingState() {
+  constexpr KitStateOps kRewriteOps{
+      .type_tag = HashId("test::ValueRewritingState"),
+      .size = sizeof(ValueRewritingState),
+      .alignment = alignof(ValueRewritingState),
+      .construct = [](void* mem) { new (mem) ValueRewritingState{}; },
+      .destroy = [](void* mem) { static_cast<ValueRewritingState*>(mem)->~ValueRewritingState(); },
+  };
+  FrameStorage frame;
+  KitStateStore store;
+  NumberFlowProps props{.id = kFlowTestId, .value = 1};
+  auto* previous = store.GetOrCreate<ValueRewritingState>(props.id, kRewriteOps);
+  CHECK(previous != nullptr);
+  previous->props = &props;
+  PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen, .kit_state = &store});
+  NumberFlowResult result{};
+  page.HStack({}, [&] { result = page.NumberFlow(props); });
+  const auto* state = store.FindNumberFlow(props.id);
+  CHECK(state != nullptr && state->last_value == 12345 && state->active_int_digits == 5);
+  CHECK(frame.list.Count() == 5);
+  for (std::size_t i = 0; i < frame.list.Count(); ++i) {
+    const auto& text = frame.list.Data()[i].payload.text;
+    CHECK(text.text_len == 1 && text.text[0] == "12345"[i]);
+  }
+  const auto& last = frame.list.Data()[4].bounds;
+  CHECK(last.x + last.width <= result.rect.x + result.rect.width);
+  return true;
+}
+
+bool NumberFlowSnapshotMatchesMotionDisabledStore() {
+  FrameStorage snapshot;
+  FrameStorage retained;
+  KitStateStore store;
+  NumberFlowProps props{.id = kFlowTestId,
+                        .precision = 2,
+                        .min_integer_digits = 5,
+                        .show_plus_sign = true,
+                        .thousands_separator = true,
+                        .prefix = "P",
+                        .suffix = "S",
+                        .role = TextRole::kBody,
+                        .color_override = {88, 155, 215, 171},
+                        .use_color_override = true,
+                        .width = 105};
+  for (const auto align : {TextAlign::kLeft, TextAlign::kCenter, TextAlign::kRight}) {
+    props.align = align;
+    for (const auto value : {-1234.56, 9.1, -0.0, std::numeric_limits<double>::infinity()}) {
+      props.value = value;
+      props.motion = MotionMode::kEnabled;
+      const auto actual = DrawFlow(snapshot, props, 16);
+      retained.list.Clear();
+      PageBuilder page({.canvas = &retained.canvas, .viewport = kScreen, .dt_ms = 16,
+                        .kit_state = &store});
+      props.motion = MotionMode::kDisabled;
+      const auto expected = page.NumberFlow(props);
+      CHECK(!actual.animating && !expected.animating && SameRect(actual.rect, expected.rect));
+      CHECK(snapshot.list.Count() == retained.list.Count() && snapshot.list.Count() > 0);
+      for (std::size_t i = 0; i < snapshot.list.Count(); ++i) {
+        const auto& cmd = snapshot.commands[i];
+        const auto& other = retained.commands[i];
+        CHECK(cmd.id == other.id && DrawCmdContentEquals(cmd, other));
+      }
+
+      std::vector<uint32_t> pixels(kScreen.Area()), reference(kScreen.Area());
+      const auto target = Surface::FromArgb8888(pixels.data(), kScreen.width, kScreen.height,
+                                                kScreen.width);
+      const auto other = Surface::FromArgb8888(reference.data(), kScreen.width, kScreen.height,
+                                               kScreen.width);
+      SoftwareRasterizer rasterizer;
+      CHECK(RenderToSurface(rasterizer, target, snapshot.list) == RenderStatus::kOk);
+      CHECK(RenderToSurface(rasterizer, other, retained.list) == RenderStatus::kOk);
+      CHECK(pixels == reference);
+    }
+  }
+  return true;
+}
+
 bool NumberFlowStaggerAndDigitTransitions() {
   FrameStorage frame;
   NumberFlowState state;
@@ -5178,7 +5337,10 @@ bool RunTests() {
          RollerTapCoastAndDiscreteTargets() &&
          RollerDragPrecisionAndCancellation() && RollerWrapsAndRebases() &&
          RollerScrollOwnershipAndClipping() && KitWidgetStatePriorityAndStyles() &&
-         NumberFlowFormattingAndNonFinite() && NumberFlowStaggerAndDigitTransitions() &&
+         NumberFlowFormattingAndNonFinite() && NumberFlowImmediateRevealMatchesBaseline() &&
+         NumberFlowSnapshotMatchesMotionDisabledStore() &&
+         NumberFlowReadsPropsAfterReplacingState() &&
+         NumberFlowStaggerAndDigitTransitions() &&
          NumberFlowRollCrossfadeCanBeDisabled() &&
          NumberFlowRetargetKeepsSuffixAndFadeContinuous() &&
          NumberFlowShrinkingKeepsTrailingTextAndMovesSignSmoothly() &&

@@ -379,6 +379,72 @@ bool RecordsSubSurfaceAndNineSliceAtomically() {
   return true;
 }
 
+bool NineSliceCommandsAndFailureAtomicity() {
+  const uint16_t pixels[10 * 9]{};
+  const auto source = SurfaceView::FromRgb565(pixels, 10, 9, 10);
+  constexpr Rect kDestination{10, 12, 20, 15};
+  constexpr uint32_t kBaseId = 100;
+  DrawCmd storage[10]{};
+  int32_t index[16]{};
+  for (const auto failure : {0, 1, 2}) {
+    DisplayList list(storage, failure == 1 ? 9 : 10, index, std::size(index));
+    Canvas canvas(list, kViewport);
+    CHECK(canvas.FillRect(failure == 2 ? 108 : 7, {0, 0, 5, 5}, Color::FromHex(0xff8888)));
+    std::array<std::byte, sizeof(storage)> before;
+    std::memcpy(before.data(), storage, sizeof(storage));
+    if (failure == 0) {
+      CHECK(canvas.PushTransform(Matrix2D::Scale(0, 1)));
+    }
+    CHECK(!canvas.BlitNineSlice(kBaseId, source, kSource, kInsets, kDestination));
+    CHECK(list.Count() == 1 && std::memcmp(before.data(), storage, sizeof(storage)) == 0);
+    CHECK(list.FindById(storage[0].id) == &storage[0] && list.FindById(kBaseId) == nullptr);
+  }
+
+  DisplayList list(storage, std::size(storage), index, std::size(index));
+  Canvas canvas(list, kViewport);
+  canvas.SetLayer(3);
+  CHECK(canvas.BlitNineSlice(kBaseId, source, kSource, kInsets, kDestination,
+                             SampleMode::kNearest, 25, BlendMode::kSrc, 255, true));
+  constexpr int16_t kSourceX[]{1, 4, 7, 9};
+  constexpr int16_t kSourceY[]{1, 3, 5, 8};
+  constexpr int16_t kDestX[]{10, 13, 28, 30};
+  constexpr int16_t kDestY[]{12, 14, 24, 27};
+  CHECK(list.Count() == 9);
+  for (uint32_t cell = 0; cell < list.Count(); ++cell) {
+    const auto col = cell % 3;
+    const auto row = cell / 3;
+    const auto src_w = static_cast<int16_t>(kSourceX[col + 1] - kSourceX[col]);
+    const auto src_h = static_cast<int16_t>(kSourceY[row + 1] - kSourceY[row]);
+    const auto dst_w = static_cast<int16_t>(kDestX[col + 1] - kDestX[col]);
+    const auto dst_h = static_cast<int16_t>(kDestY[row + 1] - kDestY[row]);
+    const auto src = SurfaceView::FromRgb565(pixels + 10 * kSourceY[row] + kSourceX[col],
+                                             src_w, src_h, 10);
+    const Matrix2D transform{.a = static_cast<float>(dst_w) / src_w,
+                             .d = static_cast<float>(dst_h) / src_h,
+                             .tx = static_cast<float>(kDestX[col]),
+                             .ty = static_cast<float>(kDestY[row])};
+    const DrawCmd expected{
+        .id = kBaseId + cell,
+        .z_layer = 3,
+        .type = CmdType::kBlitSurface,
+        .opaque = src_w == dst_w && src_h == dst_h,
+        .bounds = {kDestX[col], kDestY[row], dst_w, dst_h},
+        .clip = kViewport,
+        .color = Color::FromHex(0xffffff),
+        .payload = {.blit_surface = {src, transform, SampleMode::kNearest, 255, EdgeMode::kClamp}},
+        .content_version = 25,
+        .blend_mode = BlendMode::kSrc,
+        .dither = true,
+    };
+    const auto& cmd = storage[cell];
+    CHECK(cmd.id == expected.id && list.FindById(cmd.id) == &cmd);
+    CHECK(DrawCmdContentEquals(cmd, expected));
+    CHECK(cmd.dirty_hint.x == 0 && cmd.dirty_hint.y == 0 && cmd.dirty_hint.width == 0 &&
+          cmd.dirty_hint.height == 0 && cmd.alpha_mask == nullptr);
+  }
+  return true;
+}
+
 bool SameBounds(const Rect& a, const Rect& b) {
   return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
 }
@@ -722,6 +788,7 @@ bool RunTests() {
   return ChecksSizesAlignmentAndDomains() && UsesFixedArenaWithTransactionalCopies() &&
          PreservesObjectsAcrossEachAllocationFailure() && PublishesSurfaceVersionOnlyOnSuccess() &&
          GeneratesStableIdsAndDiagnosesPushes() && RecordsSubSurfaceAndNineSliceAtomically() &&
+         NineSliceCommandsAndFailureAtomicity() &&
          TransformsSurfaceDrawing() && TranslatesBasicDrawingAndKeepsClearInDeviceCoordinates() &&
          RestoresTransformsAcrossClipScopes() && MaskedZeroOpacityNineSliceRecordsNothing() &&
          ClampsBilinearSamplesWithinEachCell() &&

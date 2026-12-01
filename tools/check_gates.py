@@ -26,35 +26,8 @@ DIRTY_SIGNATURE = (
     ("const mcui::render::DisplayList&", "const mcui::render::DisplayList&",
      "const mcui::render::DisplayCaps&"),
 )
-RATCHET_LIMITS = {
-    "src/render/canvas.cc": (
-        "mcui::render::Canvas::BlitNineSlice",
-        ("unsigned int", "const mcui::render::SurfaceView&", "const mcui::render::Rect&",
-         "const mcui::render::NineSliceInsets&", "const mcui::render::Rect&",
-         "mcui::render::SampleMode", "unsigned int", "mcui::render::BlendMode",
-         "unsigned char", "bool"),
-        2176,
-    ),
-    "src/kit/number_flow.cc": (
-        "mcui::kit::PageBuilder::NumberFlow", ("const mcui::kit::NumberFlowProps&",), 1536,
-    ),
-    "src/render/codec_jpeg.cc": (
-        "mcui::render::ProbeJpegHeader",
-        ("mcui::render::ReadStream", "mcui::render::ImageInfo&", "mcui::render::JpegScale"),
-        1344,
-    ),
-    "src/render/codec_gif.cc": (
-        "mcui::render::GifDecoder::Open",
-        ("mcui::render::ReadStream", "mcui::render::CodecScratch", "mcui::render::GifInfo&"),
-        1280,
-    ),
-    TTF_SOURCE: (
-        "mcui::render::detail::RasterizeTtf",
-        ("const mcui::render::TtfFont&", "mcui::render::TtfScratch", "unsigned char*", "int",
-         "const mcui::render::detail::TtfPlacement&", "unsigned short", "std::size_t&"),
-        1152,
-    ),
-}
+RATCHET_LIMITS = {}
+
 
 TYPE_ALIASES = {
     "uint8_t": "unsigned char", "uint16_t": "unsigned short", "uint32_t": "unsigned int",

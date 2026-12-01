@@ -747,6 +747,40 @@ bool JpegHeaderErrors() {
   return true;
 }
 
+bool JpegHeaderConsumesFrameBeforeValidation() {
+  for (const int components : {2, 4, 200}) {
+    for (const int length_delta : {-1, 0, 1}) {
+      const int payload = 6 + 3 * components + length_delta;
+      const int length = payload + 2;
+      std::vector<uint8_t> jpeg{0xff, 0xd8, 0xff, 0xc0, static_cast<uint8_t>(length >> 8),
+                                static_cast<uint8_t>(length), 8, 0, 8, 0, 6,
+                                static_cast<uint8_t>(components)};
+      jpeg.resize(6 + payload);
+      const auto expected =
+          length_delta == 0 ? CodecStatus::kUnsupportedFormat : CodecStatus::kInvalidData;
+      ImageInfo info = kSentinelInfo;
+      CHECK(ProbeJpegHeader(jpeg.data(), jpeg.size(), info) == expected);
+      CHECK(SameImageInfo(info, kSentinelInfo));
+      for (const std::size_t chunk : {1, 3, 256}) {
+        Input input{jpeg.data(), jpeg.size(), chunk};
+        CHECK(ProbeJpegHeader(input.Stream(), info) == expected);
+        CHECK(SameImageInfo(info, kSentinelInfo));
+        CHECK(input.pos == jpeg.size() && input.seeks == 0);
+
+        input = Input{jpeg.data(), jpeg.size() - 1, chunk};
+        CHECK(ProbeJpegHeader(input.Stream(), info) == CodecStatus::kInvalidData);
+        CHECK(SameImageInfo(info, kSentinelInfo) && input.pos == jpeg.size() - 1);
+
+        input = Input{.data = jpeg.data(), .size = jpeg.size(), .chunk = chunk,
+                      .fault = jpeg.size() - 1};
+        CHECK(ProbeJpegHeader(input.Stream(), info) == CodecStatus::kIoError);
+        CHECK(SameImageInfo(info, kSentinelInfo) && input.pos == jpeg.size() - 1);
+      }
+    }
+  }
+  return true;
+}
+
 bool JpegHeaderVsStrictProbe() {
   const auto truncated = std::span(kTestJpeg).first(sizeof(kTestJpeg) - 3);
   auto bad = std::to_array(kTestJpeg);
@@ -930,6 +964,66 @@ bool GifFrames() {
       CHECK(decoder.DecodeNextFrame(frame) == GifStepStatus::kEndOfStream && input.seeks == 0);
     }
   }
+  return true;
+}
+
+bool GifOpenHeaderWithVaryingScratch() {
+  constexpr std::size_t kHeaderSize = 25;
+  const auto required = GifDecoderScratchBytes(kGifWidth);
+  std::vector<uint8_t> storage(required);
+  const GifInfo sentinel{21, 17, {2, 3, 5, 7}, false, true};
+  const GifInfo expected{kGifWidth, kGifHeight, kGifColors[1], true, true};
+  const auto same_info = [](const GifInfo& a, const GifInfo& b) {
+    return a.width == b.width && a.height == b.height &&
+           a.has_global_palette == b.has_global_palette &&
+           a.has_background_color == b.has_background_color &&
+           a.background_color.r == b.background_color.r &&
+           a.background_color.g == b.background_color.g &&
+           a.background_color.b == b.background_color.b &&
+           a.background_color.a == b.background_color.a;
+  };
+  auto invalid = std::to_array(kTestGif);
+  invalid[11] = 4;
+  for (const std::size_t chunk : {1, 3, 256}) {
+    for (const auto size : {std::size_t{0}, std::size_t{16}, required - 1, required}) {
+      const CodecScratch scratch{size == 0 ? nullptr : storage.data(), size};
+      GifDecoder decoder;
+      auto info = sentinel;
+      Input input{kTestGif, sizeof(kTestGif), chunk};
+      CHECK(decoder.Open(input.Stream(), scratch, info) ==
+            (size == required ? CodecStatus::kOk : CodecStatus::kScratchExhausted));
+      CHECK(input.pos == kHeaderSize && decoder.IsOpen() == (size == required));
+      CHECK(same_info(info, expected) && !decoder.IsFailed());
+      if (size == required) {
+        CHECK(same_info(decoder.Info(), expected));
+      }
+
+      info = sentinel;
+      input = Input{invalid.data(), invalid.size(), chunk};
+      CHECK(decoder.Open(input.Stream(), scratch, info) == CodecStatus::kInvalidData);
+      CHECK(input.pos == kHeaderSize && !decoder.IsOpen() && same_info(info, sentinel));
+
+      input = Input{invalid.data(), kHeaderSize - 1, chunk};
+      CHECK(decoder.Open(input.Stream(), scratch, info) == CodecStatus::kInvalidData);
+      CHECK(input.pos == kHeaderSize - 1 && !decoder.IsOpen() && same_info(info, sentinel));
+
+      input = Input{.data = invalid.data(), .size = invalid.size(), .chunk = chunk,
+                    .fault = kHeaderSize - 1};
+      CHECK(decoder.Open(input.Stream(), scratch, info) == CodecStatus::kIoError);
+      CHECK(input.pos == kHeaderSize - 1 && !decoder.IsOpen() && same_info(info, sentinel));
+    }
+  }
+
+  std::vector<uint8_t> large_palette{'G', 'I', 'F', '8', '9', 'a', 6, 0, 8, 0, 0x87, 85, 0};
+  large_palette.resize(13 + 256 * 3);
+  const uint8_t rgb[]{37, 91, 143};
+  std::copy(std::begin(rgb), std::end(rgb), large_palette.begin() + 13 + 85 * 3);
+  GifDecoder decoder;
+  auto info = sentinel;
+  Input input{large_palette.data(), large_palette.size(), 256};
+  CHECK(decoder.Open(input.Stream(), {}, info) == CodecStatus::kScratchExhausted);
+  CHECK(input.pos == large_palette.size() && !decoder.IsOpen());
+  CHECK(same_info(info, {6, 8, {37, 91, 143}, true, true}));
   return true;
 }
 
@@ -1160,12 +1254,14 @@ bool RunTests() {
 #endif
 #if MCUI_RENDER_CODEC_JPEG
   if (!Jpeg() || !JpegReadStream() || !JpegHeaderMetadata() || !JpegHeaderDecode() ||
-      !JpegHeaderErrors() || !JpegHeaderVsStrictProbe()) {
+      !JpegHeaderErrors() || !JpegHeaderConsumesFrameBeforeValidation() ||
+      !JpegHeaderVsStrictProbe()) {
     return false;
   }
 #endif
 #if MCUI_RENDER_CODEC_GIF
-  if (!GifFrames() || !GifErrors() || !GifPlayerAndCompositor()) {
+  if (!GifFrames() || !GifOpenHeaderWithVaryingScratch() || !GifErrors() ||
+      !GifPlayerAndCompositor()) {
     return false;
   }
 #endif

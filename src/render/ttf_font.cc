@@ -974,13 +974,25 @@ bool RasterizeTtf(const TtfFont& font, TtfScratch scratch, uint8_t* pixels, int 
     return false;
   }
   ScratchArena arena{scratch};
-  const auto info = TtfAccess::Info(font, &arena);
-  const float scale = stbtt_ScaleForPixelHeight(&info, size_px_x4 * 0.25f);
-  for (int y = 0; y < placement.height; ++y) {
-    std::memset(pixels + y * static_cast<std::size_t>(stride), 0, placement.width);
+  stbtt_vertex* vertices;
+  int vertex_count;
+  int left, top;
+  float scale;
+  {
+    const auto info = TtfAccess::Info(font, &arena);
+    scale = stbtt_ScaleForPixelHeight(&info, size_px_x4 * 0.25f);
+    for (int y = 0; y < placement.height; ++y) {
+      std::memset(pixels + y * static_cast<std::size_t>(stride), 0, placement.width);
+    }
+    vertex_count = stbtt_GetGlyphShape(&info, placement.glyph, &vertices);
+    stbtt_GetGlyphBitmapBox(&info, placement.glyph, scale, scale, &left, &top, nullptr, nullptr);
   }
-  stbtt_MakeGlyphBitmap(&info, pixels, placement.width, placement.height, stride, scale, scale,
-                        placement.glyph);
+  stbtt__bitmap bitmap{placement.width, placement.height, stride, pixels};
+  if (bitmap.w && bitmap.h) {
+    stbtt_Rasterize(&bitmap, 0.35f, vertices, vertex_count, scale, scale, 0.0f, 0.0f,
+                    left, top, 1, &arena);
+  }
+  StbRelease(vertices, &arena);
   peak = std::max(peak, arena.peak);
   return !arena.exhausted;
 }

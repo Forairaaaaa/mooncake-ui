@@ -40,7 +40,31 @@ struct GifHeader {
 
 int ReadLittle16(const uint8_t* bytes) { return bytes[0] | (int{bytes[1]} << 8); }
 
-CodecStatus ReadHeader(detail::BufferedStreamReader& reader, GifHeader& header) {
+bool ReadBackground(detail::BufferedStreamReader& reader, std::size_t length, int index,
+                    Color& color) {
+  const auto offset = static_cast<std::size_t>(index) * 3;
+  if (offset >= length) {
+    return reader.Skip(length);
+  }
+  uint8_t rgb[3];
+  std::size_t consumed = 0;
+  while (consumed < offset + sizeof(rgb)) {
+    const auto part = reader.Take(length - consumed);
+    if (part.empty()) {
+      return false;
+    }
+    const auto first = std::max(offset, consumed);
+    const auto last = std::min(offset + sizeof(rgb), consumed + part.size());
+    if (first < last) {
+      std::memcpy(rgb + (first - offset), part.data() + (first - consumed), last - first);
+    }
+    consumed += part.size();
+  }
+  color = {rgb[0], rgb[1], rgb[2], 255};
+  return reader.Skip(length - consumed);
+}
+
+CodecStatus ReadHeader(detail::BufferedStreamReader& reader, GifInfo& info, GifPalette* palette) {
   uint8_t bytes[13];
   if (!reader.Read(bytes)) {
     return reader.Error();
@@ -56,30 +80,41 @@ CodecStatus ReadHeader(detail::BufferedStreamReader& reader, GifHeader& header) 
   if (width > INT16_MAX || height > INT16_MAX) {
     return CodecStatus::kUnsupportedFormat;
   }
-  header.info.width = static_cast<int16_t>(width);
-  header.info.height = static_cast<int16_t>(height);
+  info.width = static_cast<int16_t>(width);
+  info.height = static_cast<int16_t>(height);
   if ((bytes[10] & 0x80) != 0) {
-    if (!header.palette.Read(reader, bytes[10])) {
+    const int size = 2 << (bytes[10] & 7);
+    const int background = bytes[11];
+    const bool read = palette != nullptr ? palette->Read(reader, bytes[10])
+                                         : ReadBackground(reader, size * 3, background,
+                                                          info.background_color);
+    if (!read) {
       return reader.Error();
     }
-    if (bytes[11] >= header.palette.size) {
+    if (background >= size) {
       return CodecStatus::kInvalidData;
     }
-    header.info.has_global_palette = true;
-    header.info.has_background_color = true;
-    header.info.background_color = header.palette.Lookup(bytes[11]);
+    info.has_global_palette = true;
+    info.has_background_color = true;
+    if (palette != nullptr) {
+      info.background_color = palette->Lookup(background);
+    }
   }
   return CodecStatus::kOk;
 }
 
 struct GifState {
-  GifState(ReadStream input, ByteRange range, const GifHeader& header)
-      : stream(input), reader(input), scratch(range), header(header) {}
+  GifState(ReadStream input, ByteRange range, const GifHeader* previous_header)
+      : stream(input), reader(input), scratch(range) {
+    if (previous_header != nullptr) {
+      header = *previous_header;
+    }
+  }
 
   ReadStream stream;
   detail::BufferedStreamReader reader;
   ByteRange scratch;
-  GifHeader header;
+  GifHeader header{};
   GifPalette local;
   AnimatedGifLzw lzw;
   Surface canvas;
@@ -96,7 +131,8 @@ struct GifState {
   Rect Bounds() const { return {0, 0, header.info.width, header.info.height}; }
 };
 
-GifState* PrepareState(ReadStream stream, CodecScratch scratch, const GifHeader& header) {
+GifState* PrepareState(ReadStream stream, CodecScratch scratch,
+                       const GifHeader* previous_header = nullptr) {
   const auto range = detail::BufferRange(scratch.data, scratch.size_bytes);
   if (range.Empty()) {
     return nullptr;
@@ -104,7 +140,7 @@ GifState* PrepareState(ReadStream stream, CodecScratch scratch, const GifHeader&
   auto* aligned = std::align(alignof(GifState), sizeof(GifState), scratch.data, scratch.size_bytes);
   return aligned == nullptr
              ? nullptr
-             : std::construct_at(static_cast<GifState*>(aligned), stream, range, header);
+             : std::construct_at(static_cast<GifState*>(aligned), stream, range, previous_header);
 }
 
 struct Frame {
@@ -486,19 +522,26 @@ CodecStatus GifDecoder::Open(ReadStream stream, CodecScratch scratch, GifInfo& o
   if (!stream.Valid()) {
     return CodecStatus::kInvalidConfig;
   }
-  detail::BufferedStreamReader reader(stream);
-  GifHeader header;
-  const auto status = ReadHeader(reader, header);
+  auto* state = PrepareState(stream, scratch);
+  if (state == nullptr) {
+    detail::BufferedStreamReader reader(stream);
+    GifInfo info{};
+    const auto status = ReadHeader(reader, info, nullptr);
+    if (status != CodecStatus::kOk) {
+      return status;
+    }
+    out_info = info;
+    return CodecStatus::kScratchExhausted;
+  }
+  const auto status = ReadHeader(state->reader, state->header.info, &state->header.palette);
   if (status != CodecStatus::kOk) {
     return status;
   }
-  out_info = header.info;
-  auto* state = PrepareState(stream, scratch, header);
-  if (state == nullptr || scratch.size_bytes < GifDecoderScratchBytes(header.info.width)) {
-    state_ = state;
+  out_info = state->header.info;
+  state_ = state;
+  if (scratch.size_bytes < GifDecoderScratchBytes(state->header.info.width)) {
     return CodecStatus::kScratchExhausted;
   }
-  state_ = state;
   state_capacity_ = scratch.size_bytes;
   return CodecStatus::kOk;
 }
@@ -576,7 +619,7 @@ CodecStatus GifDecoder::Rewind() {
   }
   state->reader = detail::BufferedStreamReader(state->stream);
   GifHeader header;
-  const auto status = ReadHeader(state->reader, header);
+  const auto status = ReadHeader(state->reader, header.info, &header.palette);
   if (status != CodecStatus::kOk) {
     state->failed = true;
     return status;
@@ -663,7 +706,7 @@ CodecStatus GifPlayer::Open(IAllocator& allocator, ReadStream stream,
     }
     const auto* probe = static_cast<GifState*>(pending.decoder_.state_);
     auto* state =
-        probe == nullptr ? nullptr : PrepareState(stream, {expanded, larger.bytes}, probe->header);
+        probe == nullptr ? nullptr : PrepareState(stream, {expanded, larger.bytes}, &probe->header);
     if (state == nullptr) {
       allocator.Deallocate(expanded, larger);
       return CodecStatus::kScratchExhausted;

@@ -166,22 +166,22 @@ struct JpegState {
   int dc_shift = 0;
 };
 
-CodecStatus ReadFrame(Bytes raw, int& width, int& height, int& component_count,
-                     JpegComponent (&components)[3]) {
-  if (raw.size() < 6 || component_count != 0 || raw.size() != 6u + raw[5] * 3u) {
+CodecStatus ReadFrame(const uint8_t* prefix, std::size_t length, int& width, int& height,
+                     int& component_count, JpegComponent (&components)[3]) {
+  if (length < 6 || component_count != 0 || length != 6u + prefix[5] * 3u) {
     return CodecStatus::kInvalidData;
   }
-  height = ReadBig16(raw.data() + 1);
-  width = ReadBig16(raw.data() + 3);
-  component_count = raw[5];
+  height = ReadBig16(prefix + 1);
+  width = ReadBig16(prefix + 3);
+  component_count = prefix[5];
   if (width == 0 || height == 0 || component_count == 0) {
     return CodecStatus::kInvalidData;
   }
-  if (raw[0] != 8 || (component_count != 1 && component_count != 3)) {
+  if (prefix[0] != 8 || (component_count != 1 && component_count != 3)) {
     return CodecStatus::kUnsupportedFormat;
   }
   for (int i = 0; i < component_count; ++i) {
-    const auto* item = raw.data() + 6 + i * 3;
+    const auto* item = prefix + 6 + i * 3;
     const auto h = static_cast<uint8_t>(item[1] >> 4);
     const auto v = static_cast<uint8_t>(item[1] & 15);
     if (h == 0 || v == 0 || item[2] > 3) {
@@ -202,8 +202,8 @@ CodecStatus ReadFrame(Bytes raw, int& width, int& height, int& component_count,
 }
 
 CodecStatus ReadFrame(Bytes raw, JpegState& state) {
-  const auto status =
-      ReadFrame(raw, state.width, state.height, state.component_count, state.components);
+  const auto status = ReadFrame(raw.data(), raw.size(), state.width, state.height,
+                                state.component_count, state.components);
   if (status == CodecStatus::kOk) {
     state.h_factor = state.components[0].h;
     state.v_factor = state.components[0].v;
@@ -761,16 +761,25 @@ CodecStatus ProbeFrame(detail::BufferedStreamReader& reader, int length, JpegSca
   if (length < 6 || length > kFramePayloadBytes) {
     return CodecStatus::kInvalidData;
   }
-  uint8_t frame[kFramePayloadBytes];
-  const auto payload = std::span<uint8_t>(frame).first(length);
-  if (!reader.Read(payload)) {
+  uint8_t prefix[6 + 3 * 3];
+  const auto prefix_size = std::min<std::size_t>(length, sizeof(prefix));
+  std::size_t consumed = 0;
+  while (consumed < prefix_size) {
+    const auto part = reader.Take(length - consumed);
+    if (part.empty()) {
+      return reader.Error();
+    }
+    std::memcpy(prefix + consumed, part.data(), std::min(part.size(), prefix_size - consumed));
+    consumed += part.size();
+  }
+  if (!reader.Skip(length - consumed)) {
     return reader.Error();
   }
   int width = 0;
   int height = 0;
   int component_count = 0;
   JpegComponent components[3];
-  const auto status = ReadFrame(payload, width, height, component_count, components);
+  const auto status = ReadFrame(prefix, length, width, height, component_count, components);
   if (status != CodecStatus::kOk) {
     return status;
   }

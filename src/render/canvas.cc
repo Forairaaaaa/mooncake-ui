@@ -634,55 +634,57 @@ bool Canvas::BlitNineSlice(uint32_t id_base, const SurfaceView& src, const Rect&
   const auto src_y = SliceEdges(src_rect.y, src_rect.height, insets.top, insets.bottom);
   const auto dst_x = SliceEdges(dst_rect.x, dst_rect.width, insets.left, insets.right);
   const auto dst_y = SliceEdges(dst_rect.y, dst_rect.height, insets.top, insets.bottom);
-  std::array<DrawCmd, 9> commands{};
-  std::size_t visible_count = 0;
-  for (uint32_t cell = 0; cell < commands.size(); ++cell) {
-    const uint32_t col = cell % 3;
-    const uint32_t row = cell / 3;
-    const Rect cell_src{static_cast<int16_t>(src_x[col]), static_cast<int16_t>(src_y[row]),
-                        static_cast<int16_t>(src_x[col + 1] - src_x[col]),
-                        static_cast<int16_t>(src_y[row + 1] - src_y[row])};
-    const int32_t width = dst_x[col + 1] - dst_x[col];
-    const int32_t height = dst_y[row + 1] - dst_y[row];
-    if (cell_src.Empty() || width == 0 || height == 0) {
-      continue;
+  const SurfaceView source = src;
+  for (const bool commit : {false, true}) {
+    std::size_t visible_count = 0;
+    for (uint32_t cell = 0; cell < 9; ++cell) {
+      const uint32_t col = cell % 3;
+      const uint32_t row = cell / 3;
+      const Rect cell_src{static_cast<int16_t>(src_x[col]), static_cast<int16_t>(src_y[row]),
+                          static_cast<int16_t>(src_x[col + 1] - src_x[col]),
+                          static_cast<int16_t>(src_y[row + 1] - src_y[row])};
+      const int32_t width = dst_x[col + 1] - dst_x[col];
+      const int32_t height = dst_y[row + 1] - dst_y[row];
+      if (cell_src.Empty() || width == 0 || height == 0) {
+        continue;
+      }
+      const Matrix2D cell_local{.a = static_cast<float>(width) / cell_src.width,
+                                .d = static_cast<float>(height) / cell_src.height,
+                                .tx = static_cast<float>(dst_x[col]),
+                                .ty = static_cast<float>(dst_y[row])};
+      const Matrix2D combined = Matrix2D::Multiply(transform_, cell_local);
+      Matrix2D inverse;
+      if (!commit && !combined.Invert(inverse)) {
+        return false;
+      }
+      if (opacity == 0) {
+        continue;
+      }
+      DrawCmd cmd = MakeCommand(id_base + cell, CmdType::kBlitSurface, {}, Color::FromHex(0xffffff),
+                                {});
+      cmd.content_version = content_version;
+      cmd.blend_mode = blend;
+      cmd.dither = dither;
+      SetSurfaceGeometry(cmd, SubSurfaceView(source, cell_src), combined, sample, opacity,
+                         EdgeMode::kClamp);
+      BindAlphaMask(cmd);
+      if (!cmd.bounds.Intersect(cmd.clip).Empty()) {
+        if (commit) {
+          list_.Append(&cmd, 1);
+        } else if (list_.FindById(cmd.id) != nullptr) {
+          return false;
+        }
+        ++visible_count;
+      }
     }
-    const Matrix2D cell_local{.a = static_cast<float>(width) / cell_src.width,
-                              .d = static_cast<float>(height) / cell_src.height,
-                              .tx = static_cast<float>(dst_x[col]),
-                              .ty = static_cast<float>(dst_y[row])};
-    const Matrix2D combined = Matrix2D::Multiply(transform_, cell_local);
-    Matrix2D inverse;
-    if (!combined.Invert(inverse)) {
+    if (visible_count == 0) {
+      return true;
+    }
+    if (!commit && (list_.Data() == nullptr ||
+                    visible_count > list_.Capacity() - list_.Count())) {
       return false;
     }
-    if (opacity == 0) {
-      continue;
-    }
-    DrawCmd cmd = MakeCommand(id_base + cell, CmdType::kBlitSurface, {}, Color::FromHex(0xffffff),
-                              {});
-    cmd.content_version = content_version;
-    cmd.blend_mode = blend;
-    cmd.dither = dither;
-    SetSurfaceGeometry(cmd, SubSurfaceView(src, cell_src), combined, sample, opacity,
-                       EdgeMode::kClamp);
-    BindAlphaMask(cmd);
-    if (!cmd.bounds.Intersect(cmd.clip).Empty()) {
-      commands[visible_count++] = cmd;
-    }
   }
-  if (visible_count == 0) {
-    return true;
-  }
-  if (list_.Data() == nullptr || visible_count > list_.Capacity() - list_.Count()) {
-    return false;
-  }
-  for (std::size_t i = 0; i < visible_count; ++i) {
-    if (list_.FindById(commands[i].id) != nullptr) {
-      return false;
-    }
-  }
-  list_.Append(commands.data(), visible_count);
   return true;
 }
 

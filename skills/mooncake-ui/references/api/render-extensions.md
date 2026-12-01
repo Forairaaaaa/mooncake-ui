@@ -443,6 +443,8 @@ class GifDecoder {
   CodecStatus Rewind();
   void Close();
 };
+// GifDecoder::Open may write `scratch` from entry. `scratch` must not overlap the stream's
+// unread bytes or its callback state for the decoder's lifetime.
 
 // Managed player (allocates via IAllocator on Open; zero allocations during Step)
 struct GifPlayerOptions {

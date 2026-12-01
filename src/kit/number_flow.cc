@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <new>
+#include <type_traits>
 
 #include "kit_internal.h"
 #include "mooncake_ui/kit/state_store.h"
@@ -144,29 +145,13 @@ bool Retarget(NumberFlowDigitSlot& slot, int digit, int direction, uint32_t dela
   return true;
 }
 
-void RetargetDigits(NumberFlowState& state, const Digits& digits, const NumberFlowProps& props) {
-  const int direction = Direction(props.direction, props.value, state.last_value);
-  uint32_t rank = 0;
-  const auto retarget = [&](NumberFlowDigitSlot& slot, int digit) {
-    const auto delay = std::min<uint32_t>(300u, rank * props.stagger_ms);
-    rank += Retarget(slot, digit, direction, delay);
-  };
-  for (int i = digits.precision - 1; i >= 0; --i) {
-    retarget(state.frac_slots[i], digits.fraction[i]);
+void ExitSlot(NumberFlowDigitSlot& slot) {
+  if (slot.present && !slot.exiting) {
+    slot.exiting = true;
+    slot.has_pending = false;
+    slot.delay_remaining_ms = 0;
+    FadeTo(slot, 0.0f);
   }
-  for (int i = 0; i < digits.integer_count; ++i) {
-    retarget(state.int_slots[i], digits.integer[i]);
-  }
-  for (auto i = digits.integer_count; i < digits.integer.size(); ++i) {
-    auto& slot = state.int_slots[i];
-    if (slot.present && !slot.exiting) {
-      slot.exiting = true;
-      slot.has_pending = false;
-      slot.delay_remaining_ms = 0;
-      FadeTo(slot, 0.0f);
-    }
-  }
-  Remember(state, digits, props.value);
 }
 
 void StopIfStalled(core::SpringState& spring, float previous, float velocity, uint32_t dt_ms) {
@@ -238,6 +223,61 @@ void StepSlot(NumberFlowDigitSlot& slot, uint32_t dt_ms, const core::SpringConfi
   }
 }
 
+struct DigitFrame {
+  int integer_columns;
+  bool animating = false;
+};
+
+template <typename State>
+DigitFrame AdvanceDigits(State& state, const Digits& digits, const NumberFlowProps& props,
+                         uint32_t dt_ms) {
+  using Slot =
+      std::conditional_t<std::is_const_v<State>, NumberFlowDigitSlot, NumberFlowDigitSlot&>;
+  const bool retarget = state.last_value != props.value || state.last_negative != digits.negative ||
+                        state.active_int_digits != digits.integer_count;
+  const int direction = Direction(props.direction, props.value, state.last_value);
+  uint32_t rank = 0;
+  const auto retarget_digit = [&](NumberFlowDigitSlot& slot, int digit) {
+    rank += Retarget(slot, digit, direction, std::min<uint32_t>(300u, rank * props.stagger_ms));
+  };
+
+  DigitFrame frame{digits.integer_count};
+  for (int i = NumberFlowState::kMaxFracDigits - 1; i >= 0; --i) {
+    Slot slot = state.frac_slots[i];
+    if (retarget && i < digits.precision) {
+      retarget_digit(slot, digits.fraction[i]);
+    }
+    StepSlot(slot, dt_ms, props.spring);
+    frame.animating |= slot.IsActive();
+  }
+  for (int i = 0; i < static_cast<int>(NumberFlowState::kMaxIntDigits); ++i) {
+    Slot slot = state.int_slots[i];
+    if (retarget) {
+      if (i < digits.integer_count) {
+        retarget_digit(slot, digits.integer[i]);
+      } else {
+        ExitSlot(slot);
+      }
+    }
+    StepSlot(slot, dt_ms, props.spring);
+    frame.animating |= slot.IsActive();
+    if (i >= digits.integer_count && slot.present && slot.exiting) {
+      frame.integer_columns = i + 1;
+    }
+  }
+  if constexpr (!std::is_const_v<State>) {
+    if (retarget) {
+      Remember(state, digits, props.value);
+    }
+  }
+  return frame;
+}
+
+bool NeedsReset(const NumberFlowState* state, const Digits& digits, bool animate) {
+  return state == nullptr || !animate || !state->initialized || !state->last_valid ||
+         !digits.valid || state->active_frac_digits != digits.precision;
+}
+
 struct TextMetrics {
   int height = 0;
   int digit_width = 0;
@@ -252,18 +292,8 @@ struct TextMetrics {
   const char* sign = nullptr;
 };
 
-int DisplayIntegerColumns(const NumberFlowState& state) {
-  for (int i = static_cast<int>(NumberFlowState::kMaxIntDigits) - 1; i >= state.active_int_digits;
-       --i) {
-    if (state.int_slots[i].present && state.int_slots[i].exiting) {
-      return i + 1;
-    }
-  }
-  return state.active_int_digits;
-}
-
-TextMetrics Measure(const NumberFlowState& state, const Digits& digits,
-                    const NumberFlowProps& props, const Theme& theme) {
+TextMetrics Measure(int integer_columns, const Digits& digits, const NumberFlowProps& props,
+                    const Theme& theme) {
   const auto width = [&](const char* text) { return internal::TextWidth(text, props.role, theme); };
   TextMetrics metrics{.height = internal::TextHeight(props.role, theme),
                       .prefix_width = width(props.prefix),
@@ -283,7 +313,7 @@ TextMetrics Measure(const NumberFlowState& state, const Digits& digits,
     metrics.sign = "+";
   }
   metrics.sign_width = width(metrics.sign);
-  metrics.integer_columns = DisplayIntegerColumns(state);
+  metrics.integer_columns = integer_columns;
   metrics.comma_width = props.thousands_separator ? width(",") : 0;
   metrics.decimal_width = digits.precision > 0 ? width(".") : 0;
   metrics.width += metrics.sign_width + metrics.decimal_width +
@@ -329,6 +359,11 @@ class NumberLine {
     x_ += width;
   }
 
+  void Digit(uint32_t id, int digit) {
+    Draw(id, kDigits[digit], metrics_.digit_width, x_, y_, color_, TextAlign::kCenter);
+    x_ += metrics_.digit_width;
+  }
+
   void Digit(uint32_t id, const NumberFlowDigitSlot& slot) {
     const float base = std::floor(slot.roll.value);
     const float fraction = slot.roll.value - base;
@@ -372,38 +407,54 @@ class NumberLine {
   int leading_gap_ = 0;
 };
 
-struct NumberFlowPaint {
-  const TextMetrics& metrics;
-  PageDiagnostics& diagnostics;
-};
-
 void DrawNumberFlow(Canvas& canvas, core::WidgetId id, const Rect& rect,
                     const NumberFlowProps& props, const NumberFlowState* state, const Theme& theme,
-                    void* data) {
-  const auto& paint = *static_cast<NumberFlowPaint*>(data);
-  const auto& metrics = paint.metrics;
+                    const Digits& digits, const TextMetrics& metrics, float width,
+                    PageDiagnostics& diagnostics) {
   const auto base_color =
       props.role == TextRole::kCaption ? theme.text_secondary : theme.text_primary;
   const auto color = props.use_color_override ? props.color_override : base_color;
-  NumberLine line(canvas, id, rect, props, theme, color, metrics, state->content_width.value,
-                  &paint.diagnostics);
+  NumberLine line(canvas, id, rect, props, theme, color, metrics, width, &diagnostics);
   line.LeadingText(0, props.prefix, metrics.prefix_width);
-  if (state->last_valid) {
+  if (digits.valid) {
     line.LeadingText(1, metrics.sign, metrics.sign_width);
     for (int i = metrics.integer_columns - 1; i >= 0; --i) {
-      line.Digit(100 + 2 * i, state->int_slots[i]);
+      if (state == nullptr) {
+        line.Digit(100 + 2 * i, digits.integer[i]);
+      } else {
+        line.Digit(100 + 2 * i, state->int_slots[i]);
+      }
       if (i > 0 && i % 3 == 0 && props.thousands_separator) {
         line.Text(9 + i / 3, ",", metrics.comma_width);
       }
     }
     line.Text(2, ".", metrics.decimal_width);
-    for (int i = 0; i < state->active_frac_digits; ++i) {
-      line.Digit(200 + 2 * i, state->frac_slots[i]);
+    for (int i = 0; i < digits.precision; ++i) {
+      if (state == nullptr) {
+        line.Digit(200 + 2 * i, digits.fraction[i]);
+      } else {
+        line.Digit(200 + 2 * i, state->frac_slots[i]);
+      }
     }
   } else {
     line.Text(4, "--", metrics.placeholder_width);
   }
   line.Text(3, props.suffix, metrics.suffix_width);
+}
+
+void AdvanceWidth(core::SpringState& width, bool snap, int target, uint32_t dt_ms,
+                  const core::SpringConfig& spring) {
+  if (snap) {
+    width.SnapTo(static_cast<float>(target));
+  } else {
+    width.SetTarget(static_cast<float>(target));
+    StepSpring(width, dt_ms, spring);
+  }
+}
+
+int IntrinsicWidth(float width) {
+  constexpr int kMaxWidth = std::numeric_limits<int>::max() - std::numeric_limits<int16_t>::max();
+  return static_cast<int>(std::clamp<double>(std::ceil(width), 0.0, kMaxWidth));
 }
 
 }
@@ -438,66 +489,65 @@ void NumberFlowState::SnapTo(double value, uint8_t precision, uint8_t min_intege
 
 NumberFlowResult PageBuilder::NumberFlow(const NumberFlowProps& props) {
   const auto id = ResolveId(props.id);
-  NumberFlowState fallback;
-  auto* retained = props.state;
+  const auto place = [&](float content_width, int text_height) {
+    const bool intrinsic = layouts_[depth_ - 1].layout == Layout::kHorizontal && props.width == 0;
+    const int width = intrinsic ? IntrinsicWidth(content_width) : props.width;
+    const int height = props.height > 0 ? props.height : text_height + 4;
+    return AllocateRect(width, height, intrinsic).ToRect();
+  };
+
   if (measuring_) {
-    const auto* previous = retained;
+    const auto* previous = props.state;
     if (previous == nullptr && measurement_kit_state_ != nullptr) {
       previous = measurement_kit_state_->FindNumberFlow(id);
     }
-    if (previous != nullptr) {
-      fallback = *previous;
-      retained = &fallback;
-    }
-  } else if (retained == nullptr && context_.kit_state != nullptr && id != core::kInvalidWidgetId) {
+    const auto digits = Normalize(props.value, props.precision, props.min_integer_digits);
+    const bool reset = NeedsReset(previous, digits, ResolveMotion(props.motion));
+    const auto frame = reset ? DigitFrame{digits.integer_count}
+                             : AdvanceDigits(*previous, digits, props, context_.dt_ms);
+    const bool step_width = !reset && previous->width_initialized;
+    const auto metrics = Measure(frame.integer_columns, digits, props, theme_);
+    auto width = step_width ? previous->content_width : core::SpringState{};
+    AdvanceWidth(width, !step_width, metrics.width, context_.dt_ms, props.spring);
+    return {.rect = place(width.value, metrics.height),
+            .animating = frame.animating || width.active};
+  }
+
+  auto* retained = props.state;
+  if (retained == nullptr && context_.kit_state != nullptr && id != core::kInvalidWidgetId) {
     retained = context_.kit_state->GetOrCreateNumberFlow(id);
     diagnostics_.dropped_slots += retained == nullptr;
   }
-
-  auto& state = retained == nullptr ? fallback : *retained;
   const auto digits = Normalize(props.value, props.precision, props.min_integer_digits);
-  const bool animate = retained != nullptr && ResolveMotion(props.motion);
-  const bool reset = !animate || !state.initialized || !state.last_valid || !digits.valid ||
-                     state.active_frac_digits != digits.precision;
-  if (reset) {
-    state.SnapTo(props.value, props.precision, props.min_integer_digits);
-  } else {
-    if (state.last_value != props.value || state.last_negative != digits.negative ||
-        state.active_int_digits != digits.integer_count) {
-      RetargetDigits(state, digits, props);
-    }
-    for (auto& slot : state.int_slots) {
-      StepSlot(slot, context_.dt_ms, props.spring);
-    }
-    for (auto& slot : state.frac_slots) {
-      StepSlot(slot, context_.dt_ms, props.spring);
+  const bool reset = NeedsReset(retained, digits, ResolveMotion(props.motion));
+  DigitFrame frame{digits.integer_count};
+  if (retained != nullptr) {
+    if (reset) {
+      retained->SnapTo(props.value, props.precision, props.min_integer_digits);
+    } else {
+      frame = AdvanceDigits(*retained, digits, props, context_.dt_ms);
     }
   }
-  const auto metrics = Measure(state, digits, props, theme_);
-  if (reset || !state.width_initialized) {
-    state.content_width.SnapTo(static_cast<float>(metrics.width));
-    state.width_initialized = true;
-  } else {
-    state.content_width.SetTarget(static_cast<float>(metrics.width));
-    StepSpring(state.content_width, context_.dt_ms, props.spring);
+  const auto metrics = Measure(frame.integer_columns, digits, props, theme_);
+  float width = static_cast<float>(metrics.width);
+  if (retained != nullptr) {
+    AdvanceWidth(retained->content_width, reset || !retained->width_initialized, metrics.width,
+                 context_.dt_ms, props.spring);
+    retained->width_initialized = true;
+    width = retained->content_width.value;
+    retained->active = frame.animating || retained->content_width.active;
   }
-  state.active = state.IsActive();
 
-  const bool intrinsic = layouts_[depth_ - 1].layout == Layout::kHorizontal && props.width == 0;
-  const int width =
-      intrinsic ? static_cast<int>(std::clamp<double>(
-                      std::ceil(state.content_width.value), 0.0,
-                      std::numeric_limits<int>::max() - std::numeric_limits<int16_t>::max()))
-                : props.width;
-  const int height = props.height > 0 ? props.height : metrics.height + 4;
-  const auto rect = AllocateRect(width, height, intrinsic).ToRect();
+  const auto rect = place(width, metrics.height);
   if (IsVisible(rect)) {
-    const auto custom = styles_.draw_number_flow;
-    NumberFlowPaint paint{metrics, diagnostics_};
-    internal::Draw(context_, rect, custom ? custom : DrawNumberFlow, id, rect, props,
-                   custom ? retained : &state, theme_, custom ? styles_.user_data : &paint);
+    if (const auto custom = styles_.draw_number_flow) {
+      internal::Draw(context_, rect, custom, id, rect, props, retained, theme_, styles_.user_data);
+    } else {
+      internal::Draw(context_, rect, DrawNumberFlow, id, rect, props, retained, theme_, digits,
+                     metrics, width, diagnostics_);
+    }
   }
-  return {.rect = rect, .animating = state.active};
+  return {.rect = rect, .animating = retained != nullptr && retained->active};
 }
 
 }
