@@ -25,6 +25,7 @@ Pass `-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` to use the built-in font and skip downloa
 | Platform | Target | Guide |
 | :--- | :--- | :--- |
 | `sdl` | Desktop (SDL2) | [`platforms/sdl/README.md`](platforms/sdl/README.md) |
+| `linux_drm` | Linux console (DRM/KMS and optional evdev) | [`platforms/linux_drm/README.md`](platforms/linux_drm/README.md) |
 | `headless` | Native CLI (default app: `l1_benchmark`) | [`platforms/headless/README.md`](platforms/headless/README.md) |
 | `wasm` | Browser (WebAssembly / Emscripten) | [`platforms/wasm/README.md`](platforms/wasm/README.md) |
 | `m5stack_stopwatch_c152` | M5Stack StopWatch C152 (ESP32-S3, 468×466 round AMOLED) | [`platforms/m5stack_stopwatch_c152/README.md`](platforms/m5stack_stopwatch_c152/README.md) |
