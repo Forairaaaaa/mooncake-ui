@@ -91,6 +91,12 @@ struct Input {
   ReadStream Stream(bool seekable = false) { return {Read, seekable ? Seek : nullptr, this}; }
 };
 
+template <class Stream>
+concept CanUseAsStream = requires(Stream&& stream) { std::forward<Stream>(stream).AsStream(); };
+
+static_assert(CanUseAsStream<MemoryReadStream&>);
+static_assert(!CanUseAsStream<MemoryReadStream&&>);
+
 bool MemoryStream() {
   constexpr uint8_t kData[] = {1, 3, 7};
   MemoryReadStream memory{kData, sizeof(kData)};

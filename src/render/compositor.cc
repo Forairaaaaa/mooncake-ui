@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 
+#include "mooncake_ui/render/allocator.h"
 #include "mooncake_ui/render/font.h"
 #if MCUI_RENDER_TTF
 #include "mooncake_ui/render/ttf.h"
@@ -158,6 +159,33 @@ ByteRange RawBytes(const void* data, std::size_t size) {
              : ByteRange{};
 }
 
+template <typename T>
+bool StorageBytes(const T* data, std::size_t capacity, ByteRange& bytes) {
+  if (data == nullptr || capacity == 0) {
+    bytes = {};
+    return true;
+  }
+  std::size_t size = 0;
+  if (!CheckedMulSize(capacity, sizeof(T), size)) {
+    return false;
+  }
+  bytes = RawBytes(data, size);
+  return !bytes.Empty();
+}
+
+bool BitmapFontOverlaps(const DrawCmd& cmd, ByteRange bytes) {
+  if (cmd.type != CmdType::kText || bytes.Empty()) {
+    return false;
+  }
+  const BitmapFont* font = cmd.payload.text.font;
+  if (font == nullptr) {
+    return false;
+  }
+  ByteRange glyphs;
+  return bytes.Overlaps(RawBytes(font, sizeof(BitmapFont))) ||
+         !StorageBytes(font->glyphs, font->glyph_count, glyphs) || bytes.Overlaps(glyphs);
+}
+
 #if MCUI_RENDER_VECTOR
 bool ShaderOverlaps(const Paint& paint, ByteRange bytes) {
   switch (paint.type) {
@@ -227,6 +255,9 @@ bool SourceOverlaps(const DrawCmd& cmd, ByteRange bytes) {
   if (cmd.alpha_mask != nullptr &&
       (bytes.Overlaps(RawBytes(cmd.alpha_mask, sizeof(AlphaMaskDesc))) ||
        bytes.Overlaps(cmd.alpha_mask->mask.ByteSpan()))) {
+    return true;
+  }
+  if (BitmapFontOverlaps(cmd, bytes)) {
     return true;
   }
   if (cmd.type == CmdType::kText && cmd.payload.text.is_external) {
@@ -410,8 +441,9 @@ class EffectsPlan {
 
   RenderStatus Prepare(Size limit, Size alignment, EffectsScratch scratch, bool preserve,
                        ByteRange target, ByteRange secondary = {}) {
+    const ByteRange bytes = EffectsRange(scratch);
     if (!has_pass_) {
-      return RenderStatus::kOk;
+      return CheckUnusedScratch(bytes);
     }
     for (std::size_t i = 0; i < dirty_count_; ++i) {
       Grow(tile_size_, dirty_[i]);
@@ -419,7 +451,6 @@ class EffectsPlan {
     tile_size_.width = std::min(tile_size_.width, limit.width);
     tile_size_.height = std::min(tile_size_.height, limit.height);
 
-    const ByteRange bytes = EffectsRange(scratch);
     const std::size_t bpp = BytesPerPixel(format_);
     const std::size_t padding = (bpp - bytes.begin % bpp) % bpp;
     const std::size_t capacity = scratch.Valid() && !bytes.Empty() && scratch.size_bytes >= padding
@@ -438,7 +469,7 @@ class EffectsPlan {
         return RenderStatus::kOk;
       });
       if (work_size.width == 0) {
-        return RenderStatus::kOk;
+        return CheckUnusedScratch(bytes);
       }
       if ((scratch.Valid() && bytes.Empty()) || bytes.Overlaps(target) ||
           bytes.Overlaps(secondary) || ScratchOverlapsSources(list_, bytes)) {
@@ -705,6 +736,17 @@ class EffectsPlan {
     return RenderStatus::kOk;
   }
 
+  RenderStatus CheckUnusedScratch(ByteRange bytes) const {
+    if (dirty_count_ != 0 && !bytes.Empty()) {
+      for (std::size_t i = 0; i < list_.Count(); ++i) {
+        if (BitmapFontOverlaps(list_.Data()[i], bytes)) {
+          return RenderStatus::kInvalidConfig;
+        }
+      }
+    }
+    return RenderStatus::kOk;
+  }
+
   const DisplayList& list_;
   Rect screen_;
   PixelFormat format_;
@@ -807,7 +849,17 @@ FrameStats Compositor::RenderFrameSwap(DisplayList& curr) {
 }
 
 FrameStats Compositor::RenderFrameImpl(const DisplayList& curr, DisplayList* swap_list) {
-  const bool aliases_history = prev_.Data() != nullptr && prev_.Data() == curr.Data();
+  ByteRange prev_commands;
+  ByteRange curr_commands;
+  ByteRange prev_index;
+  ByteRange curr_index;
+  const bool aliases_history =
+      !StorageBytes(prev_.Data(), prev_.Capacity(), prev_commands) ||
+      !StorageBytes(curr.Data(), curr.Capacity(), curr_commands) ||
+      !StorageBytes(prev_.index_slots_, prev_.index_slot_capacity_, prev_index) ||
+      !StorageBytes(curr.index_slots_, curr.index_slot_capacity_, curr_index) ||
+      prev_commands.Overlaps(curr_commands) || prev_commands.Overlaps(curr_index) ||
+      prev_index.Overlaps(curr_commands) || prev_index.Overlaps(curr_index);
   if (aliases_history) {
     dirty_tracker_.InvalidateAll();
   }
@@ -905,7 +957,7 @@ FrameStats Compositor::RenderFrameImpl(const DisplayList& curr, DisplayList* swa
   if (swap_list != nullptr && prev_.Data() != nullptr && curr.Data() != nullptr &&
       !aliases_history && curr.Capacity() == prev_.Capacity()) {
     prev_.Swap(*swap_list);
-  } else if ((swap_list != nullptr && aliases_history) || !prev_.CopyFrom(curr)) {
+  } else if (aliases_history || !prev_.CopyFrom(curr)) {
     InvalidateAll();
   }
   if (swap_list != nullptr) {

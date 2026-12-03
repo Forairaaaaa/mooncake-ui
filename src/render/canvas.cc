@@ -438,6 +438,7 @@ bool Canvas::Text(uint32_t id, Point origin, const char* str, uint8_t scale, Col
   }
   decltype(DrawCmd{}.payload.text) text{
       .origin = origin, .scale = scale, .text_len = 0, .is_external = false, .text = {}};
+  const std::size_t checkpoint = arena_ != nullptr ? arena_->Checkpoint() : 0;
   const std::size_t length = CopyText(text, str, arena_, truncated_text_count_).size();
   if (length == 0) {
     return false;
@@ -446,7 +447,13 @@ bool Canvas::Text(uint32_t id, Point origin, const char* str, uint8_t scale, Col
   const Rect bounds = GeometryBounds(origin.x, origin.y, origin.x + width, origin.y + 7 * scale);
   DrawCmd cmd = MakeCommand(id, CmdType::kText, bounds, color, hint);
   std::construct_at(&cmd.payload.text, text);
-  return !bounds.Empty() && PushCommand(cmd);
+  if (!bounds.Empty() && PushCommand(cmd)) {
+    return true;
+  }
+  if (text.is_external) {
+    arena_->Rollback(checkpoint);
+  }
+  return false;
 }
 
 bool Canvas::Text(uint32_t id, Point origin, const char* str, const BitmapFont& font, Color color,
@@ -457,6 +464,7 @@ bool Canvas::Text(uint32_t id, Point origin, const char* str, const BitmapFont& 
   }
   decltype(DrawCmd{}.payload.text) text{
       .origin = origin, .scale = 1, .text_len = 0, .is_external = false, .font = &font, .text = {}};
+  const std::size_t checkpoint = arena_ != nullptr ? arena_->Checkpoint() : 0;
   const std::string_view bytes = CopyText(text, str, arena_, truncated_text_count_);
 
   int64_t pen_x = origin.x;
@@ -478,13 +486,18 @@ bool Canvas::Text(uint32_t id, Point origin, const char* str, const BitmapFont& 
     }
     pen_x += advance;
   }
-  if (left >= right) {
-    return false;
+  if (left < right) {
+    const Rect bounds = GeometryBounds(left, top, right, bottom);
+    DrawCmd cmd = MakeCommand(id, CmdType::kText, bounds, color, hint);
+    std::construct_at(&cmd.payload.text, text);
+    if (!bounds.Empty() && PushCommand(cmd)) {
+      return true;
+    }
   }
-  const Rect bounds = GeometryBounds(left, top, right, bottom);
-  DrawCmd cmd = MakeCommand(id, CmdType::kText, bounds, color, hint);
-  std::construct_at(&cmd.payload.text, text);
-  return !bounds.Empty() && PushCommand(cmd);
+  if (text.is_external) {
+    arena_->Rollback(checkpoint);
+  }
+  return false;
 }
 
 #if MCUI_RENDER_TTF

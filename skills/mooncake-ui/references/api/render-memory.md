@@ -169,6 +169,9 @@ struct MemoryReadStream {
   std::size_t size = 0;
   std::size_t pos = 0;
 
-  ReadStream AsStream(bool allow_seek = true);
+  ReadStream AsStream(bool allow_seek = true) &;
+  ReadStream AsStream(bool allow_seek = true) && = delete;
 };
 ```
+
+The `MemoryReadStream` instance and its backing bytes must outlive use of the returned `ReadStream`.

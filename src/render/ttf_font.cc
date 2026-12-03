@@ -18,6 +18,12 @@
 namespace mcui::render {
 namespace {
 
+bool ValidTtfCommand(const DrawCmd& cmd) {
+  const auto& text = cmd.payload.ttf_text;
+  return text.font != nullptr && text.font->Valid() && text.size_px_x4 != 0 &&
+         (text.utf8 != nullptr || text.text_len == 0) && text.ellipsis_dots <= 3;
+}
+
 struct ScratchArena {
   struct Block {
     Block* previous;
@@ -1237,15 +1243,29 @@ void SoftwareRasterizer::RecordMissingTtfResources(const DrawCmd& cmd) {
   }
 }
 
+void SoftwareRasterizer::PinCachedTtfGlyphs(const DrawCmd& cmd) {
+  if (!ValidTtfCommand(cmd)) {
+    return;
+  }
+  const auto& text = cmd.payload.ttf_text;
+  auto& cache = *ttf_cache_;
+  detail::TtfGlyphRun run(*text.font, text.utf8, text.text_len, text.size_px_x4 * 0.25f,
+                         text.origin, text.ellipsis_dots);
+  int glyph_index, x, y;
+  while (run.NextGlyph(glyph_index, x, y)) {
+    if (const auto* match = cache.Find(text.font_id, text.font_version, glyph_index,
+                                       text.size_px_x4)) {
+      auto& slot = cache.slots_[match - cache.slots_];
+      slot.pinned = true;
+      slot.last_used_frame = cache.frame_counter_;
+    }
+  }
+}
+
 bool SoftwareRasterizer::PrepareTtfText(const DrawCmd& cmd) {
   const auto& text = cmd.payload.ttf_text;
-  if (ttf_cache_ == nullptr || !ttf_cache_->Valid() || !ttf_scratch_.Valid()) {
-    RecordMissingTtfResources(cmd);
-    return false;
-  }
   auto& cache = *ttf_cache_;
-  if (text.font == nullptr || !text.font->Valid() || text.size_px_x4 == 0 ||
-      (text.utf8 == nullptr && text.text_len != 0) || text.ellipsis_dots > 3) {
+  if (!ValidTtfCommand(cmd)) {
     last_ttf_diag_ = {.last_failure = TtfFailureReason::kInvalidCommand,
                       .cell_width = cache.CellWidth(),
                       .cell_height = cache.CellHeight(),
@@ -1269,11 +1289,7 @@ bool SoftwareRasterizer::PrepareTtfText(const DrawCmd& cmd) {
                           text.origin, text.ellipsis_dots);
   int glyph_index, x, y;
   while (run.NextGlyph(glyph_index, x, y)) {
-    const auto* match = cache.Find(text.font_id, text.font_version, glyph_index, text.size_px_x4);
-    if (match != nullptr) {
-      auto& slot = cache.slots_[match - cache.slots_];
-      slot.pinned = true;
-      slot.last_used_frame = cache.frame_counter_;
+    if (cache.Find(text.font_id, text.font_version, glyph_index, text.size_px_x4) != nullptr) {
       continue;
     }
     detail::TtfPlacement glyph;

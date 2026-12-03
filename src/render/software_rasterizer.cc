@@ -2094,22 +2094,29 @@ RenderStatus SoftwareRasterizer::PrepareFrame(const DisplayList& list, const Rec
   }
 #endif
 #if MCUI_RENDER_TTF
-  bool cache_started = false;
+  const auto is_visible_ttf = [&](const DrawCmd& cmd) {
+    return cmd.type == CmdType::kTtfText &&
+           !viewport.Intersect(cmd.clip).Intersect(cmd.bounds).Empty();
+  };
+  std::size_t first_visible = list.Count();
   for (std::size_t i = 0; i < list.Count(); ++i) {
     const DrawCmd& cmd = list.Data()[i];
-    if (cmd.type != CmdType::kTtfText ||
-        viewport.Intersect(cmd.clip).Intersect(cmd.bounds).Empty()) {
+    if (!is_visible_ttf(cmd)) {
       continue;
     }
-    if (!cache_started) {
+    if (first_visible == list.Count()) {
       if (ttf_cache_ == nullptr || !ttf_cache_->Valid() || !ttf_scratch_.Valid()) {
         RecordMissingTtfResources(cmd);
         return RenderStatus::kScratchExhausted;
       }
       ttf_cache_->BeginFrame();
-      cache_started = true;
+      first_visible = i;
     }
-    if (!PrepareTtfText(cmd)) {
+    PinCachedTtfGlyphs(cmd);
+  }
+  for (std::size_t i = first_visible; i < list.Count(); ++i) {
+    const DrawCmd& cmd = list.Data()[i];
+    if (is_visible_ttf(cmd) && !PrepareTtfText(cmd)) {
       return RenderStatus::kScratchExhausted;
     }
   }

@@ -36,6 +36,7 @@ constexpr Color kInk{247, 176, 78, 221};
 constexpr Color kTransparent{0, 0, 0, 0};
 constexpr uint16_t kAGlyphIndex = 1;
 constexpr uint16_t kBGlyphIndex = 2;
+constexpr uint16_t kCGlyphIndex = 3;
 
 bool MatchesTtfDiag(const SoftwareRasterizer& rasterizer, const TtfPrepareDiag& expected) {
   const auto& diag = rasterizer.LastTtfDiag();
@@ -784,6 +785,40 @@ bool HandlesWideGlyphScanlineScratchExhaustion() {
   return true;
 }
 
+bool PinsLaterVisibleHitBeforeEvictingForMiss() {
+  constexpr Rect kViewport{0, 0, 160, kScreen.height};
+  TtfFont font;
+  CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 17, 1));
+  Fixture<2> f;
+  f.rasterizer.SetTtfOverflowPolicy(TtfOverflowPolicy::kStrictFail);
+
+  CHECK(f.canvas.TextTtf(1, {}, "A", font, 20, kInk));
+  CHECK(f.rasterizer.PrepareFrame(f.list, kViewport) == RenderStatus::kOk);
+  f.list.Clear();
+  CHECK(f.canvas.TextTtf(2, {}, "B", font, 20, kInk));
+  CHECK(f.rasterizer.PrepareFrame(f.list, kViewport) == RenderStatus::kOk);
+  CHECK(f.cache.Find(17, 1, kAGlyphIndex, 80) == &f.slots[0]);
+  CHECK(f.cache.Find(17, 1, kBGlyphIndex, 80) == &f.slots[1]);
+  CHECK(f.slots[0].last_used_frame < f.slots[1].last_used_frame);
+  const uint8_t sentinel = static_cast<uint8_t>(f.atlas[0] ^ 0xff);
+  f.atlas[0] = sentinel;
+
+  f.list.Clear();
+  CHECK(f.canvas.TextTtf(3, {}, "C", font, 20, kInk));
+  CHECK(f.canvas.TextTtf(1, {30, 0}, "A", font, 20, kInk));
+  CHECK(f.canvas.TextTtf(2, {200, 0}, "B", font, 20, kInk));
+  CHECK(f.list.Count() == 3);
+  CHECK(f.rasterizer.PrepareFrame(f.list, kViewport) == RenderStatus::kOk);
+  CHECK(f.cache.Find(17, 1, kAGlyphIndex, 80) == &f.slots[0]);
+  CHECK(f.cache.Find(17, 1, kCGlyphIndex, 80) == &f.slots[1]);
+  CHECK(f.cache.Find(17, 1, kBGlyphIndex, 80) == nullptr);
+  CHECK(f.slots[0].last_used_frame == f.slots[1].last_used_frame);
+  CHECK(f.atlas[0] == sentinel);
+  CHECK(f.cache.EvictionCount() == 1 && f.cache.PinnedSlots() == 2);
+  CHECK(f.rasterizer.LastTtfDroppedGlyphs() == 0 && MatchesTtfDiag(f.rasterizer, {}));
+  return true;
+}
+
 bool LruAndHistoricalViews() {
   TtfFont font;
   CHECK(font.Init(kMediaFont, sizeof(kMediaFont), 17, 1));
@@ -1025,7 +1060,8 @@ bool RunTests() {
          ValidatesCompositePointBudgetBoundary() &&
          SkipsOversizedAndScratchExhaustedGlyphs() &&
          SkipsPinnedCacheOverflowAndRepaintsOnInvalidation() &&
-         HandlesWideGlyphScanlineScratchExhaustion() && LruAndHistoricalViews() &&
+         HandlesWideGlyphScanlineScratchExhaustion() &&
+         PinsLaterVisibleHitBeforeEvictingForMiss() && LruAndHistoricalViews() &&
          LayoutUsesSizedRunsAndPinsEllipsis() && ArenaOwnsTtfStackText() &&
          MovingMaskMatchesTtfCompositors()
 #if MCUI_RENDER_VECTOR

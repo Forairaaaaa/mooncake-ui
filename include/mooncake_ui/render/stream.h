@@ -24,13 +24,14 @@ struct MemoryReadStream {
   std::size_t size = 0;
   std::size_t pos = 0;
 
-  ReadStream AsStream(bool allow_seek = true) {
+  ReadStream AsStream(bool allow_seek = true) & {
     return {
         .read = &ReadCallback,
         .seek = allow_seek ? &SeekCallback : nullptr,
         .user_data = this,
     };
   }
+  ReadStream AsStream(bool allow_seek = true) && = delete;
 
  private:
   static int32_t ReadCallback(void* user_data, uint8_t* dst, std::size_t max_bytes) {

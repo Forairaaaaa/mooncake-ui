@@ -51,6 +51,7 @@ class SoftwareRasterizer : public IRasterizer {
 
 #if MCUI_RENDER_TTF
   void RecordMissingTtfResources(const DrawCmd& cmd);
+  void PinCachedTtfGlyphs(const DrawCmd& cmd);
   bool PrepareTtfText(const DrawCmd& cmd);
   void DrawTtfText(const Surface& target, Point origin, const Rect& clip, const DrawCmd& cmd,
                    const IMaskSpanProvider* mask);

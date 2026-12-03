@@ -11,6 +11,7 @@
 #include "headless_backend.h"
 #include "mooncake_ui/render/canvas.h"
 #include "mooncake_ui/render/compositor.h"
+#include "mooncake_ui/render/frame_arena.h"
 #include "mooncake_ui/render/software_rasterizer.h"
 #include "mooncake_ui/render/text_layout.h"
 #if MCUI_RENDER_TTF
@@ -494,6 +495,36 @@ bool ClipsAndTruncatesPrimitiveInput() {
   CHECK(canvas.FillRect(3, kView, kRed));
   const auto& clip = list.Data()[1].clip;
   CHECK(clip.x == 2 && clip.y == 3 && clip.width == 6 && clip.height == 5);
+  return true;
+}
+
+bool FailedLongTextRewindsArena() {
+  constexpr char kText[] = "AAAAAAAAAAAAAAAAAAAAAAAAAA";
+  constexpr char kNoInk[] = "ZZZZZZZZZZZZZZZZZZZZZZZZZZ";
+  constexpr Glyph kGlyphs[] = {{'A', 1, 1, 0, 0, 1, 0}};
+  constexpr uint8_t kBitmap[] = {0x80};
+  const BitmapFont font{1, 0, FontBpp::k1Bit, kGlyphs, 1, kBitmap, sizeof(kBitmap)};
+  for (const bool bitmap_font : {false, true}) {
+    uint8_t arena_storage[128]{};
+    FrameArena arena(arena_storage, sizeof(arena_storage));
+    DrawCmd commands[2]{};
+    DisplayList list(commands, std::size(commands));
+    Canvas canvas(list, {0, 0, 32, 8}, &arena);
+    const auto record = [&](uint32_t id) {
+      return bitmap_font ? canvas.Text(id, {0, 0}, kText, font, kWhite)
+                         : canvas.Text(id, {0, 0}, kText, 1, kWhite);
+    };
+    CHECK(record(1));
+    const std::size_t used = arena.UsedBytes();
+    CHECK(used == sizeof(kText) && commands[0].payload.text.is_external);
+    CHECK(!record(1) && arena.UsedBytes() == used && list.Count() == 1);
+    CHECK(!canvas.Text(2, {0, 0}, kNoInk, font, kWhite));
+    CHECK(!canvas.Text(2, {100, 0}, kText, 255, kWhite));
+    CHECK(arena.UsedBytes() == used && list.Count() == 1);
+    CHECK(canvas.FillRect(2, {0, 0, 1, 1}, kRed));
+    CHECK(!record(3) && arena.UsedBytes() == used && list.Count() == 2);
+    CHECK(std::strcmp(commands[0].payload.text.external.ptr, kText) == 0);
+  }
   return true;
 }
 
@@ -1332,6 +1363,49 @@ bool RenderFrameSwapInvalidatesAliasedHistoryAfterPreflightFailure() {
   return true;
 }
 
+bool RenderFrameInvalidatesPartiallyOverlappingHistory() {
+  constexpr Rect kArea{0, 0, 8, 8};
+  constexpr Rect kOldBlock{1, 1, 2, 2};
+  constexpr Rect kNewBlock{5, 5, 2, 2};
+  for (const bool index_overlap : {false, true}) {
+    for (const bool swap : {false, true}) {
+      uint16_t pixels[kArea.Area()]{};
+      DrawCmd history[3]{}, separate[2]{}, recording[2]{};
+      int32_t slots[6]{};
+      HeadlessBackend backend({.width = kArea.width, .height = kArea.height});
+      SoftwareRasterizer rasterizer;
+      Compositor compositor(backend, rasterizer,
+                            {.primary_surface = {pixels, kArea.width, kArea.height, kArea.width},
+                             .prev_cmd_storage = history,
+                             .prev_cmd_capacity = 2,
+                             .prev_cmd_index_slots = index_overlap ? slots : nullptr,
+                             .prev_cmd_index_capacity = 4});
+      DisplayList safe(recording, std::size(recording));
+      Canvas safe_canvas(safe, kArea);
+      CHECK(safe_canvas.FillRect(1, kOldBlock, kRed));
+      CHECK(compositor.RenderFrame(safe).full_frame);
+      CHECK(Pixel(backend, kOldBlock.x, kOldBlock.y) == kRed.ToRgb565());
+      DrawCmd* const storage = index_overlap ? separate : history + 1;
+      DisplayList aliased(storage, 2, index_overlap ? slots + 2 : nullptr, 4);
+      Canvas alias_canvas(aliased, kArea);
+      CHECK(alias_canvas.FillRect(2, kNewBlock, kBlue));
+      const FrameStats stats = swap ? compositor.RenderFrameSwap(aliased)
+                                    : compositor.RenderFrame(aliased);
+      CHECK(stats.status == RenderStatus::kOk && stats.full_frame);
+      CHECK(stats.dirty_pixels == kArea.Area() && aliased.Data() == storage);
+      CHECK(aliased.Count() == (swap ? 0u : 1u));
+      CHECK(aliased.FindIndexById(2) == (swap ? -1 : 0) && history[0].id == 1);
+      CHECK(Pixel(backend, kOldBlock.x, kOldBlock.y) == kBlack.ToRgb565());
+      CHECK(Pixel(backend, kNewBlock.x, kNewBlock.y) == kBlue.ToRgb565());
+      safe.Clear();
+      CHECK(safe_canvas.FillRect(2, kNewBlock, kBlue));
+      CHECK(compositor.RenderFrame(safe).full_frame);
+      CHECK(compositor.RenderFrame(safe).status == RenderStatus::kIdle);
+    }
+  }
+  return true;
+}
+
 bool RenderFrameSwapFallbacksRefreshHistory() {
   constexpr Rect kArea{0, 0, 8, 8};
   uint16_t pixels[kArea.Area()]{};
@@ -1848,6 +1922,57 @@ bool OffscreenRejectsAliasesBeforeClearing() {
   CHECK(RenderToSurface(rasterizer, target, list) == RenderStatus::kInvalidConfig);
   CHECK(pixels[0] == 0xff00ffff);
   CHECK(RenderToSurface(rasterizer, {}, list) == RenderStatus::kInvalidConfig);
+  return true;
+}
+
+bool RejectsBitmapFontMetadataAliases() {
+  constexpr Rect kArea{0, 0, 1, 1};
+  Glyph glyphs[] = {{'A', 1, 1, 0, 0, 1, 0}, {'Z', 1, 1, 0, 0, 1, 0}};
+  constexpr uint8_t kBitmap[] = {0x80};
+  BitmapFont font{1, 0, FontBpp::k1Bit, glyphs, std::size(glyphs), kBitmap, sizeof(kBitmap)};
+  DrawCmd commands[2]{};
+  DisplayList list(commands, std::size(commands));
+  Canvas canvas(list, kArea);
+  SoftwareRasterizer rasterizer;
+  const auto verify_offscreen = [&](uint8_t* aliased_byte) {
+    const uint8_t before = *aliased_byte;
+    const auto target = Surface::FromAlpha8(aliased_byte, 1, 1, 1);
+    return RenderToSurface(rasterizer, target, list) == RenderStatus::kInvalidConfig &&
+           *aliased_byte == before;
+  };
+  CHECK(canvas.Text(1, {0, 0}, "A", font, kWhite));
+  CHECK(verify_offscreen(&font.baseline));
+  CHECK(verify_offscreen(reinterpret_cast<uint8_t*>(&glyphs[1].bitmap_offset)));
+
+#if MCUI_RENDER_EFFECTS
+  const auto verify_scratch = [&](EffectsScratch scratch) {
+    uint16_t pixel = kSentinel;
+    const Surface target{&pixel, 1, 1, 1};
+    CHECK(RenderToSurface(rasterizer, target, list, kBlack, true, nullptr, scratch) ==
+          RenderStatus::kInvalidConfig);
+    CHECK(pixel == kSentinel);
+    HeadlessBackend backend({.width = 1, .height = 1});
+    Compositor compositor(backend, rasterizer,
+                          {.primary_surface = target, .effects_scratch = scratch});
+    CHECK(compositor.RenderFrame(list).status == RenderStatus::kInvalidConfig);
+    CHECK(backend.BeginFrameCount() == 0 && pixel == kSentinel);
+    return true;
+  };
+  const EffectsScratch descriptor_scratch{&font, sizeof(font)};
+  const EffectsScratch glyph_scratch{&glyphs[1], sizeof(glyphs[1])};
+  CHECK(verify_scratch(descriptor_scratch) && verify_scratch(glyph_scratch));
+  const auto pass = [](const PixelPassContext&) { return RenderStatus::kOk; };
+  CHECK(canvas.CustomPixelPass(2, kArea, pass));
+  CHECK(verify_scratch(descriptor_scratch) && verify_scratch(glyph_scratch));
+#endif
+
+  list.Clear();
+  CHECK(canvas.Text(1, {0, 0}, "A", font, kWhite));
+  font.glyphs = nullptr;
+  uint8_t pixel = kSentinel & 0xff;
+  CHECK(RenderToSurface(rasterizer, Surface::FromAlpha8(&pixel, 1, 1, 1), list, kBlack, false) ==
+        RenderStatus::kOk);
+  CHECK(pixel == (kSentinel & 0xff));
   return true;
 }
 
@@ -2548,9 +2673,11 @@ bool RunTests() {
          RespectsMaskAndTargetClipping() && CullsByDrawOrderWithoutClearing() &&
          HandlesHistoryOverflowAndInvalidSurfaces() && RejectsInvalidHardwareConfiguration() &&
          SkipsHistoryCopyOnlyForEquivalentCommands() && UpdatesOnlyReorderedOverlap() &&
-         ClipsAndTruncatesPrimitiveInput() && WaitsBeforeWritingEachStrip() &&
+         ClipsAndTruncatesPrimitiveInput() && FailedLongTextRewindsArena() &&
+         WaitsBeforeWritingEachStrip() &&
          RenderFrameSwapAlternatesIndexedBuffers() && RenderFrameSwapFailuresPreserveInput() &&
          RenderFrameSwapInvalidatesAliasedHistoryAfterPreflightFailure() &&
+         RenderFrameInvalidatesPartiallyOverlappingHistory() &&
          RenderFrameSwapFallbacksRefreshHistory() &&
          AcceleratorFillsPreserveOrderAndMasks() && AcceleratorRoundRectsSplitAtTheSolidMiddle() &&
          InvalidBlitsPreservePendingWorkUnlessTheyClearZeroMask() &&
@@ -2561,7 +2688,7 @@ bool RunTests() {
          ByteSpansRespectWideStridesAndFinalRowPadding() &&
          DistinguishesFrameStatusAndRefreshesVersionedResources() &&
          RejectsOverlappingBuffersByByteRange() && OffscreenRejectsAliasesBeforeClearing() &&
-         OffscreenClearCoversPixelsOutsideTheReplayMask() &&
+         RejectsBitmapFontMetadataAliases() && OffscreenClearCoversPixelsOutsideTheReplayMask() &&
          RotatedBlitDoesNotCullItsBackground() && ClipScopeRestoresTransformAndQuality() &&
          MaskedRoundRectMatchesIndependentlyMaskedPixels() && AlphaMaskBlendAndAliases() &&
          AlphaMaskHistoryAndOcclusion() &&
