@@ -1,6 +1,6 @@
 # Development, simulation, and flashing guide
 
-This guide covers native unit tests, the WebAssembly build preset, optional Docker cross-compilation for ESP-IDF and PlatformIO, and host-side flashing. For standalone desktop, browser, and board examples, see [`examples/README.md`](../examples/README.md).
+This guide covers native unit tests, the WebAssembly build preset, optional Docker cross-compilation for ESP-IDF and PlatformIO, and host-side flashing. For standalone desktop, browser, Embedded Linux (DRM/KMS), and MCU board examples, see [`examples/README.md`](../examples/README.md).
 
 ## 1. Build and run native unit tests
 
