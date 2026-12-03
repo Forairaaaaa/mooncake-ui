@@ -27,7 +27,7 @@ The core library has no OS or bus dependencies and outputs standard pixel format
 
 * The repository ships three built-in backends: `backends/m5gfx/` (generic [LovyanGFX](https://github.com/lovyan03/LovyanGFX) / M5GFX adapter), `backends/headless/` (zero-dependency CLI simulation), and `backends/wasm/` (browser interactive workbench).
 * On MCUs, `mooncake-ui` sits on top of existing display drivers such as LovyanGFX or M5GFX, or connects to a custom `IDisplayBackend` (for example, internal-SRAM dual-strip async DMA with TE synchronization) and optional 2D hardware acceleration via `IRasterizer::FinishSurface` or `SoftwareRasterizer::SetAccelerator(IBlitFillAccelerator*)`.
-* On Embedded Linux and SBCs such as Raspberry Pi, applications can connect `IDisplayBackend` to `SDL2`, `fbdev`, or `DRM/KMS` and feed `evdev` events into `InputEvent`. The repository does not bundle pre-built Raspberry Pi or Linux `SDL2`/`fbdev`/`DRM` example apps.
+* On Embedded Linux and SBCs such as Raspberry Pi, the `linux_drm` example host connects `IDisplayBackend` to DRM/KMS and translates evdev events into `InputEvent`. Its Linux-specific integration lives alongside the other example platforms. See [Build and run the Linux DRM/KMS host](../examples/platforms/linux_drm/README.md).
 
 ### Pragmatic layered memory model
 
