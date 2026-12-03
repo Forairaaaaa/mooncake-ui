@@ -1,8 +1,11 @@
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <type_traits>
 
+#include "mooncake_ui/core/behaviors.h"
 #include "mooncake_ui/core/id.h"
 #include "mooncake_ui/core/observable.h"
 
@@ -118,15 +121,18 @@ bool DetachAndNotifyAgain() {
 bool BindingsBridgeState() {
   const Binding<int> invalid;
   int number = 4;
+  int readback = -1;
   const auto getter = [](const void* ctx) { return *static_cast<const int*>(ctx); };
   const auto setter = [](void* ctx, const int& value) { *static_cast<int*>(ctx) = value * 2; };
 
   CHECK(!invalid.Valid() && invalid.Get() == 0 && !invalid.Set(1));
+  CHECK(!invalid.SetAndRead(1, readback) && readback == -1);
   CHECK(!Binding<int>::FromPointer(nullptr).Valid());
   CHECK(!Binding<int>::FromCallbacks(&number, nullptr, setter).Set(5));
 
   const auto read_only = Binding<int>::FromCallbacks(&number, getter);
   CHECK(read_only.Valid() && read_only.ReadOnly() && !read_only.Set(3) && number == 4);
+  CHECK(!read_only.SetAndRead(3, readback) && readback == -1 && number == 4);
   const auto callbacks = Binding<int>::FromCallbacks(&number, getter, setter);
   CHECK(callbacks.Valid() && !callbacks.ReadOnly() && callbacks.Set(3) && callbacks.Get() == 6);
   const auto pointer = Binding<int>::FromPointer(&number);
@@ -139,6 +145,80 @@ bool BindingsBridgeState() {
   const auto binding = Binding<int>::FromObservable(observed);
   CHECK(binding.Set(8) && binding.Get() == 8 && observed.Get() == 8 && notifications == 1);
   CHECK(binding.Set(8) && notifications == 1);
+  CHECK(binding.SetAndRead(8, readback) && readback == 8 && notifications == 1);
+  return true;
+}
+
+bool BindingCopiesInputBeforeOwnerDies() {
+  struct Owner {
+    Observable<int> observed{1};
+    int next = 2;
+  };
+  auto owner = std::make_unique<Owner>();
+  ObserverNode destroy([](void* ctx) { static_cast<decltype(owner)*>(ctx)->reset(); }, &owner);
+  owner->observed.Subscribe(destroy);
+  const auto binding = Binding<int>::FromObservable(owner->observed);
+  int readback = 0;
+
+  CHECK(binding.SetAndRead(owner->next, readback));
+  CHECK(!owner && !destroy.Attached() && readback == 2);
+  return true;
+}
+
+bool ToggleSurvivesPublisherDestruction() {
+  auto observed = std::make_unique<Observable<bool>>(false);
+  ObserverNode destroy([](void* ctx) { static_cast<decltype(observed)*>(ctx)->reset(); },
+                       &observed);
+  observed->Subscribe(destroy);
+  const auto binding = Binding<bool>::FromObservable(*observed);
+  const InputEvent select{.type = InputEventType::kKeyDown, .key = KeyCode::kSelect};
+
+  const auto result = UpdateToggleable({}, nullptr, binding, &select, nullptr, 0, true);
+  CHECK(!observed && !destroy.Attached());
+  CHECK(result.checked && result.changed && result.visual_position == 1.0f);
+  return true;
+}
+
+bool RangeSurvivesPublisherDestruction() {
+  auto observed = std::make_unique<Observable<float>>(25.0f);
+  ObserverNode destroy([](void* ctx) { static_cast<decltype(observed)*>(ctx)->reset(); },
+                       &observed);
+  observed->Subscribe(destroy);
+  const auto binding = Binding<float>::FromObservable(*observed);
+  const RangeConfig config{.step = 25.0f};
+  const InputEvent advance{.type = InputEventType::kEncoderDelta, .encoder_delta = 1};
+
+  const auto result = UpdateRange(config, nullptr, binding, &advance, nullptr, true);
+  CHECK(!observed && !destroy.Attached());
+  CHECK(result.changed && result.value == 50.0f && result.normalized == 0.5f);
+  return true;
+}
+
+bool RangeUsesClampedBindingReadback() {
+  const RangeConfig config{.step = 25.0f};
+  const InputEvent advance{.type = InputEventType::kEncoderDelta, .encoder_delta = 1};
+  Observable<float> observed(25.0f);
+  ObserverNode clamp_observed(
+      [](void* ctx) {
+        auto& observable = *static_cast<Observable<float>*>(ctx);
+        observable.Set(std::min(observable.Get(), 40.0f));
+      },
+      &observed);
+  observed.Subscribe(clamp_observed);
+
+  float stored = 25.0f;
+  const auto callbacks = Binding<float>::FromCallbacks(
+      &stored, [](const void* ctx) { return *static_cast<const float*>(ctx); },
+      [](void* ctx, const float& next) { *static_cast<float*>(ctx) = std::min(next, 40.0f); });
+
+  const Binding<float> bindings[] = {Binding<float>::FromObservable(observed), callbacks};
+  for (const auto& binding : bindings) {
+    const auto changed = UpdateRange(config, nullptr, binding, &advance, nullptr, true);
+    CHECK(changed.changed && changed.value == 40.0f && changed.normalized == 0.4f);
+    const auto unchanged = UpdateRange(config, nullptr, binding, &advance, nullptr, true);
+    CHECK(!unchanged.changed && unchanged.value == 40.0f && unchanged.normalized == 0.4f);
+  }
+  CHECK(observed.Get() == 40.0f && stored == 40.0f);
   return true;
 }
 
@@ -146,5 +226,7 @@ bool BindingsBridgeState() {
 
 bool RunTests() {
   return ResolvesScopedIds() && ObserverLifetimesAndMovingSubscriptions() &&
-         DetachAndNotifyAgain() && BindingsBridgeState();
+         DetachAndNotifyAgain() && BindingsBridgeState() && BindingCopiesInputBeforeOwnerDies() &&
+         ToggleSurvivesPublisherDestruction() && RangeSurvivesPublisherDestruction() &&
+         RangeUsesClampedBindingReadback();
 }

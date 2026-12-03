@@ -99,7 +99,7 @@ std::size_t GestureRecognizer::ProcessPointer(const InputEvent& event, GestureEv
       emit(StartsAtEdge(direction) ? GestureType::kEdgeSwipe : GestureType::kSwipe, Delta(dx, dy),
            direction);
     }
-  } else if (!long_press_fired_) {
+  } else if (!long_press_fired_ && distance < config_.drag_threshold_px) {
     emit(GestureType::kTap);
   }
   Reset();

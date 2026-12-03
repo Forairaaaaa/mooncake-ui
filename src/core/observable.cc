@@ -67,7 +67,7 @@ void ObservableBase::Unsubscribe(ObserverNode& node) {
 
 std::size_t ObservableBase::ObserverCount() const { return count_; }
 
-void ObservableBase::NotifyAll() {
+bool ObservableBase::NotifyAll() {
   struct ScopedNotification : NotificationCursor {
     [[gnu::noinline]] explicit ScopedNotification(ObservableBase& observable)
         : NotificationCursor{&observable, observable.head_, observable.cursor_} {
@@ -89,6 +89,7 @@ void ObservableBase::NotifyAll() {
       node->callback_(node->user_data_);
     }
   }
+  return cursor.owner != nullptr;
 }
 
 }

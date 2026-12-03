@@ -3,9 +3,13 @@
 #include <iostream>
 #include <limits>
 
+#include "mooncake_ui/core/animator.h"
+#include "mooncake_ui/core/behaviors.h"
 #include "mooncake_ui/core/focus.h"
+#include "mooncake_ui/core/gesture.h"
 #include "mooncake_ui/core/hit_test.h"
 #include "mooncake_ui/core/input.h"
+#include "mooncake_ui/core/state_store.h"
 #include "mooncake_ui/render/types.h"
 
 namespace {
@@ -99,9 +103,102 @@ bool EmptyFocusableEntriesParticipateOnlyInNavigation() {
   return true;
 }
 
+bool ClickableTapRequiresBothEndpointsInside() {
+  const ClickableConfig config{.bounds = kBounds};
+  GestureEvent tap{.type = GestureType::kTap, .start_pos = {0, 0}, .pos = {3, 4}};
+  CHECK(!UpdateClickable(config, nullptr, nullptr, &tap, 0, false).clicked);
+  CHECK(UpdateClickable({.bounds = {0, 0, 10, 10}}, nullptr, nullptr, &tap, 0, false).clicked);
+
+  tap.start_pos = {2, 3};
+  CHECK(UpdateClickable(config, nullptr, nullptr, &tap, 0, false).clicked);
+  tap.pos = {32, 4};
+  CHECK(!UpdateClickable(config, nullptr, nullptr, &tap, 0, false).clicked);
+  return true;
+}
+
+bool DragStartCancelsPointerClick() {
+  const ClickableConfig config{.bounds = kBounds};
+  WidgetStateSlot slot;
+  const InputEvent down{InputEventType::kPointerDown, 0, {3, 4}};
+  const InputEvent move{InputEventType::kPointerMove, 1, {11, 4}};
+  const InputEvent up{InputEventType::kPointerUp, 2, move.pos};
+  const GestureEvent drag_start{.type = GestureType::kDragStart,
+                                .start_pos = down.pos,
+                                .pos = move.pos};
+  const GestureEvent drag_end{.type = GestureType::kDragEnd, .start_pos = down.pos, .pos = up.pos};
+
+  CHECK(UpdateClickable(config, &slot, &down, nullptr, 0, false).pressed);
+  const auto cancelled = UpdateClickable(config, &slot, &move, &drag_start, 1, false);
+  CHECK(!cancelled.pressed && !cancelled.clicked && slot.press_source == PressSource::kNone);
+  const auto released = UpdateClickable(config, &slot, &up, &drag_end, 1, false);
+  CHECK(!released.pressed && !released.clicked);
+  return true;
+}
+
+bool PointerExitCancelsPressAndHold() {
+  WidgetStateSlot slot;
+  const InputEvent down{InputEventType::kPointerDown, 0, {2, 3}};
+  const InputEvent outside{InputEventType::kPointerMove, 50, {1, 3}};
+  const InputEvent inside{InputEventType::kPointerMove, 100, down.pos};
+  const InputEvent up{InputEventType::kPointerUp, 150, down.pos};
+  ClickableConfig config{.bounds = kBounds};
+
+  CHECK(UpdateClickable(config, &slot, &down, nullptr, 0, false).pressed);
+  CHECK(!UpdateClickable(config, &slot, &outside, nullptr, 0, false).pressed);
+  CHECK(!UpdateClickable(config, &slot, &inside, nullptr, 0, false).pressed);
+  CHECK(!UpdateClickable(config, &slot, &up, nullptr, 0, false).clicked);
+
+  config.hold_confirm_ms = 100;
+  const auto started = UpdateClickable(config, &slot, &down, nullptr, 50, false);
+  CHECK(started.pressed && !started.confirmed && started.hold_progress == 0.5f);
+  CHECK(slot.hold_elapsed_ms == 50);
+  const auto cancelled = UpdateClickable(config, &slot, &outside, nullptr, 50, false);
+  CHECK(!cancelled.pressed && !cancelled.confirmed && cancelled.hold_progress == 0.0f);
+  CHECK(slot.press_source == PressSource::kNone && slot.hold_elapsed_ms == 0 &&
+        !slot.hold_confirmed);
+  CHECK(!UpdateClickable(config, &slot, nullptr, nullptr, 100, false).confirmed);
+  CHECK(!UpdateClickable(config, &slot, &inside, nullptr, 100, false).confirmed);
+
+  const InputEvent select{.type = InputEventType::kKeyDown, .key = KeyCode::kSelect};
+  CHECK(UpdateClickable(config, &slot, &select, nullptr, 50, true).pressed);
+  const auto key_held = UpdateClickable(config, &slot, &outside, nullptr, 50, true);
+  CHECK(key_held.pressed && key_held.confirmed && slot.press_source == PressSource::kKey);
+  return true;
+}
+
+bool QuantizedSpringAndScrollBounceSettle() {
+  constexpr float kBase = 100000.0f;
+  constexpr float kOvershoot = 100000.0625f;
+  SpringState spring;
+  spring.SnapTo(kBase);
+  spring.SetTarget(kOvershoot);
+  CHECK(spring.active && !spring.Step(0));
+  CHECK(spring.Step(1) && spring.active && spring.value == kBase && spring.velocity > 0.0f);
+  for (int frame = 0; frame < 2000 && spring.active; ++frame) {
+    spring.Step(1);
+  }
+  CHECK(!spring.active && spring.value == kOvershoot && spring.velocity == 0.0f);
+  CHECK(!spring.Step(1));
+
+  ScrollState scroll;
+  scroll.SetRange(0.0f, kBase);
+  scroll.BeginDrag();
+  scroll.DragBy(kOvershoot);
+  scroll.EndDrag(0.0f);
+  CHECK(scroll.active && scroll.offset == kOvershoot && !scroll.Step(0));
+  for (int frame = 0; frame < 2000 && scroll.active; ++frame) {
+    scroll.Step(1);
+  }
+  CHECK(!scroll.active && scroll.offset == kBase && scroll.velocity == 0.0f);
+  CHECK(!scroll.Step(1));
+  return true;
+}
+
 }
 
 bool RunTests() {
   return HitOrderAndBounds() && KeyboardAndEncoderNavigateEligibleEntries() &&
-         EmptyFocusableEntriesParticipateOnlyInNavigation();
+         EmptyFocusableEntriesParticipateOnlyInNavigation() &&
+         ClickableTapRequiresBothEndpointsInside() && DragStartCancelsPointerClick() &&
+         PointerExitCancelsPressAndHold() && QuantizedSpringAndScrollBounceSettle();
 }

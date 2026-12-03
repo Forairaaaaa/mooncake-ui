@@ -24,12 +24,8 @@ void SetPressSource(WidgetStateSlot* slot, PressSource source) {
 
 template <typename T>
 bool WriteAndRead(const Binding<T>& binding, T next, T& value) {
-  if (!binding.Set(next)) {
-    return false;
-  }
   const T previous = value;
-  value = binding.Get();
-  return value != previous;
+  return binding.SetAndRead(next, value) && value != previous;
 }
 
 int RangeSteps(const InputEvent& input, Axis axis) {
@@ -90,6 +86,7 @@ ClickableResult UpdateClickable(const ClickableConfig& config, WidgetStateSlot* 
   }
 
   const bool hold = config.hold_confirm_ms != 0;
+  const bool drag_started = gesture != nullptr && gesture->type == GestureType::kDragStart;
   ClickableResult result{.focused = is_focused};
   const bool select_released =
       input != nullptr && input->type == InputEventType::kKeyUp && input->key == KeyCode::kSelect;
@@ -107,9 +104,16 @@ ClickableResult UpdateClickable(const ClickableConfig& config, WidgetStateSlot* 
           SetPressSource(slot, PressSource::kNone);
         }
         break;
+      case InputEventType::kPointerMove:
+        if (slot != nullptr && slot->press_source == PressSource::kPointer &&
+            !ContainsPoint(config.bounds, input->pos)) {
+          SetPressSource(slot, PressSource::kNone);
+        }
+        break;
       case InputEventType::kPointerUp:
         if (slot != nullptr && slot->press_source == PressSource::kPointer) {
-          result.clicked = !hold && slot->pressed && ContainsPoint(config.bounds, input->pos);
+          result.clicked = !hold && !drag_started && slot->pressed &&
+                           ContainsPoint(config.bounds, input->pos);
           SetPressSource(slot, PressSource::kNone);
         }
         break;
@@ -129,7 +133,11 @@ ClickableResult UpdateClickable(const ClickableConfig& config, WidgetStateSlot* 
         break;
     }
   }
+  if (drag_started && slot != nullptr && slot->press_source == PressSource::kPointer) {
+    SetPressSource(slot, PressSource::kNone);
+  }
   if (!hold && gesture != nullptr && gesture->type == GestureType::kTap &&
+      ContainsPoint(config.bounds, gesture->start_pos) &&
       ContainsPoint(config.bounds, gesture->pos)) {
     result.clicked = true;
   }

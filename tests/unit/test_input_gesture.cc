@@ -38,6 +38,38 @@ bool TapAndNonPointerEvents() {
   return true;
 }
 
+bool TapRequiresReleaseWithinDragThreshold() {
+  GestureRecognizer recognizer({120, 120}, {.drag_threshold_px = 8});
+  constexpr InputEvent kDown{InputEventType::kPointerDown, 100, {20, 20}};
+  GestureEvent output[2]{};
+  CHECK(recognizer.ProcessPointer(kDown, output, 2) == 0);
+  CHECK(recognizer.ProcessPointer({InputEventType::kPointerUp, 120, {80, 80}}, output, 2) == 0);
+  CHECK(!recognizer.IsPointerDown() && !recognizer.IsDragging());
+
+  CHECK(recognizer.ProcessPointer(kDown, output, 2) == 0);
+  CHECK(recognizer.ProcessPointer({InputEventType::kPointerUp, 120, {20, 12}}, output, 2) == 0);
+  CHECK(!recognizer.IsPointerDown());
+
+  CHECK(recognizer.ProcessPointer(kDown, output, 2) == 0);
+  CHECK(recognizer.ProcessPointer({InputEventType::kPointerUp, 120, {27, 20}}, output, 2) == 1);
+  CHECK(output[0].type == GestureType::kTap);
+  return true;
+}
+
+bool NonpositiveDragThresholdRejectsStationaryTap() {
+  constexpr InputEvent kDown{InputEventType::kPointerDown, 100, {20, 20}};
+  constexpr InputEvent kUp{InputEventType::kPointerUp, 120, kDown.pos};
+  GestureEvent output;
+  GestureRecognizer zero_threshold({120, 120}, {.drag_threshold_px = 0});
+  CHECK(zero_threshold.ProcessPointer(kDown, &output, 1) == 0);
+  CHECK(zero_threshold.ProcessPointer(kUp, &output, 1) == 0);
+
+  GestureRecognizer negative_threshold({120, 120}, {.drag_threshold_px = -1});
+  CHECK(negative_threshold.ProcessPointer(kDown, &output, 1) == 0);
+  CHECK(negative_threshold.ProcessPointer(kUp, &output, 1) == 0);
+  return true;
+}
+
 bool DragThresholdAndTruncation() {
   GestureRecognizer recognizer({120, 120});
   GestureEvent output[2]{};
@@ -163,7 +195,8 @@ bool LongPressAcrossClockWrap() {
 }
 
 bool RunTests() {
-  return TapAndNonPointerEvents() && DragThresholdAndTruncation() &&
+  return TapAndNonPointerEvents() && TapRequiresReleaseWithinDragThreshold() &&
+         NonpositiveDragThresholdRejectsStationaryTap() && DragThresholdAndTruncation() &&
          LongPressWithTimeAndCapacityLimits() && SingleSlotLongPress() &&
          LongPressAcrossClockWrap() && SwipeAndAllEdges();
 }

@@ -110,9 +110,16 @@ void AdvanceSpring(SpringState& spring, double seconds, const SpringConfig& conf
 
   if (finished() || !std::isfinite(state.error) || !std::isfinite(state.scaled_velocity)) {
     spring.SnapTo(spring.target);
+    return;
+  }
+
+  const float next_value = FiniteFloat(state.error + spring.target);
+  const float next_velocity = FiniteFloat(state.scaled_velocity * frequency);
+  if (next_value == spring.value && next_velocity == spring.velocity) {
+    spring.SnapTo(spring.target);
   } else {
-    spring.value = FiniteFloat(state.error + spring.target);
-    spring.velocity = FiniteFloat(state.scaled_velocity * frequency);
+    spring.value = next_value;
+    spring.velocity = next_velocity;
   }
 }
 

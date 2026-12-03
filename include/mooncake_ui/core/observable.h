@@ -46,7 +46,7 @@ class ObservableBase {
   std::size_t ObserverCount() const;
 
  protected:
-  void NotifyAll();
+  bool NotifyAll();
 
  private:
   struct NotificationCursor {
@@ -76,6 +76,18 @@ class Observable : public ObservableBase {
     return true;
   }
 
+  bool SetAndRead(const T& value, T& out) {
+    if (value == value_) {
+      out = value_;
+      return false;
+    }
+    value_ = value;
+    const T committed = value_;
+    const bool alive = NotifyAll();
+    out = alive ? value_ : committed;
+    return true;
+  }
+
  private:
   T value_;
 };
@@ -89,9 +101,13 @@ class Binding {
   Binding() = default;
 
   static Binding FromObservable(Observable<T>& obs) {
-    return FromCallbacks(
+    return Binding(
         &obs, [](const void* ctx) -> T { return static_cast<const Observable<T>*>(ctx)->Get(); },
-        [](void* ctx, const T& value) { static_cast<Observable<T>*>(ctx)->Set(value); });
+        [](void* ctx, const T& value) { static_cast<Observable<T>*>(ctx)->Set(value); },
+        [](void* ctx, const T& value, T& out) {
+          static_cast<Observable<T>*>(ctx)->SetAndRead(value, out);
+          return true;
+        });
   }
 
   static Binding FromPointer(T* ptr) {
@@ -119,12 +135,27 @@ class Binding {
     return true;
   }
 
+  bool SetAndRead(const T& value, T& out) const {
+    if (set_read_ != nullptr) {
+      return set_read_(ctx_, value, out);
+    }
+    if (!Set(value)) {
+      return false;
+    }
+    out = Get();
+    return true;
+  }
+
  private:
-  Binding(void* ctx, Getter getter, Setter setter) : ctx_(ctx), getter_(getter), setter_(setter) {}
+  using SetReadFn = bool (*)(void* ctx, const T& value, T& out);
+
+  Binding(void* ctx, Getter getter, Setter setter, SetReadFn set_read = nullptr)
+      : ctx_(ctx), getter_(getter), setter_(setter), set_read_(set_read) {}
 
   void* ctx_ = nullptr;
   Getter getter_ = nullptr;
   Setter setter_ = nullptr;
+  SetReadFn set_read_ = nullptr;
 };
 
 }
