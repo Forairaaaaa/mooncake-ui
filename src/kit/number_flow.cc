@@ -538,6 +538,7 @@ NumberFlowResult PageBuilder::NumberFlow(const NumberFlowProps& props) {
     retained->active = frame.animating || retained->content_width.active;
   }
 
+  const bool animating = retained != nullptr && retained->active;
   const auto rect = place(width, metrics.height);
   if (IsVisible(rect)) {
     if (const auto custom = styles_.draw_number_flow) {
@@ -547,7 +548,7 @@ NumberFlowResult PageBuilder::NumberFlow(const NumberFlowProps& props) {
                      metrics, width, diagnostics_);
     }
   }
-  return {.rect = rect, .animating = retained != nullptr && retained->active};
+  return {.rect = rect, .animating = animating};
 }
 
 }

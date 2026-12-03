@@ -70,21 +70,42 @@ void LockTarget(RollerState& state, int64_t row, int count, int16_t item_height,
   state.active = state.snapping = state.has_target = true;
 }
 
-void CommitTarget(RollerState& state, RollerResult& result, const RollerProps& props, int64_t row,
-                  int count, int16_t item_height, bool animate) {
+struct RollerStateRef {
+  RollerState* state;
+  KitStateStore* store;
+  core::WidgetId id;
+};
+
+void CommitTarget(RollerStateRef& retained, RollerResult& result, const RollerProps& props,
+                  int64_t row, int count, int16_t item_height, bool animate) {
   const int next = SelectedIndex(row, count, props.loop);
   if (next != result.selected) {
-    if (props.selected.Set(next)) {
-      result.selected = state.last_selected = next;
+    if (props.selected.Valid() && !props.selected.ReadOnly() && props.selected.Set(next)) {
+      result.selected = next;
       result.changed = true;
+      if (retained.store != nullptr) {
+        retained.state = retained.store->FindRoller(retained.id);
+      }
     } else {
-      row = NearestRow(result.selected, state.visual_offset / item_height, count, props.loop);
+      row = NearestRow(result.selected, retained.state->visual_offset / item_height,
+                       count, props.loop);
     }
   }
+  auto* state = retained.state;
+  if (state == nullptr) {
+    return;
+  }
+  if (!state->initialized) {
+    state->SnapTo(result.selected, item_height);
+    state->last_option_count = count;
+    state->last_loop = props.loop;
+    return;
+  }
+  state->last_selected = result.selected;
   if (animate) {
-    LockTarget(state, row, count, item_height, props.loop);
+    LockTarget(*state, row, count, item_height, props.loop);
   } else {
-    state.SnapTo(result.selected, item_height);
+    state->SnapTo(result.selected, item_height);
   }
 }
 
@@ -105,9 +126,10 @@ void DragTo(RollerState& state, int16_t y, int count, int16_t item_height, bool 
   }
 }
 
-void UpdateGesture(RollerState& state, RollerResult& result, const RollerProps& props,
+void UpdateGesture(RollerStateRef& retained, RollerResult& result, const RollerProps& props,
                    const core::GestureEvent& gesture, const Rect& rect, const Rect& hit_rect,
                    int count, int16_t item_height, bool animate) {
+  auto& state = *retained.state;
   switch (gesture.type) {
     case core::GestureType::kDragStart:
       if (!hit_rect.Contains({gesture.start_pos.x, gesture.start_pos.y, 1, 1}) ||
@@ -138,7 +160,7 @@ void UpdateGesture(RollerState& state, RollerResult& result, const RollerProps& 
         } else {
           const auto row = std::llround(state.visual_offset / item_height);
           const auto target = props.loop ? row : SelectedIndex(row, count, false);
-          CommitTarget(state, result, props, target, count, item_height, false);
+          CommitTarget(retained, result, props, target, count, item_height, false);
         }
       }
       break;
@@ -152,7 +174,7 @@ void UpdateGesture(RollerState& state, RollerResult& result, const RollerProps& 
         if ((state.active && !state.has_target) ||
             SelectedIndex(row, count, props.loop) != result.selected) {
           state.velocity = 0.0f;
-          CommitTarget(state, result, props, row, count, item_height, animate);
+          CommitTarget(retained, result, props, row, count, item_height, animate);
         }
       }
       break;
@@ -174,8 +196,9 @@ int StepFor(const core::InputEvent* event) {
   return 0;
 }
 
-void UpdateStep(RollerState& state, RollerResult& result, const RollerProps& props, int step,
+void UpdateStep(RollerStateRef& retained, RollerResult& result, const RollerProps& props, int step,
                 int count, int16_t item_height, bool animate) {
+  auto& state = *retained.state;
   const int64_t base =
       state.has_target
           ? state.target_row
@@ -186,18 +209,19 @@ void UpdateStep(RollerState& state, RollerResult& result, const RollerProps& pro
   const int next = SelectedIndex(row, count, props.loop);
   state.velocity = 0.0f;
   if ((state.active && !state.has_target) || next != result.selected) {
-    CommitTarget(state, result, props, row, count, item_height, animate);
+    CommitTarget(retained, result, props, row, count, item_height, animate);
   } else {
     state.target_row = static_cast<int>(row);
   }
 }
 
-void Advance(RollerState& state, RollerResult& result, const RollerProps& props, int count,
+void Advance(RollerStateRef& retained, RollerResult& result, const RollerProps& props, int count,
              int16_t item_height, uint32_t dt_ms) {
-  if (dt_ms == 0 || !state.active || state.dragging) {
+  if (dt_ms == 0 || !retained.state->active || retained.state->dragging) {
     return;
   }
-  if (!state.has_target) {
+  if (!retained.state->has_target) {
+    auto& state = *retained.state;
     const double seconds = std::min(dt_ms, uint32_t{50}) * 0.001;
     state.velocity *= std::exp(-6.0f * static_cast<float>(seconds));
     state.visual_offset += state.velocity * seconds;
@@ -211,9 +235,13 @@ void Advance(RollerState& state, RollerResult& result, const RollerProps& props,
     }
     const auto row = std::llround(state.visual_offset / item_height);
     const auto target = props.loop ? row : SelectedIndex(row, count, false);
-    CommitTarget(state, result, props, target, count, item_height, true);
+    CommitTarget(retained, result, props, target, count, item_height, true);
+    if (retained.state == nullptr || !retained.state->has_target) {
+      return;
+    }
   }
 
+  auto& state = *retained.state;
   const double target_px = static_cast<double>(state.target_row) * item_height;
   const double previous = state.visual_offset;
   core::SpringState spring{.value = static_cast<float>(previous - target_px),
@@ -333,12 +361,15 @@ RollerResult PageBuilder::Roller(const RollerProps& props) {
   result.visual_index = result.selected;
 
   auto* state = props.state;
-  if (state == nullptr && context_.kit_state != nullptr && id != core::kInvalidWidgetId) {
-    state = context_.kit_state->GetOrCreateRoller(id);
+  auto* store = state == nullptr ? context_.kit_state : nullptr;
+  if (store != nullptr && id != core::kInvalidWidgetId) {
+    state = store->GetOrCreateRoller(id);
     diagnostics_.dropped_slots += state == nullptr;
   }
+  RollerStateRef retained{state, store, id};
   if (state != nullptr) {
     const bool animate = ResolveMotion(props.motion);
+    const bool external_sync = state->initialized && state->last_selected != result.selected;
     if (!state->initialized || state->last_item_height != item_height ||
         state->last_option_count != count || state->last_loop != props.loop) {
       state->SnapTo(result.selected, item_height);
@@ -365,20 +396,27 @@ RollerResult PageBuilder::Roller(const RollerProps& props) {
           (route.hit_rect.Empty() || (scroll_ != nullptr && scroll_->consumes_pointer))) {
         state->SnapTo(result.selected, item_height);
       }
-      if (route.gesture != nullptr && !route.hit_rect.Empty()) {
-        UpdateGesture(*state, result, props, *route.gesture, rect, route.hit_rect, count,
+      if (!external_sync && route.gesture != nullptr && !route.hit_rect.Empty()) {
+        UpdateGesture(retained, result, props, *route.gesture, rect, route.hit_rect, count,
                       item_height, animate);
       }
-      if (route.focused && !state->dragging) {
+      if (!external_sync && route.focused && retained.state != nullptr &&
+          !retained.state->dragging) {
         const int step = StepFor(route.input);
         if (step != 0) {
-          UpdateStep(*state, result, props, step, count, item_height, animate);
+          UpdateStep(retained, result, props, step, count, item_height, animate);
         }
       }
-      Advance(*state, result, props, count, item_height, context_.dt_ms);
+      if (retained.state != nullptr) {
+        Advance(retained, result, props, count, item_height, context_.dt_ms);
+      }
     }
-    result.dragging = state->dragging;
-    result.visual_index = state->visual_offset / item_height;
+    if (retained.state != nullptr) {
+      result.dragging = retained.state->dragging;
+      result.visual_index = retained.state->visual_offset / item_height;
+    } else {
+      result.visual_index = result.selected;
+    }
   }
 
   if (IsVisible(rect)) {

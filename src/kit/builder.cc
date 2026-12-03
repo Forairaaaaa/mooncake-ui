@@ -28,26 +28,37 @@ int AxisPosition(render::Point point, bool horizontal) {
   return horizontal ? point.x : point.y;
 }
 
-void UpdateScroll(core::ScrollState& state, const ScrollViewProps& props, const Rect& viewport,
+void UpdateScroll(core::WidgetStateSlot& slot, const ScrollViewProps& props, const Rect& viewport,
                   const core::GestureEvent& gesture) {
+  auto& state = slot.scroll;
   const bool horizontal = props.axis == core::Axis::kHorizontal;
   const int delta = AxisPosition(gesture.delta, horizontal);
+  const int position = AxisPosition(gesture.pos, horizontal);
   switch (gesture.type) {
     case core::GestureType::kDragStart:
       if (std::abs(delta) >= std::abs(AxisPosition(gesture.delta, !horizontal)) &&
           viewport.Contains({gesture.start_pos.x, gesture.start_pos.y, 1, 1})) {
         state.BeginDrag();
         state.DragBy(-delta, props.scroll_config);
+        // The ScrollView's inactive spring retains the threshold-crossing sample between builds.
+        slot.spring.SnapTo(position);
+        slot.spring_initialized = true;
       }
       break;
     case core::GestureType::kDragMove:
-      state.DragBy(-delta, props.scroll_config);
+      if (state.dragging) {
+        if (!slot.spring_initialized || slot.spring.value != position) {
+          state.DragBy(-delta, props.scroll_config);
+        }
+        slot.spring_initialized = false;
+      }
       break;
     case core::GestureType::kDragEnd:
       if (state.dragging) {
         const int displacement = AxisPosition(gesture.start_pos, horizontal) -
                                  AxisPosition(gesture.pos, horizontal);
         state.EndDrag(gesture.elapsed_ms == 0 ? 0.0f : displacement * 1000.0f / gesture.elapsed_ms);
+        slot.spring_initialized = false;
       }
       break;
     default:
@@ -310,6 +321,8 @@ bool PageBuilder::BeginScrollView(const ScrollViewProps& props, ScrollFrame& scr
 
   const LayoutRect placement = AllocateRect(props.width, props.height);
   scroll.parent = scroll_;
+  const bool parent_consumes = scroll.parent != nullptr && scroll.parent->consumes_pointer;
+  scroll.consumes_pointer = parent_consumes;
   scroll.id = ResolveId(props.id);
   scroll.horizontal = props.axis == core::Axis::kHorizontal;
   scroll.visible_clip = placement.ToRect().Intersect(
@@ -336,20 +349,20 @@ bool PageBuilder::BeginScrollView(const ScrollViewProps& props, ScrollFrame& scr
     }
   } else if (scroll.slot != nullptr) {
     auto& state = scroll.slot->scroll;
-    if (context_.z_layer < context_.min_z_layer) {
+    if (context_.z_layer < context_.min_z_layer || parent_consumes) {
       if (state.dragging) {
         state.EndDrag(0.0f);
+        scroll.slot->spring_initialized = false;
       }
     } else {
       scroll.consumes_pointer = state.dragging;
       if (context_.gesture != nullptr && !HigherLayerHit(context_, *context_.gesture)) {
-        UpdateScroll(state, props, scroll.visible_clip, *context_.gesture);
+        UpdateScroll(*scroll.slot, props, scroll.visible_clip, *context_.gesture);
         scroll.consumes_pointer |= state.dragging;
       }
     }
     offset = state.offset;
   }
-  scroll.consumes_pointer |= scroll.parent != nullptr && scroll.parent->consumes_pointer;
 
   PushLayout(scroll.horizontal ? Layout::kHorizontal : Layout::kVertical, placement,
              std::max<int16_t>(0, DefaultSpacing(props.gap, theme_.gap)), props.padding);
@@ -374,16 +387,23 @@ PageBuilder::ScrollMetrics PageBuilder::GetScrollMetrics(const ScrollFrame& scro
 
 void PageBuilder::UpdateScrollRange(core::ScrollState& state, const ScrollFrame& scroll,
                                    const ScrollMetrics& metrics) {
-  state.SetRange(0.0f, metrics.max_offset);
-  if (scroll.focused_start < scroll.focused_end && !state.dragging) {
+  const bool owns_pointer =
+      scroll.consumes_pointer && (scroll.parent == nullptr || !scroll.parent->consumes_pointer);
+  const bool released_with_velocity = owns_pointer && state.velocity != 0.0f;
+  if (scroll.focused_start < scroll.focused_end && !state.dragging && !released_with_velocity) {
     const int64_t start = scroll.horizontal ? scroll.viewport.x : scroll.viewport.y;
     const int64_t end = start + metrics.viewport_extent;
     const float adjustment =
         FocusAdjustment(start, end, scroll.focused_start, scroll.focused_end);
-    const float current_offset = std::isfinite(state.offset) ? state.offset : 0.0f;
-    state.offset = std::clamp(current_offset + adjustment, 0.0f, metrics.max_offset);
-    state.EndDrag(0.0f);
+    if (adjustment != 0.0f || state.velocity == 0.0f) {
+      const float current_offset = std::isfinite(state.offset) ? state.offset : 0.0f;
+      state.offset = std::clamp(current_offset + adjustment, 0.0f, metrics.max_offset);
+    }
+    if (adjustment != 0.0f) {
+      state.EndDrag(0.0f);
+    }
   }
+  state.SetRange(0.0f, metrics.max_offset);
 }
 
 void PageBuilder::EndScrollView(const ScrollViewProps& props, const ScrollFrame& scroll) {
@@ -614,6 +634,11 @@ PageBuilder::Interaction PageBuilder::PrepareInteraction(WidgetId id, const Layo
   }
   if (route.input != nullptr && route.input->type == core::InputEventType::kPointerDown &&
       !AcceptsPointer(id, route.input->pos)) {
+    if (route.slot != nullptr && route.slot->pressed &&
+        route.slot->press_source == core::PressSource::kPointer) {
+      route.pointer_cancelled = true;
+      ClearPress(*route.slot);
+    }
     route.input = nullptr;
   }
   if (route.gesture != nullptr) {
@@ -784,10 +809,10 @@ SegmentedControlResult PageBuilder::SegmentedControl(const SegmentedControlProps
     } else if (state.focused) {
       next = clamp_index(state.selected + SegmentStep(route.input));
     }
-    if (next != state.selected) {
-      props.selected.Set(next);
-      state.selected = next;
-      state.changed = true;
+    if (next != state.selected && props.selected.Set(next)) {
+      const int committed = clamp_index(props.selected.Get());
+      state.changed = committed != state.selected;
+      state.selected = committed;
     }
   }
   const bool animate = ResolveMotion(props.motion);

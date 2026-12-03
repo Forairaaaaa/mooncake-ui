@@ -1824,6 +1824,38 @@ bool ScrollViewCancelsSliderDragOnTakeover() {
   return true;
 }
 
+bool SliderCancelsPressWhenAnotherWidgetReceivesPointerDown() {
+  FrameStorage frame;
+  constexpr WidgetId kSlider = 1;
+  constexpr WidgetId kButton = 2;
+  float value = 0;
+  const auto build = [&](const InputEvent* input) {
+    PageBuilder page({.viewport = {0, 0, 101, 80},
+                      .state_store = &frame.state,
+                      .prev_hits = input == nullptr ? nullptr : &frame.hits,
+                      .next_hits = input == nullptr ? &frame.hits : nullptr,
+                      .input = input});
+    const auto slider = page.Slider(
+        {.id = kSlider, .value = Binding<float>::FromPointer(&value), .height = 30});
+    const auto button = page.Button({.id = kButton, .height = 30});
+    return std::pair{slider, button};
+  };
+  build(nullptr);
+  InputEvent input{.type = InputEventType::kPointerDown, .pos = {40, 20}};
+  CHECK(frame.hits.HitTest(input.pos) == kSlider);
+  CHECK(build(&input).first.dragging);
+  const float started_value = value;
+  input.pos.y = 50;
+  CHECK(frame.hits.HitTest(input.pos) == kButton);
+  const auto [cancelled, pressed] = build(&input);
+  CHECK(pressed.pressed && cancelled.cancelled && !cancelled.dragging && !cancelled.committed &&
+        !cancelled.changed && value == started_value);
+  input.type = InputEventType::kPointerUp;
+  const auto [released, clicked] = build(&input);
+  CHECK(clicked.clicked && !released.committed && !released.cancelled && !released.dragging);
+  return true;
+}
+
 bool ScrollViewClipsDrawingAndTouch() {
   FrameStorage frame;
   constexpr Rect kViewport{8, 12, 70, 45};
@@ -1987,6 +2019,113 @@ bool ScrollViewTracksRealDragThroughDirectionChanges() {
   CHECK(!scroll.dragging && scroll.active);
   CHECK(frame.state.StepAll(3000));
   CHECK(scroll.offset == scroll.max_offset && !scroll.active);
+  return true;
+}
+
+bool ScrollViewAppliesThresholdDisplacementOnce() {
+  for (const std::size_t capacity : {1, 2}) {
+    for (const bool subthreshold_move : {false, true}) {
+      FrameStorage frame;
+      GestureRecognizer recognizer({100, 100});
+      const auto build = [&](const GestureEvent* gesture = nullptr) {
+        PageBuilder page({.viewport = {0, 0, 100, 50},
+                          .state_store = &frame.state, .gesture = gesture});
+        page.ScrollView({.id = kScrollId, .gap = 0}, [&] { page.Spacer(140); });
+      };
+      const auto dispatch = [&](const InputEvent& input) {
+        std::array<GestureEvent, 2> gestures;
+        const auto count = recognizer.ProcessPointer(input, gestures.data(), capacity);
+        for (std::size_t i = 0; i < count; ++i) {
+          build(&gestures[i]);
+        }
+        return count;
+      };
+      build();
+      const auto* slot = frame.state.Find(kScrollId);
+      CHECK(slot != nullptr);
+      CHECK(dispatch({InputEventType::kPointerDown, 0, {20, 40}}) == 0);
+      if (subthreshold_move) {
+        CHECK(dispatch({InputEventType::kPointerMove, 10, {20, 35}}) == 0);
+      }
+      CHECK(dispatch({InputEventType::kPointerMove, 20, {20, 30}}) == capacity);
+      CHECK(slot->scroll.dragging && slot->scroll.offset == 10.0f);
+      CHECK(dispatch({InputEventType::kPointerMove, 30, {20, 28}}) == 1);
+      CHECK(slot->scroll.offset == 12.0f);
+      CHECK(dispatch({InputEventType::kPointerMove, 40, {20, 30}}) == 1);
+      CHECK(slot->scroll.offset == 10.0f);
+    }
+  }
+  return true;
+}
+
+bool ScrollViewPreservesFlingWithFocusedChild() {
+  for (const bool immediate : {false, true}) {
+    for (const bool reveal_needed : {false, true}) {
+      FrameStorage frame;
+      FocusManager focus;
+      const auto build = [&](const GestureEvent* gesture = nullptr) {
+        frame.hits.Clear();
+        PageBuilder page({.viewport = {0, 0, 100, 50}, .state_store = &frame.state,
+                          .next_hits = &frame.hits, .focus = &focus, .gesture = gesture});
+        page.ScrollView({.id = kScrollId, .gap = 0, .immediate_focus_reveal = immediate}, [&] {
+          page.Spacer(reveal_needed ? 0 : 20);
+          page.Button({.id = kFirstRowId, .height = 16});
+          page.Spacer(90);
+        });
+      };
+      build();
+      CHECK(focus.SetFocus(kFirstRowId, frame.hits));
+      const GestureEvent start{.type = GestureType::kDragStart, .start_pos = {5, 40},
+                               .pos = {5, 30}, .delta = {0, -10}};
+      build(&start);
+      auto release = start;
+      release.type = GestureType::kDragEnd;
+      release.elapsed_ms = 100;
+      build(&release);
+      const auto* slot = frame.state.Find(kScrollId);
+      CHECK(slot != nullptr && slot->scroll.offset == 10.0f && slot->scroll.velocity == 100.0f &&
+            !slot->scroll.dragging && slot->scroll.active);
+      CHECK(frame.state.StepAll(16) && slot->scroll.offset > 10.0f);
+      if (!reveal_needed) {
+        build();
+        CHECK(slot->scroll.offset > 10.0f && slot->scroll.velocity > 0.0f);
+      }
+    }
+  }
+  return true;
+}
+
+bool NestedScrollViewsAssignDragToOwningAncestor() {
+  FrameStorage frame;
+  constexpr WidgetId kInner = 13;
+  const auto build = [&](const GestureEvent* gesture = nullptr) {
+    PageBuilder page({.viewport = {0, 0, 100, 50},
+                      .state_store = &frame.state, .gesture = gesture});
+    page.ScrollView({.id = kScrollId, .gap = 0}, [&] {
+      page.ScrollView({.id = kInner, .gap = 0, .height = 40}, [&] { page.Spacer(90); });
+      page.Spacer(90);
+    });
+  };
+  build();
+  const auto* outer = frame.state.Find(kScrollId);
+  const auto* inner = frame.state.Find(kInner);
+  CHECK(outer != nullptr && inner != nullptr);
+  GestureEvent drag{.type = GestureType::kDragStart, .start_pos = {5, 30},
+                    .pos = {5, 20}, .delta = {0, -10}};
+  build(&drag);
+  CHECK(outer->scroll.dragging && outer->scroll.offset == 10.0f);
+  CHECK(!inner->scroll.dragging && inner->scroll.offset == 0.0f);
+  drag.type = GestureType::kDragMove;
+  drag.pos.y = 15;
+  drag.delta.y = -5;
+  build(&drag);
+  CHECK(outer->scroll.dragging && outer->scroll.offset == 15.0f);
+  CHECK(!inner->scroll.dragging && inner->scroll.offset == 0.0f);
+  drag.type = GestureType::kDragEnd;
+  drag.elapsed_ms = 100;
+  build(&drag);
+  CHECK(!outer->scroll.dragging && outer->scroll.velocity == 150.0f);
+  CHECK(!inner->scroll.dragging && inner->scroll.velocity == 0.0f);
   return true;
 }
 
@@ -2998,6 +3137,39 @@ bool SegmentedControlBoundariesAndStyleHook() {
   PageBuilder custom(custom_context);
   CHECK(custom.SegmentedControl(props).changed && observed.changed && observed.selected == 0);
   CHECK(frame.list.Count() == 0);
+  return true;
+}
+
+bool SegmentedControlReportsCommittedBindingValue() {
+  const char* const options[]{"First", "Middle", "Last"};
+  const GestureEvent tap{.type = GestureType::kTap, .pos = {140, 5}};
+  for (const bool writable : {false, true}) {
+    for (const int max_selected : {0, 1}) {
+      struct Model {
+        int selected;
+        int max_selected;
+        int writes;
+      } model{0, max_selected, 0};
+      const auto getter = [](const void* data) {
+        return static_cast<const Model*>(data)->selected;
+      };
+      const auto setter = [](void* data, const int& next) {
+        auto& value = *static_cast<Model*>(data);
+        value.selected = std::min(next, value.max_selected);
+        ++value.writes;
+      };
+      FrameStorage frame;
+      PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen, .gesture = &tap});
+      const auto result = page.SegmentedControl(
+          {.id = 1, .options = options, .option_count = std::size(options),
+           .selected = Binding<int>::FromCallbacks(&model, getter, writable ? +setter : nullptr),
+           .motion = MotionMode::kDisabled});
+      const int expected = writable ? max_selected : 0;
+      CHECK(result.selected == expected && result.changed == (expected != 0) &&
+            result.visual_position == expected && model.selected == expected &&
+            model.writes == writable);
+    }
+  }
   return true;
 }
 
@@ -4486,6 +4658,81 @@ struct KitWidgetFixture {
   }
 };
 
+bool RollerSetterCanReplaceManagedState() {
+  for (const bool replace_with_roller : {false, true}) {
+    for (const bool use_coast : {false, true}) {
+      FrameStorage frame;
+      KitStateStore store;
+      struct Model {
+        KitStateStore* store;
+        bool replace_with_roller;
+        int selected = 2;
+        int writes = 0;
+      } model{&store, replace_with_roller};
+      const auto getter = [](const void* data) {
+        return static_cast<const Model*>(data)->selected;
+      };
+      const auto setter = [](void* data, const int& next) {
+        auto& value = *static_cast<Model*>(data);
+        value.selected = next;
+        ++value.writes;
+        value.store->Clear();
+        if (value.replace_with_roller) {
+          value.store->GetOrCreateRoller(kRollerTestId);
+        }
+      };
+      const RollerProps props{
+          .id = kRollerTestId, .options = kTestOptions, .option_count = std::size(kTestOptions),
+          .selected = Binding<int>::FromCallbacks(&model, getter, setter),
+          .item_height = 20, .motion = MotionMode::kEnabled};
+      const auto build = [&](const GestureEvent* gesture, uint32_t dt_ms) {
+        frame.list.Clear();
+        PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen, .gesture = gesture,
+                          .dt_ms = dt_ms, .kit_state = &store});
+        return page.Roller(props);
+      };
+      CHECK(build(nullptr, 0).selected == 2);
+      if (use_coast) {
+        auto* state = store.FindRoller(props.id);
+        CHECK(state != nullptr);
+        state->active = true;
+        state->visual_offset = 60.0;
+      }
+      const GestureEvent lower{.type = GestureType::kTap, .pos = {80, 49}};
+      const auto result = build(use_coast ? nullptr : &lower, 16);
+      CHECK(result.changed && result.selected == 3 && result.visual_index == 3.0 &&
+            !result.dragging && model.selected == 3 && model.writes == 1);
+      CHECK(store.Count() == (replace_with_roller ? 1u : 0u));
+      if (replace_with_roller) {
+        const auto* state = store.FindRoller(props.id);
+        CHECK(state != nullptr && state->last_selected == result.selected);
+      }
+    }
+  }
+  return true;
+}
+
+bool RollerAdoptsExternalSelectionBeforeInput() {
+  KitWidgetFixture fixture;
+  CountedSelection binding{2};
+  RollerState state;
+  const RollerProps props{
+      .id = kRollerTestId, .options = kTestOptions, .option_count = std::size(kTestOptions),
+      .selected = binding.Bind(), .state = &state, .item_height = 20,
+      .motion = MotionMode::kDisabled};
+  CHECK(fixture.Roller(props).selected == 2 &&
+        fixture.focus.SetFocus(props.id, fixture.frame.hits));
+  const InputEvent encoder{.type = InputEventType::kEncoderDelta, .encoder_delta = 1};
+  const GestureEvent lower{.type = GestureType::kTap, .pos = {80, 49}};
+  binding.value = 4;
+  const auto adopted = fixture.Roller(props, &lower, &encoder);
+  CHECK(adopted.selected == 4 && adopted.visual_index == 4.0 && !adopted.changed &&
+        binding.value == 4 && binding.writes == 0);
+  CHECK(fixture.Roller(props, nullptr, &encoder).changed && binding.value == 5 &&
+        binding.writes == 1);
+  return true;
+}
+
 bool RollerTapCoastAndDiscreteTargets() {
   KitWidgetFixture fixture;
   CountedSelection binding{2};
@@ -4913,6 +5160,34 @@ bool NumberFlowReadsPropsAfterReplacingState() {
   return true;
 }
 
+bool NumberFlowDrawHookCanClearManagedState() {
+  FrameStorage frame;
+  KitStateStore store;
+  struct HookData {
+    KitStateStore* store;
+    bool was_animating = false;
+  } hook{&store};
+  const StyleHooks styles{
+      .user_data = &hook,
+      .draw_number_flow =
+          [](Canvas&, WidgetId, const Rect&, const NumberFlowProps&, const NumberFlowState* state,
+             const Theme&, void* data) {
+            auto& value = *static_cast<HookData*>(data);
+            value.was_animating = state != nullptr && state->active;
+            value.store->Clear();
+          },
+  };
+  NumberFlowProps props{.id = kFlowTestId, .value = 1, .motion = MotionMode::kEnabled};
+  PageBuilder initial({.viewport = kScreen, .kit_state = &store});
+  CHECK(!initial.NumberFlow(props).animating && store.Count() == 1);
+  props.value = 2;
+  PageBuilder animated({.canvas = &frame.canvas, .viewport = kScreen,
+                        .dt_ms = 16, .styles = &styles, .kit_state = &store});
+  const auto result = animated.NumberFlow(props);
+  CHECK(result.animating && hook.was_animating && store.Count() == 0);
+  return true;
+}
+
 bool NumberFlowSnapshotMatchesMotionDisabledStore() {
   FrameStorage snapshot;
   FrameStorage retained;
@@ -5334,12 +5609,14 @@ bool RunTests() {
   return PageArenaScopesRestoreTheCanvas() && KitStateStoreLifetimeAndFailure() &&
          KitStateStoreErasesCustomTypesAndPrunesInOrder() &&
          KitStateStoreRejectsReentrantMutationDuringCallbacks() &&
+         RollerSetterCanReplaceManagedState() && RollerAdoptsExternalSelectionBeforeInput() &&
          RollerTapCoastAndDiscreteTargets() &&
          RollerDragPrecisionAndCancellation() && RollerWrapsAndRebases() &&
          RollerScrollOwnershipAndClipping() && KitWidgetStatePriorityAndStyles() &&
          NumberFlowFormattingAndNonFinite() && NumberFlowImmediateRevealMatchesBaseline() &&
          NumberFlowSnapshotMatchesMotionDisabledStore() &&
          NumberFlowReadsPropsAfterReplacingState() &&
+         NumberFlowDrawHookCanClearManagedState() &&
          NumberFlowStaggerAndDigitTransitions() &&
          NumberFlowRollCrossfadeCanBeDisabled() &&
          NumberFlowRetargetKeepsSuffixAndFadeContinuous() &&
@@ -5349,6 +5626,7 @@ bool RunTests() {
          ScopedAccentAndRadiusAffectOnlyLocalDraws() && ScopedStylesReplaceAndRestoreHooks() &&
          StackPositionsAndClipping() && FontAndProgressDefaults() && ButtonsAndHitRegistration() &&
          SwitchAndSliderBindings() && OcclusionAndPointerRelease() &&
+         SliderCancelsPressWhenAnotherWidgetReceivesPointerDown() &&
          StyleOverrideKeepsInteraction() && OnlyTopSliderHandlesOverlappingGestures() &&
          CountsEachDroppedCommandHitAndSlot() && CustomCanvasScopes() &&
          CustomInteractiveRoutesTouchAndSkipsUnusedSlots() &&
@@ -5370,6 +5648,9 @@ bool RunTests() {
          ScrollViewClipsDrawingAndTouch() && ScrollViewSliderUsesFullTrack(Axis::kHorizontal) &&
          ScrollViewSliderUsesFullTrack(Axis::kVertical) &&
          ScrollViewTracksRealDragThroughDirectionChanges() &&
+         ScrollViewAppliesThresholdDisplacementOnce() &&
+         ScrollViewPreservesFlingWithFocusedChild() &&
+         NestedScrollViewsAssignDragToOwningAncestor() &&
          ScrolledListAndModalMatchFullRedraw() && ScrollViewFollowsKeyboardAndEncoder() &&
          ImmediateScrollRevealPreservesIdsAndHandlesInputOnce() &&
          ImmediateScrollRevealPreservesExternalFocusAndDrag() &&
@@ -5386,6 +5667,7 @@ bool RunTests() {
          StudioSliderTones(dark, true) && StudioSliderTones(light, false) &&
          SegmentedControlInteractionAndStyle(dark, true) &&
          SegmentedControlInteractionAndStyle(light, false) &&
+         SegmentedControlReportsCommittedBindingValue() &&
          SegmentedControlBoundariesAndStyleHook() && MotionScopesRestoreAndSkipDisabledSlots() &&
          WidgetsAnimateFromFirstFrameAndSettle() && MotionSnapsDuringDragAndWhenDisabled() &&
          MotionDrawingClampsInvalidPositions() && CaptionFontAndListItemLineGap() &&
