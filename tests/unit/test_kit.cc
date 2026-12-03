@@ -2270,7 +2270,8 @@ bool ScrolledListAndModalMatchFullRedraw() {
     CHECK(render(RenderStatus::kIdle));
     const auto* hit = frame.hits.FindById(kConfirm);
     CHECK(hit != nullptr && !hit->bounds.Empty());
-    const GestureEvent tap{.type = GestureType::kTap, .pos = {hit->bounds.x, hit->bounds.y}};
+    const Point tap_pos{hit->bounds.x, hit->bounds.y};
+    const GestureEvent tap{.type = GestureType::kTap, .start_pos = tap_pos, .pos = tap_pos};
     CHECK(render(RenderStatus::kIdle, &tap) && confirmed);
     CHECK(layers.Pop() && !layers.HasModal());
     CHECK(render(RenderStatus::kOk) && backend.Framebuffer() == settled_pixels &&
@@ -2763,7 +2764,7 @@ bool IconsAndListItemsUseDefaultsAndHooks() {
   constexpr auto kTint = Color::FromHex(0x2288dd);
   constexpr WidgetId kIconId = 100;
   constexpr WidgetId kRowId = 101;
-  const GestureEvent tap{.type = GestureType::kTap, .pos = {16, 30}};
+  const GestureEvent tap{.type = GestureType::kTap, .start_pos = {16, 30}, .pos = {16, 30}};
   PageBuilder page({.canvas = &frame.canvas,
                     .viewport = kScreen,
                     .state_store = &frame.state,

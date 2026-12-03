@@ -26,7 +26,7 @@ constexpr InputEvent kUp{InputEventType::kPointerUp, 0, {10, 15}};
 constexpr InputEvent kSelect{.type = InputEventType::kKeyDown, .key = KeyCode::kSelect};
 constexpr InputEvent kSelectUp{.type = InputEventType::kKeyUp, .key = KeyCode::kSelect};
 constexpr InputEvent kEncoderClick{.type = InputEventType::kEncoderClick};
-constexpr GestureEvent kTap{.type = GestureType::kTap, .pos = {14, 15}};
+constexpr GestureEvent kTap{.type = GestureType::kTap, .start_pos = {14, 15}, .pos = {14, 15}};
 
 bool SpringSettlesAndReportsFinalChange() {
   SpringState spring;
