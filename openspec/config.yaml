@@ -1,0 +1,35 @@
+schema: spec-driven
+
+context: |
+  Write all OpenSpec artifacts (proposal.md, specs/, design.md, tasks.md) in English.
+  Follow AGENTS.md hard rules:
+  - Strict unidirectional layering: mcui::kit -> mcui::core -> mcui::render -> HAL / Backend.
+  - C++20 with -fno-exceptions and -fno-rtti; no global mutable singleton state in library code.
+  - Zero implicit heap allocation on L1/L2 hot paths (libmcui_render.a and libmcui_core.a must not link default heap symbols).
+  - Permissive licenses only in library/backends/third_party (MIT/Zlib/BSD/Apache-2.0; zero GPL/LGPL/AGPL).
+  - Minimal invariant-only comments outside examples/ (no restating comments, Doxygen boilerplate, TODOs, or commented-out code).
+  Historical specs 01-62 live read-only under docs/specs/archive/. Build openspec/specs/ incrementally per capability as changes archive.
+
+rules:
+  proposal:
+    - Keep proposals concise and explicitly state Scope and Non-Goals.
+    - Use cohesive capability paths (e.g., l1-render, l2-core, l3-kit, backends, gates-tooling) so concurrent changes stay orthogonal.
+    - Call out any public C++20 API, ABI, memory-budget, or cross-layer impact upfront.
+  specs:
+    - Write behavior-first, verifiable requirements (SHALL / WHEN / THEN) rather than implementation details.
+    - Cover error, capacity, and overflow behavior under -fno-exceptions, plus relevant layer/memory invariants.
+  design:
+    - List exact files to add or modify, exact public C++20 signatures, ownership/lifetime boundaries, and stack/heap constraints.
+  tasks:
+    - Include concrete verification tasks: zero-warning headless CMake build, relevant tests/unit/ suites, python3 tools/check_gates.py when applicable, and headless render/diagnostics checks for visual or dirty-rect changes.
+
+operations:
+  apply:
+    guidance:
+      - Before editing code, check for ambiguity or conflict with public API signatures, layer boundaries, or AGENTS.md hard rules; if found, stop immediately without modifying files or inventing fallback APIs, and ask direct clarifying questions.
+      - Do not introduce public APIs, cross-layer dependencies, or third-party dependencies outside the change artifacts.
+      - Verify zero-warning build, passing unit tests, invariant-only comment compliance outside examples/, and relevant gates before finishing.
+  archive:
+    guidance:
+      - Archive only after verification passes and the change is reviewed/ready to merge so unconfirmed changes do not pollute openspec/specs/.
+      - Verify delta specs sync cleanly into openspec/specs/ and summarize what shipped.

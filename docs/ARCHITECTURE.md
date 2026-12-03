@@ -8,7 +8,8 @@ Related documentation:
 * L1 rendering engine reference: [`docs/L1_ARCHITECTURE.md`](L1_ARCHITECTURE.md)
 * L3 default theme specification (governs `mcui::kit` built-in themes only): [`docs/L3_DEFAULT_THEME.md`](L3_DEFAULT_THEME.md)
 * Build, simulation, and flashing guide: [`docs/DEVELOPMENT.md`](DEVELOPMENT.md)
-* Accepted specification archive: [`docs/specs/archive/`](specs/archive/)
+* OpenSpec capability specs & active changes: [`openspec/`](../openspec/)
+* Historical specification archive (Specs 01–62): [`docs/specs/archive/`](specs/archive/)
 
 ## 1. Core design: 2D engine with optional upper layers
 
@@ -133,14 +134,14 @@ mooncake-ui/
 ├── idf_component.yml             # ESP-IDF component manifest
 ├── Kconfig                       # ESP-IDF layer and 7-module feature flags
 ├── library.json                  # PlatformIO library manifest
+├── openspec/                     # OpenSpec config, capability specs, and active changes
 ├── docs/
 │   ├── ARCHITECTURE.md           # This document (three-layer architecture overview)
 │   ├── L1_ARCHITECTURE.md        # L1 rendering engine reference
 │   ├── L3_DEFAULT_THEME.md       # L3 default theme specification (mcui::kit defaults only)
 │   ├── DEVELOPMENT.md            # Host tests, WASM, Docker, and device flashing guide
-│   ├── SPEC_PROTOCOL.md          # Cross-model spec collaboration protocol
 │   ├── api/                      # Public C++20 API reference (reused by docs & agent skill)
-│   └── specs/archive/            # Accepted historical specifications
+│   └── specs/archive/            # Accepted historical specifications (Specs 01-62 & legacy protocol)
 ├── include/mooncake_ui/          # Public headers: render/, core/, kit/
 ├── src/                          # Core implementations: render/, core/, kit/
 ├── third_party/                  # Permissive third-party kernels (stb/pngdec/jpegdec/animatedgif)

@@ -2,14 +2,15 @@
 
 本文件是面向编码 Agent（Codex / 6.2sol 等）的强制执行准则。所有实现必须以**代码库（Codebase）与规格文档（Spec）**作为唯一事实来源。
 
-## 1. 项目定位与工作流（Spec-Driven）
+## 1. 项目定位与工作流（Spec-Driven / OpenSpec）
 
 * **项目定位**：`mooncake-ui` 是 MIT 协议的嵌入式 C++20 图形库，以 2D 合成渲染引擎（`mcui::render`）为核心，附带无样式交互骨架（`mcui::core`）与面向固定小屏常规页面的轻量控件层（`mcui::kit`），不绑架宿主应用架构，不替代底层 GFX 库的板级生态位。
-* **角色与流程**：
-  1. 编码前必须先完整阅读 `docs/SPEC_PROTOCOL.md`、`docs/ARCHITECTURE.md`、以及当前任务对应的 `docs/specs/<spec>.md`（涉及 L3 默认主题样式或示例时须同时阅读 `docs/L3_DEFAULT_THEME.md`）。
-  2. 严格按 `docs/SPEC_PROTOCOL.md` 的角色边界、熔断上报（`[SPEC_BLOCKER]`）与交付报告（`[HANDOFF]`）契约执行；严格按 Spec 实现公开 API、数据结构、约束边界与验收项，**禁止擅自新增 Spec 之外的公开接口、跨层依赖或第三方库**。
-  3. 若发现 Spec 存在歧义或与现有代码冲突，停止猜测并直接上报，等待架构侧澄清。
-  4. 任务完成前必须自行跑通对应单元测试与无头仿真校验，不得在编译失败或测试未通过状态下交付。
+* **唯一事实来源优先级**：`AGENTS.md`（全局硬红线） > 当前活跃变更 `openspec/changes/<change-id>/` > 现行能力规格 `openspec/specs/` > `docs/ARCHITECTURE.md`（历史 Spec 01–62 与旧协作协议保留在 `docs/specs/archive/` 作为只读参考）。
+* **执行流程**：
+  1. 编码前先完整阅读当前变更目录 `openspec/changes/<change-id>/`（`proposal.md`、`specs/`、`design.md`、`tasks.md`）、相关 `openspec/specs/`、`openspec/config.yaml` 以及 `docs/ARCHITECTURE.md`（涉及 L3 默认主题样式或示例时须同时阅读 `docs/L3_DEFAULT_THEME.md`）。
+  2. 严格按变更规格中的公开 API、数据结构、约束边界与验收项实现，**禁止擅自新增规格之外的公开接口、跨层依赖或第三方库**。
+  3. 若发现变更规格存在歧义、与既有代码冲突、或触及本文件硬红线，**立即停止编码与猜写兜底实现**，直接以清晰问题形式上报等待确认。
+  4. 任务完成前必须自行跑通对应构建、单元测试与门禁校验（必要时含 `python3 tools/check_gates.py` 与无头仿真），不得在编译失败或测试未通过状态下交付；涉及公开 API、核心热路径或大阶段里程碑的变更，经审查确认后再执行 `openspec archive` 同步主规格。
 
 ## 2. 严格三层架构与依赖红线
 

@@ -1,3 +1,5 @@
+> **已归档（Read-Only Archive）**：本协议适用于历史 Spec 01–62 阶段。自接入 OpenSpec 起，活跃变更与协作规则已收敛至 `AGENTS.md` 与 `openspec/config.yaml`。
+
 # Spec 跨模型协作协议（SPEC_PROTOCOL）
 
 本协议用于规范 `mooncake-ui` 在**多模型、跨对话、冷启动**场景下的 Spec-Driven 协作，确保任何新开启的架构/审查 Agent 或编码 Agent 都能在零聊天上下文的情况下无缝衔接。
