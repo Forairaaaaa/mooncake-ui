@@ -7,7 +7,7 @@
 The default `mcui::kit` themes (**Studio Graphite** for dark mode and **Studio Paper** for light mode) use neutral grayscale surfaces so a host application can adopt its own brand accent by changing `Theme::accent` alone:
 
 1. Large containers and tracks (`Card`, `ListItem`, `SegmentedControl`) use subtle tonal elevation across neutral grays rather than high-contrast inverted blocks.
-2. Primary actions (`ButtonVariant::kPrimary`) and compact active indicators (`Switch` on state, filled `Slider` track, `ProgressBar`, `ProgressArc`) use `accent` with `on_accent` foregrounds so state stays clear in both dark and light modes.
+2. Primary actions (`ButtonVariant::kPrimary`) and compact active indicators (`Switch` on state, filled `Slider` track, `ProgressBar`) use `accent` with `on_accent` foregrounds so state stays clear in both dark and light modes, while `ProgressArc` uses a subtler `text_secondary` foreground arc over an `accent_muted` track.
 3. Visual hierarchy relies on a **4px grid**, clear type scale contrast, and whitespace instead of heavy borders or extra dividers.
 
 ## 2. Color tokens (RGB565 tint-free calibration)
@@ -47,7 +47,7 @@ Bake icons into `16x16` or `20x20` 4-bit `mcui::render::AlphaMaskAsset` assets w
 
 ## 4. Default widget geometry and proportions
 
-* Grid and touch targets: default `padding = 10` and `gap = 8` on a 4px grid; default height is `>= 34px` for interactive controls and `>= 48px` for two-line `ListItem` rows.
+* Grid and touch targets: default `padding = 10` and `gap = 8` on a 4px grid; default height is `>= 34px` for full-row controls (`Button`, `SegmentedControl`, single-line `ListItem`) and `>= 48px` for two-line `ListItem` rows. Compact inline controls keep tighter defaults (`Slider`: `28px` giving 7px vertical touch margin around the `14px` knob; `Switch`: `42x24`), and hosts needing taller touch targets can pass `.height = 34` or place them inside a `>= 34px` row.
 * Corner radius scale (full pills for interactive controls, softer radii for containers):
   * Full pill (`height / 2`): `Button` (primary, secondary, and focus ring), `SegmentedControl` (outer track and active thumb), `Switch`, `ProgressBar`, and scrollbars.
   * Container radius: `ListItem` (`radius = 8`) and `Card` (`radius = theme.radius + 2`, default `10`).
@@ -57,6 +57,6 @@ Bake icons into `16x16` or `20x20` 4-bit `mcui::render::AlphaMaskAsset` assets w
 * `Button`: full-pill shape with `kSecondary` (`surface` + 1px `border` + `text_primary`) and `kPrimary` (`accent` fill + `on_accent` label). Long-press progress bars inset horizontally to stay clear of the semicircular ends.
 * `SegmentedControl`: recessed track with a raised pill thumb. Dark mode pairs a `surface` track with an `accent_muted` pill; light mode pairs a `surface_pressed` track with a `surface` pill and a 1px `border`.
 * `Switch`: `42x24` pill with a thumb diameter of `height - 6`. The on state uses an `accent` track with an `on_accent` thumb; the off state uses an `accent_muted` track (with a 1px `border` around the thumb in light mode).
-* `Slider`: `4px` track (`accent_muted` background + `accent` filled portion) with a `14px` circular knob whose stroke shifts to `accent` while dragging.
+* `Slider`: `4px` track (`accent_muted` background + `accent` filled portion) with a `14px` circular knob (`surface` fill with a 1px `text_secondary` stroke shifting to `accent` while dragging in light mode; `text_primary` fill with no resting stroke and a 1px `border` stroke while dragging in dark mode).
 * `ListItem`: rounded row container with a left icon, stacked primary and secondary labels (gap `>= 3px`), right secondary text, and a `1px` anti-aliased chevron (`>`).
 * `Roller` and `NumberFlow`: follow theme text and selection tokens along with `MotionMode` animation settings, and support custom rendering through `StyleHooks`.
