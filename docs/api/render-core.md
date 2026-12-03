@@ -93,6 +93,13 @@ struct DisplayCaps {
 
 > **Contract**: For SPI/QSPI panels, align `DisplayCaps::format`, strip `Surface::format`, and static opaque assets to `PixelFormat::kRgb565Swapped` to avoid per-pixel byte swapping in software blits.
 
+`IMaskSpanProvider` lets the rasterizer skip physically invisible display regions such as
+circular-panel corners. In reused `RenderMode::kPartialStrip` buffers, pixels outside
+`RowSpan(y)` have undefined contents. `M5GfxBackend` presents the whole rectangular tile,
+using one DMA transfer for a tightly packed tile when DMA is enabled and supported. For
+software clipping on rectangular panels, use an `Alpha8` mask or clip each row to its span
+in a custom `IDisplayBackend::Present()`.
+
 `Color::Lerp` interpolates straight `r`, `g`, `b`, and `a` independently and rounds each channel to the nearest integer, with halves rounded up. It returns `from` for `t <= 0` or NaN, and `to` for `t >= 1`. The endpoint rules include negative and positive infinity, respectively.
 
 ---
@@ -587,6 +594,8 @@ RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
 > **Contracts**:
 > * **Display Ownership Handoff**: When a temporary overlay/app with its own `Compositor` releases the screen, call `InvalidateAll()` on the foreground `Compositor` to force a clean redraw even if its commands did not change.
 > * **Atomic Preflight**: If history capacity or optional extension scratch is insufficient, `RenderFrame` returns `RenderStatus::kScratchExhausted` before the first `BeginFrame`/`Present` call.
+> * **Strip Row Masks**. With `kPartialStrip`, see the `IMaskSpanProvider` contract above for
+>   out-of-mask pixels in reused strip buffers.
 > * **Frame Storage Exchange**. `RenderFrameSwap` returns `kOk` or `kIdle` only after it
 >   completes normally and clears the input list. Distinct buffers with equal command capacity
 >   exchange in O(1). An idle frame with equivalent commands just clears the input list.

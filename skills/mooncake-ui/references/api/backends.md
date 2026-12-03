@@ -35,6 +35,12 @@ class M5GfxBackend : public render::IDisplayBackend {
 
 > **Performance & Integration Notes**:
 > * Contiguous RGB565 input is sent directly. For strided input, a DMA-capable device with `use_dma` enabled packs up to `dma_staging_capacity_px / width` rows per transfer when the primary staging buffer fits at least one row. Otherwise it sends rows synchronously.
+> * The configured `IMaskSpanProvider` lets the rasterizer skip physically invisible
+>   regions such as circular-panel corners. In reused `kPartialStrip` buffers, pixels outside
+>   `RowSpan(y)` have undefined contents. `M5GfxBackend::Present()` sends the whole rectangular
+>   tile, using one `pushImageDMA` call for a tightly packed tile when DMA is enabled and
+>   supported. For software clipping on rectangular panels, use an `Alpha8` mask or clip
+>   each row to its span in a custom `IDisplayBackend::Present()`.
 > * Supply DMA-accessible staging storage with `dma_staging_capacity_px` pixels in each buffer. Keep it separate from render surfaces and available through `EndFrame()`. An optional, separate alternate buffer lets CPU packing overlap the previous DMA transfer. A null alternate or an alternate equal to the primary uses a single buffer.
 > * Each DMA dispatch waits for the previous transfer. The backend also waits before overwriting staging storage used by an in-flight transfer. `WaitSurfaceReady()` waits when the given surface starts at the active DMA buffer, and `EndFrame()` always finishes pending DMA.
 > * For high-FPS QSPI/AMOLED panels, implement a host-side `IDisplayBackend` that disables the panel PSRAM framebuffer, uses dual internal-SRAM DMA strips, waits in `WaitSurfaceReady()` only when reusing an in-flight slot, and optionally integrates TE sync and trailing-DMA deferral (verifying slot reuse, idle poll, next-frame start, and teardown flush paths).

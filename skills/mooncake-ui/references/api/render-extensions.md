@@ -304,6 +304,11 @@ DrawTtfTextLayout(canvas, id_gen, item_key, box, utf8, length, font, size_px, co
 
 The default `TtfOverflowPolicy::kSkipGlyph` skips individual glyphs that exceed cache cell or coordinate limits, encounter a cache fully pinned for the frame, or exhaust rasterization scratch. `LastTtfDroppedGlyphs()` counts these failures per `PrepareFrame()` call, including the first failure in strict mode, and `LastTtfDiag()` records the most recent failure's `TtfFailureReason`, glyph index, rasterized glyph size, cache cell size, and quantized `size_px_x4` under both policies. Both `PrepareFrame()` and `SetTtfCache()` reset the count, scratch peak, and `LastTtfDiag()`. `SetTtfCache()` preserves the policy. Invalid cache or scratch configuration (`kMissingCacheOrScratch`) and invalid TTF commands (`kInvalidCommand`) return `RenderStatus::kScratchExhausted` under either policy.
 
+Frames with no damage (`RenderStatus::kIdle`) skip `PrepareFrame()`, so `LastTtfDiag()` and
+`LastTtfDroppedGlyphs()` retain the values from the most recent preparation unless
+`SetTtfCache()` has reset them. For per-frame statistics on successful renders, sample
+only when `FrameStats::status == RenderStatus::kOk`.
+
 If `LastTtfDroppedGlyphs() > 0`, inspect `LastTtfDiag()` to distinguish an oversized glyph (`kGlyphExceedsCell`) from slot saturation (`kCacheSlotsExhausted`) or scratch exhaustion (`kScratchExhausted`), and record the affected region before the next preflight resets the diagnostics. When cache pressure eases and the original `DrawCmd` is unchanged, call `Compositor::Invalidate(rect)` or `Compositor::InvalidateAll()` to repaint the skipped text. Use `TtfOverflowPolicy::kStrictFail` when the entire frame must fail before drawing so it can be retried after capacity is restored.
 
 ---
@@ -470,3 +475,13 @@ class GifPlayer {
   CodecStatus Rewind();
 };
 ```
+
+- **Default direct-write mode.** Omit `disposal_backup` in `GifDecoder::BindCanvas()` or leave
+  `GifPlayerOptions::enable_disposal_backup` at `false`. The decoder applies pending disposal
+  before streaming scanlines directly to the canvas to save RAM. An incomplete decode can leave
+  the canvas partially updated.
+- **Opt-in two-phase atomic commit.** Bind a `disposal_backup` sized with `GifDisposalBackupBytes()`,
+  or set `GifPlayerOptions::enable_disposal_backup = true` to have the player allocate it.
+  The decoder stages indexed pixels and calls `CommitStaged` only after a complete decode,
+  so an incomplete frame leaves the canvas intact. GIF disposal method 3 also requires
+  this backup.
