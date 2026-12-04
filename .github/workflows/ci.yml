@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -22,8 +23,10 @@ jobs:
       matrix:
         include:
           - label: Linux GCC
+            slug: linux-gcc
             os: ubuntu-latest
           - label: macOS Clang
+            slug: macos-clang
             os: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -44,9 +47,70 @@ jobs:
           echo "MCUI_TEST_TTF=/System/Library/Fonts/Supplemental/Arial.ttf" >> "$GITHUB_ENV"
 
       - name: Run release gates
+        id: run_gates
         env:
           CXXFLAGS: -Werror
-        run: python3 tools/check_gates.py
+        run: |
+          set +e
+          python3 tools/check_gates.py --json > "$RUNNER_TEMP/gates.json"
+          status=$?
+          set -e
+          python3 -c '
+          import json, sys
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          for gate in report["gates"]:
+              print(f"{gate[\"status\"]} {gate[\"name\"]}")
+              for error in gate.get("errors", []):
+                  print(error)
+          passed = sum(gate["status"] == "PASS" for gate in report["gates"])
+          print(f"{passed}/{len(report[\"gates\"])} PASS")
+          ' "$RUNNER_TEMP/gates.json"
+          exit "$status"
+
+      - name: Fetch latest main baseline metrics
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f "$RUNNER_TEMP/gates.json" ]; then
+            exit 0
+          fi
+          run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow CI --branch main \
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty' || true)"
+          if [ -n "$run_id" ]; then
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+              --name "metrics-${{ matrix.slug }}" --dir "$RUNNER_TEMP/baseline" || true
+          fi
+
+      - name: Collect metrics and publish summary
+        if: always()
+        run: |
+          if [ ! -f "$RUNNER_TEMP/gates.json" ]; then
+            exit 0
+          fi
+          if [ "${{ steps.run_gates.outcome }}" = "success" ]; then
+            python3 tools/report_metrics.py \
+              --gates-json "$RUNNER_TEMP/gates.json" \
+              --label "${{ matrix.label }}" \
+              --baseline "$RUNNER_TEMP/baseline/metrics.json" \
+              --out-json "$RUNNER_TEMP/metrics.json" \
+              --out-md "$GITHUB_STEP_SUMMARY"
+          else
+            python3 tools/report_metrics.py \
+              --gates-json "$RUNNER_TEMP/gates.json" \
+              --label "${{ matrix.label }}" \
+              --baseline "$RUNNER_TEMP/baseline/metrics.json" \
+              --out-md "$GITHUB_STEP_SUMMARY" \
+              --skip-stack-probe || true
+          fi
+
+      - name: Upload metrics artifact
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: metrics-${{ matrix.slug }}
+          path: ${{ runner.temp }}/metrics.json
+          retention-days: 30
 
   sanitizers:
     name: Sanitizers (Linux Clang ASan+UBSan)
