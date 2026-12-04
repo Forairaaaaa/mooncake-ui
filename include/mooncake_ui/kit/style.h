@@ -68,6 +68,8 @@ struct BackdropProps {
 struct DividerProps {
   core::WidgetId id = core::kInvalidWidgetId;
   int16_t thickness = 0;
+  int16_t inset_left = 0;
+  int16_t inset_right = 0;
 };
 
 struct ProgressBarProps {
@@ -89,6 +91,8 @@ struct ProgressArcProps {
 enum class ButtonVariant : uint8_t {
   kSecondary = 0,
   kPrimary = 1,
+  kDestructive = 2,
+  kGhost = 3,
 };
 
 struct ButtonProps {
@@ -99,6 +103,7 @@ struct ButtonProps {
   int16_t width = 0;
   int16_t height = 0;
   ButtonVariant variant = ButtonVariant::kSecondary;
+  const render::AlphaMaskAsset* icon = nullptr;
 };
 
 struct SegmentedControlProps {
@@ -166,6 +171,131 @@ struct ListItemProps {
   bool show_chevron = false;
   int16_t width = 0;
   int16_t height = 0;
+  bool interactive = true;
+};
+
+struct CheckboxProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  const char* label = nullptr;
+  core::Binding<bool> value{};
+  bool enabled = true;
+  int16_t width = 0;
+  int16_t height = 0;
+  MotionMode motion = MotionMode::kInherit;
+};
+
+struct RadioItemProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  const char* title = "";
+  const char* subtitle = nullptr;
+  core::Binding<int> selected{};
+  int value = 0;
+  bool enabled = true;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct RadioResult {
+  bool selected = false;
+  bool changed = false;
+  bool pressed = false;
+  bool focused = false;
+};
+
+struct StepperProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  core::Binding<float> value{};
+  float min_value = 0.0f;
+  float max_value = 100.0f;
+  float step = 1.0f;
+  const char* value_text = nullptr;
+  bool enabled = true;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+enum class BadgeVariant : uint8_t {
+  kNeutral = 0,
+  kAccent = 1,
+  kDanger = 2,
+};
+
+struct BadgeProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  const char* text = "";
+  BadgeVariant variant = BadgeVariant::kNeutral;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct PageIndicatorProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  int count = 0;
+  int current = 0;
+  int16_t dot_size = 6;
+  int16_t gap = 6;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct SwitchItemProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  const char* title = "";
+  const char* subtitle = nullptr;
+  const render::AlphaMaskAsset* icon = nullptr;
+  core::Binding<bool> value{};
+  bool enabled = true;
+  int16_t width = 0;
+  int16_t height = 0;
+  MotionMode motion = MotionMode::kInherit;
+};
+
+struct SliderItemProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  const char* label = "";
+  const char* value_text = nullptr;
+  core::Binding<float> value{};
+  float min_value = 0.0f;
+  float max_value = 100.0f;
+  float step = 0.0f;
+  bool enabled = true;
+  int16_t width = 0;
+  int16_t height = 0;
+  MotionMode motion = MotionMode::kInherit;
+};
+
+struct HeaderBarProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  const char* title = "";
+  const char* back_label = nullptr;
+  const render::AlphaMaskAsset* back_icon = nullptr;
+  bool show_back = true;
+  bool center_title = false;
+  const char* action_label = nullptr;
+  const render::AlphaMaskAsset* action_icon = nullptr;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct HeaderBarResult {
+  bool back_clicked = false;
+  bool action_clicked = false;
+};
+
+struct AlertDialogProps {
+  core::WidgetId id = core::kInvalidWidgetId;
+  const char* title = "";
+  const char* message = nullptr;
+  const char* cancel_label = "Cancel";
+  const char* confirm_label = "OK";
+  ButtonVariant confirm_variant = ButtonVariant::kPrimary;
+  int16_t width = 0;
+  int16_t height = 0;
+};
+
+struct AlertDialogResult {
+  bool cancelled = false;
+  bool confirmed = false;
 };
 
 struct ScrollbarState {
@@ -219,6 +349,23 @@ struct StyleHooks {
                       void* user_data) = nullptr;
   void (*draw_number_flow)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
                            const NumberFlowProps& props, const NumberFlowState* state,
+                           const Theme& theme, void* user_data) = nullptr;
+  void (*draw_checkbox)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                        const CheckboxProps& props, const core::ToggleableResult& state,
+                        const Theme& theme, void* user_data) = nullptr;
+  void (*draw_radio_item)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                          const RadioItemProps& props, const RadioResult& state, const Theme& theme,
+                          void* user_data) = nullptr;
+  void (*draw_stepper)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                       const StepperProps& props, const core::RangeResult& state,
+                       const Theme& theme, void* user_data) = nullptr;
+  void (*draw_badge)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                     const BadgeProps& props, const Theme& theme, void* user_data) = nullptr;
+  void (*draw_page_indicator)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                              const PageIndicatorProps& props, const Theme& theme,
+                              void* user_data) = nullptr;
+  void (*draw_switch_item)(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                           const SwitchItemProps& props, const core::ToggleableResult& state,
                            const Theme& theme, void* user_data) = nullptr;
 };
 

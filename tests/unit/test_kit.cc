@@ -4633,6 +4633,438 @@ struct CountedSelection {
   }
 };
 
+struct ExpandedKitFixture {
+  FrameStorage frame;
+  FocusManager focus;
+
+  auto Build(auto draw, const InputEvent* input = nullptr, const GestureEvent* gesture = nullptr,
+             Rect viewport = kScreen, const StyleHooks* styles = nullptr, uint8_t layer = 0,
+             uint8_t modal = 0) {
+    frame.hits.Clear();
+    frame.list.Clear();
+    PageBuilder page({.canvas = &frame.canvas,
+                      .viewport = viewport,
+                      .state_store = &frame.state,
+                      .next_hits = &frame.hits,
+                      .focus = &focus,
+                      .input = input,
+                      .gesture = gesture,
+                      .z_layer = layer,
+                      .styles = styles,
+                      .min_z_layer = modal});
+    return draw(page);
+  }
+
+  auto Tap(auto draw, Point point) {
+    const GestureEvent tap{.type = GestureType::kTap, .start_pos = point, .pos = point};
+    return Build(draw, nullptr, &tap);
+  }
+};
+
+bool ExpandedButtonsDividersAndInfoRows() {
+  ExpandedKitFixture fixture;
+  const auto& frame = fixture.frame;
+  const Theme dark = DefaultDarkTheme();
+  CHECK(SameColor(dark.danger, Color::FromHex(0xd84040)));
+  CHECK(SameColor(DefaultLightTheme().danger, Color::FromHex(0xc83030)));
+  CHECK(SameColor(dark.on_danger, DefaultLightTheme().on_danger));
+
+  const auto destructive = [](PageBuilder& page) {
+    return page.Button(
+        {.id = 21, .label = "Erase", .variant = ButtonVariant::kDestructive, .icon = &kIcon});
+  };
+  fixture.Build(destructive);
+  bool danger_fill = false;
+  bool danger_text = false;
+  bool danger_icon = false;
+  for (std::size_t i = 0; i < frame.list.Count(); ++i) {
+    const auto& cmd = frame.commands[i];
+    danger_fill |= cmd.type == CmdType::kRoundRect && SameColor(cmd.color, dark.danger);
+    danger_text |= cmd.type == CmdType::kText && SameColor(cmd.color, dark.on_danger);
+    danger_icon |= cmd.type == CmdType::kAlphaMask && SameColor(cmd.color, dark.on_danger);
+  }
+  CHECK(danger_fill && danger_text && danger_icon);
+
+  const auto ghost = [](PageBuilder& page) {
+    return page.Button({.id = 22, .variant = ButtonVariant::kGhost, .icon = &kIcon});
+  };
+  fixture.Build(ghost);
+  CHECK(frame.list.Count() == 1 && frame.commands[0].type == CmdType::kAlphaMask);
+  const auto* hit = frame.hits.FindById(22);
+  CHECK(hit != nullptr);
+  CHECK(std::abs((2 * frame.commands[0].bounds.x + frame.commands[0].bounds.width) -
+                 (2 * hit->bounds.x + hit->bounds.width)) <= 1);
+  const InputEvent press{.type = InputEventType::kPointerDown, .pos = {80, 12}};
+  CHECK(fixture.Build(ghost, &press).pressed);
+  CHECK(std::any_of(frame.commands.begin(), frame.commands.begin() + frame.list.Count(),
+                    [&](const auto& cmd) { return SameColor(cmd.color, dark.surface_pressed); }));
+
+  fixture.Build([](PageBuilder& page) {
+    page.Divider({.id = 23, .inset_left = 7, .inset_right = 11});
+    page.Divider({.id = 24, .inset_left = 32767, .inset_right = 32767});
+  });
+  CHECK(frame.list.Count() == 1);
+  CHECK(frame.commands[0].bounds.x == 7 && frame.commands[0].bounds.Right() == 149);
+
+  const auto info = fixture.Tap(
+      [](PageBuilder& page) {
+        return page.ListItem(
+            {.id = 25, .title = "Model", .trailing_text = "V2", .interactive = false});
+      },
+      {10, 15});
+  CHECK(!info.clicked && !info.focused && !info.pressed && !info.confirmed);
+  CHECK(frame.hits.Count() == 0 && !fixture.focus.SetFocus(25, frame.hits));
+  int text_count = 0;
+  for (std::size_t i = 0; i < frame.list.Count(); ++i) {
+    const auto& cmd = frame.commands[i];
+    if (cmd.type == CmdType::kText) {
+      ++text_count;
+      CHECK(SameColor(cmd.color, dark.text_primary) || SameColor(cmd.color, dark.text_secondary));
+    }
+  }
+  CHECK(text_count == 2);
+  return true;
+}
+
+bool SelectionRowsHonorBindingsAndWholeRowActivation() {
+  ExpandedKitFixture fixture;
+  FocusManager& focus = fixture.focus;
+  const auto& hits = fixture.frame.hits;
+  const InputEvent select{.type = InputEventType::kKeyDown, .key = KeyCode::kSelect};
+  const InputEvent encoder{.type = InputEventType::kEncoderClick};
+  bool checked = false;
+  CheckboxProps checkbox{
+      .id = 31, .label = "Enabled", .value = Binding<bool>::FromPointer(&checked)};
+  const auto draw_check = [&](PageBuilder& page) { return page.Checkbox(checkbox); };
+  auto toggle = fixture.Tap(draw_check, {12, 12});
+  CHECK(toggle.checked && toggle.changed && checked);
+  CHECK(focus.SetFocus(checkbox.id, hits));
+  toggle = fixture.Build(draw_check, &encoder);
+  CHECK(!toggle.checked && toggle.changed && toggle.focused && !checked);
+  checkbox.value = Binding<bool>::FromCallbacks(
+      &checked, [](const void* data) { return *static_cast<const bool*>(data); });
+  toggle = fixture.Build(draw_check, &select);
+  CHECK(!toggle.checked && !toggle.changed && !checked);
+
+  CountedSelection model;
+  RadioItemProps radio{
+      .id = 32, .title = "Option", .subtitle = "Detail", .selected = model.Bind(), .value = 2};
+  const auto draw_radio = [&](PageBuilder& page) { return page.RadioItem(radio); };
+  auto choice = fixture.Tap(draw_radio, {12, 12});
+  CHECK(choice.selected && choice.changed && model.value == 2 && model.writes == 1);
+  CHECK(focus.SetFocus(radio.id, hits));
+  choice = fixture.Build(draw_radio, &select);
+  CHECK(choice.selected && choice.focused && !choice.changed);
+  model.value = 0;
+  radio.selected = model.Bind(false);
+  choice = fixture.Build(draw_radio, &encoder);
+  CHECK(!choice.selected && !choice.changed && model.value == 0);
+  radio.selected = Binding<int>::FromCallbacks(
+      &model, [](const void* data) { return static_cast<const CountedSelection*>(data)->value; },
+      [](void* data, const int& next) {
+        static_cast<CountedSelection*>(data)->value = std::min(next, 1);
+      });
+  choice = fixture.Build(draw_radio, &select);
+  CHECK(!choice.selected && choice.changed && model.value == 1);
+
+  MotionMode motion = MotionMode::kInherit;
+  const auto draw_switch = [&](PageBuilder& page) {
+    return page.SwitchItem({.id = 33,
+                            .title = "Switch",
+                            .subtitle = "Full row",
+                            .icon = &kIcon,
+                            .value = Binding<bool>::FromPointer(&checked),
+                            .motion = motion});
+  };
+  CHECK(fixture.Tap(draw_switch, {1, 12}).changed && checked);
+  CHECK(hits.Count() == 1 && hits.HitTest({158, 12}) == 33 && focus.SetFocus(33, hits));
+  CHECK(fixture.Build(draw_switch, &select).changed && !checked);
+  toggle = fixture.Build(draw_switch, &select, nullptr, kScreen, nullptr, 0, 1);
+  CHECK(!toggle.changed && !toggle.focused && !checked);
+  motion = MotionMode::kEnabled;
+  toggle = fixture.Build(draw_switch, &select);
+  CHECK(toggle.changed && toggle.checked && toggle.visual_position == 0.0f);
+  CHECK(fixture.frame.state.StepAll(16, DefaultDarkTheme().motion_spring));
+  toggle = fixture.Build(draw_switch);
+  CHECK(!toggle.changed && toggle.checked && toggle.visual_position > 0.0f &&
+        toggle.visual_position < 1.0f);
+  return true;
+}
+
+bool ExpandedRangeControlsReportStoredValue() {
+  ExpandedKitFixture fixture;
+  float model = 2.0f;
+  StepperProps props{.id = 41,
+                     .value = Binding<float>::FromPointer(&model),
+                     .min_value = 0,
+                     .max_value = 5,
+                     .step = 2};
+  const auto draw = [&](PageBuilder& page) { return page.Stepper(props); };
+  auto result = fixture.Tap(draw, {80, 14});
+  CHECK(!result.changed && result.value == 2.0f);
+  result = fixture.Tap(draw, {158, 14});
+  CHECK(result.changed && result.value == 4.0f && model == 4.0f);
+  result = fixture.Tap(draw, {158, 14});
+  CHECK(result.changed && result.value == 5.0f && result.normalized == 1.0f);
+  CHECK(!fixture.Tap(draw, {158, 14}).changed && model == 5.0f);
+  CHECK(fixture.Tap(draw, {1, 14}).changed && model == 3.0f);
+  CHECK(fixture.focus.SetFocus(props.id, fixture.frame.hits));
+  const InputEvent left{.type = InputEventType::kKeyDown, .key = KeyCode::kLeft};
+  const InputEvent right{.type = InputEventType::kKeyDown, .key = KeyCode::kRight};
+  const InputEvent encoder{.type = InputEventType::kEncoderDelta, .encoder_delta = 2};
+  CHECK(fixture.Build(draw, &left).value == 1.0f);
+  CHECK(fixture.Build(draw, &right).value == 3.0f);
+  CHECK(fixture.Build(draw, &encoder).value == 5.0f);
+  props.step = 0;
+  CHECK(fixture.Build(draw, &left).value == 4.0f);
+  props.min_value = props.max_value;
+  CHECK(!fixture.Build(draw, &left).changed && model == 4.0f);
+
+  props.min_value = 0;
+  props.value = Binding<float>::FromCallbacks(
+      &model, [](const void* data) { return *static_cast<const float*>(data); },
+      [](void* data, const float& next) { *static_cast<float*>(data) = std::min(next, 4.0f); });
+  result = fixture.Build(draw, &encoder);
+  CHECK(!result.changed && result.value == 4.0f && model == 4.0f);
+  result = fixture.Build(draw, &left);
+  CHECK(result.changed && result.value == 3.0f && model == 3.0f);
+
+  const auto slider = [&](PageBuilder& page) {
+    return page.SliderItem({.id = 42,
+                            .label = "Level",
+                            .value_text = "3",
+                            .value = props.value,
+                            .max_value = 5,
+                            .step = 1});
+  };
+  fixture.Build(slider);
+  const auto* hit = fixture.frame.hits.FindById(42);
+  CHECK(hit != nullptr && hit->bounds.y > 0 && fixture.frame.hits.Count() == 1);
+  CHECK(fixture.focus.SetFocus(42, fixture.frame.hits));
+  const InputEvent slider_press{
+      .type = InputEventType::kPointerDown,
+      .pos = {static_cast<int16_t>(hit->bounds.Right() - 1), hit->bounds.y}};
+  result = fixture.Build(slider, &slider_press);
+  CHECK(result.dragging && result.changed && result.value == 4.0f && model == 4.0f);
+  auto slider_release = slider_press;
+  slider_release.type = InputEventType::kPointerUp;
+  result = fixture.Build(slider, &slider_release);
+  CHECK(!result.dragging && result.committed && !result.changed && result.value == 4.0f);
+
+  props.value = Binding<float>::FromCallbacks(
+      &model, [](const void* data) { return *static_cast<const float*>(data); });
+  CHECK(!fixture.Tap(draw, {1, 14}).changed && model == 4.0f);
+
+  props.value = Binding<float>::FromPointer(&model);
+  const auto clipped = [&](PageBuilder& page) {
+    RangeResult result;
+    page.ScrollView({.id = 43, .gap = 0, .height = 20}, [&] { result = page.Stepper(props); });
+    return result;
+  };
+  CHECK(!fixture.Tap(clipped, {1, 25}).changed && model == 4.0f);
+  CHECK(fixture.frame.hits.HitTest({1, 25}) == kInvalidWidgetId);
+  CHECK(fixture.Tap(clipped, {1, 14}).changed && model == 3.0f);
+  return true;
+}
+
+bool BadgeAndPageIndicatorHaveStableVisuals() {
+  ExpandedKitFixture fixture;
+  const Theme theme = DefaultDarkTheme();
+  const auto draw = [&](PageBuilder& page) {
+    return std::array{page.Badge({.id = 51, .text = "A", .variant = BadgeVariant::kDanger}),
+                      page.Badge({.id = 52, .text = "AAAA", .variant = BadgeVariant::kAccent}),
+                      page.PageIndicator({.id = 53, .count = 3, .current = 1}),
+                      page.PageIndicator({.id = 54})};
+  };
+  const auto rects = fixture.Build(draw);
+  const auto& frame = fixture.frame;
+  CHECK(rects[0].width > 0 && rects[0].width < rects[1].width && rects[1].width < kScreen.width &&
+        frame.hits.Count() == 0);
+  CHECK(frame.list.Count() == 7);
+  std::array<uint32_t, 7> draw_ids{};
+  int active = 0;
+  int dots = 0;
+  int active_width = 0;
+  int dot_width = 0;
+  for (std::size_t i = 0; i < draw_ids.size(); ++i) {
+    const auto& cmd = frame.commands[i];
+    CHECK(cmd.id != 0 &&
+          std::find(draw_ids.begin(), draw_ids.begin() + i, cmd.id) == draw_ids.begin() + i);
+    draw_ids[i] = cmd.id;
+    if (!cmd.bounds.Intersect(rects[2]).Empty()) {
+      if (SameColor(cmd.color, theme.accent)) {
+        ++active;
+        active_width = cmd.bounds.width;
+      }
+      if (SameColor(cmd.color, theme.accent_muted)) {
+        ++dots;
+        dot_width = cmd.bounds.width;
+      }
+    }
+  }
+  CHECK(active == 1 && dots == 2 && active_width > dot_width);
+  fixture.Build(draw);
+  for (std::size_t i = 0; i < draw_ids.size(); ++i) {
+    CHECK(frame.commands[i].id == draw_ids[i]);
+  }
+  return true;
+}
+
+bool ExpandedHooksSkipFocusRevealMeasurement() {
+  ExpandedKitFixture fixture;
+  struct Data {
+    std::array<int, 6> draws{};
+    bool value = false;
+    int reads = 0;
+    int writes = 0;
+  } data;
+  const StyleHooks styles{
+      .user_data = &data,
+      .draw_checkbox = [](Canvas&, WidgetId, const Rect&, const CheckboxProps&,
+                          const ToggleableResult&, const Theme&,
+                          void* ctx) { ++static_cast<Data*>(ctx)->draws[0]; },
+      .draw_radio_item = [](Canvas&, WidgetId, const Rect&, const RadioItemProps&,
+                            const RadioResult&, const Theme&,
+                            void* ctx) { ++static_cast<Data*>(ctx)->draws[1]; },
+      .draw_stepper = [](Canvas&, WidgetId, const Rect&, const StepperProps&, const RangeResult&,
+                         const Theme&, void* ctx) { ++static_cast<Data*>(ctx)->draws[2]; },
+      .draw_badge = [](Canvas&, WidgetId, const Rect&, const BadgeProps&, const Theme&,
+                       void* ctx) { ++static_cast<Data*>(ctx)->draws[3]; },
+      .draw_page_indicator = [](Canvas&, WidgetId, const Rect&, const PageIndicatorProps&,
+                                const Theme&, void* ctx) { ++static_cast<Data*>(ctx)->draws[4]; },
+      .draw_switch_item = [](Canvas&, WidgetId, const Rect&, const SwitchItemProps&,
+                             const ToggleableResult&, const Theme&,
+                             void* ctx) { ++static_cast<Data*>(ctx)->draws[5]; }};
+  const auto binding = Binding<bool>::FromCallbacks(
+      &data,
+      [](const void* ctx) {
+        auto& state = *const_cast<Data*>(static_cast<const Data*>(ctx));
+        ++state.reads;
+        return state.value;
+      },
+      [](void* ctx, const bool& value) {
+        auto& state = *static_cast<Data*>(ctx);
+        state.value = value;
+        ++state.writes;
+      });
+  int passes = 0;
+  bool immediate = false;
+  const auto draw = [&](PageBuilder& page) {
+    page.ScrollView({.id = 61, .gap = 0, .height = 100, .immediate_focus_reveal = immediate}, [&] {
+      ++passes;
+      page.Spacer(60);
+      page.RadioItem({.id = 63, .height = 15});
+      page.Stepper({.id = 64, .height = 15});
+      page.Badge({.id = 65, .text = "Tag", .height = 15});
+      page.PageIndicator({.id = 66, .count = 2, .height = 15});
+      page.SwitchItem({.id = 67, .height = 15});
+      page.Checkbox({.id = 62, .value = binding, .height = 15});
+    });
+    return page.Diagnostics().dropped_hits;
+  };
+  CHECK(fixture.Build(draw, nullptr, nullptr, kScreen, &styles) == 0);
+  CHECK(fixture.frame.hits.Count() == 4 && fixture.focus.SetFocus(62, fixture.frame.hits));
+  CHECK(passes == 1 && data.reads == 1 && data.writes == 0);
+  data.draws = {};
+  data.reads = 0;
+  passes = 0;
+  immediate = true;
+  const InputEvent select{.type = InputEventType::kKeyDown, .key = KeyCode::kSelect};
+  CHECK(fixture.Build(draw, &select, nullptr, kScreen, &styles) == 0);
+  CHECK(passes == 2 && data.reads == 2 && data.writes == 1 && data.value);
+  CHECK(fixture.frame.hits.Count() == 4);
+  const auto* checkbox_hit = fixture.frame.hits.FindById(62);
+  CHECK(checkbox_hit != nullptr && !checkbox_hit->bounds.Empty());
+  CHECK((data.draws == std::array<int, 6>{1, 1, 1, 1, 1, 1}));
+  return true;
+}
+
+bool HeaderAndCompactDialogRouteDistinctActions() {
+  ExpandedKitFixture fixture;
+  const auto center = [](const Rect& rect) {
+    return Point{static_cast<int16_t>(rect.x + rect.width / 2),
+                 static_cast<int16_t>(rect.y + rect.height / 2)};
+  };
+  const auto header = [](PageBuilder& page) {
+    return page.HeaderBar({.id = 71,
+                           .title = "Title",
+                           .back_label = "Back",
+                           .center_title = true,
+                           .action_label = "Save"});
+  };
+  fixture.Build(header);
+  auto& frame = fixture.frame;
+  CHECK(frame.hits.Count() == 2);
+  const Point back = center(frame.hits.Data()[0].bounds);
+  const Point action = center(frame.hits.Data()[1].bounds);
+  CHECK(back.x < action.x && frame.hits.Data()[0].id != frame.hits.Data()[1].id);
+  const auto title = std::find_if(
+      frame.commands.begin(), frame.commands.begin() + frame.list.Count(), [](const DrawCmd& cmd) {
+        return cmd.type == CmdType::kText && !cmd.payload.text.is_external &&
+               std::string_view(cmd.payload.text.text, cmd.payload.text.text_len) == "Title";
+      });
+  CHECK(title != frame.commands.begin() + frame.list.Count());
+  CHECK(std::abs(2 * title->bounds.x + title->bounds.width - kScreen.width) <= 2);
+  const auto back_click = fixture.Tap(header, back);
+  CHECK(back_click.back_clicked && !back_click.action_clicked);
+  const auto action_click = fixture.Tap(header, action);
+  CHECK(!action_click.back_clicked && action_click.action_clicked);
+
+  const auto dialog = [](PageBuilder& page) {
+    return page.AlertDialog({.id = 72,
+                             .title = "Reset",
+                             .message = "Message That Should Be Omitted",
+                             .confirm_variant = ButtonVariant::kDestructive,
+                             .height = 78});
+  };
+  const Rect viewport{0, 0, 120, 84};
+  fixture.Build(dialog, nullptr, nullptr, viewport, nullptr, 2, 2);
+  CHECK(frame.hits.Count() == 2);
+  const auto cancel_hit = frame.hits.Data()[0];
+  const auto confirm_hit = frame.hits.Data()[1];
+  CHECK(!cancel_hit.bounds.Empty() && !confirm_hit.bounds.Empty() && cancel_hit.z_layer == 2 &&
+        confirm_hit.z_layer == 2 && cancel_hit.id != confirm_hit.id);
+  int text_count = 0;
+  for (std::size_t i = 0; i < frame.list.Count(); ++i) {
+    CHECK(frame.commands[i].z_layer == 2);
+    text_count += frame.commands[i].type == CmdType::kText;
+  }
+  CHECK(text_count == 3);
+  const GestureEvent cancel{.type = GestureType::kTap,
+                            .start_pos = center(cancel_hit.bounds),
+                            .pos = center(cancel_hit.bounds)};
+  const auto cancelled = fixture.Build(dialog, nullptr, &cancel, viewport, nullptr, 2, 2);
+  CHECK(cancelled.cancelled && !cancelled.confirmed);
+  CHECK(fixture.focus.SetFocus(confirm_hit.id, frame.hits, 2));
+  const InputEvent select{.type = InputEventType::kKeyDown, .key = KeyCode::kSelect};
+  const auto confirmed = fixture.Build(dialog, &select, nullptr, viewport, nullptr, 2, 2);
+  CHECK(!confirmed.cancelled && confirmed.confirmed);
+  const auto blocked = fixture.Build(dialog, &select, &cancel, viewport, nullptr, 2, 3);
+  CHECK(!blocked.cancelled && !blocked.confirmed);
+
+  const auto narrow = [](PageBuilder& page) {
+    page.Button({.id = 73,
+                 .label = "Long caption",
+                 .width = 14,
+                 .height = 20,
+                 .variant = ButtonVariant::kGhost,
+                 .icon = &kIcon});
+    page.SwitchItem({.id = 74,
+                     .title = "Long title",
+                     .subtitle = "Long subtitle",
+                     .icon = &kIcon,
+                     .width = 14,
+                     .height = 24});
+  };
+  fixture.Build(narrow);
+  CHECK(frame.hits.Count() == 2);
+  for (std::size_t i = 0; i < frame.list.Count(); ++i) {
+    const auto& cmd = frame.commands[i];
+    CHECK(cmd.bounds.Intersect(cmd.clip).Right() <= 14);
+  }
+  return true;
+}
+
 constexpr WidgetId kRollerTestId = HashId("roller-test");
 constexpr WidgetId kFlowTestId = HashId("flow-test");
 constexpr const char* kTestOptions[]{"One", "Two", "Three", "Four", "Five", "Six", "Seven"};
@@ -5512,6 +5944,44 @@ bool NumberFlowMonotonicAndQuiescent() {
 }
 
 #if MCUI_RENDER_TTF
+bool StepperAutoFormattedTextLivesThroughReplay() {
+  const auto& bytes = mcui::examples::kMediaFont;
+  TtfFont font;
+  CHECK(font.Init(bytes, sizeof(bytes), 1));
+  const Theme theme{.body_ttf = &font};
+  constexpr WidgetId kId = HashId("stepper-formatted-text");
+  constexpr std::string_view kExpected = "12.5";
+  FrameStorage frame;
+  float value = 12.5f;
+  const auto build = [&](FrameArena* arena) {
+    frame.list.Clear();
+    PageBuilder page({.canvas = &frame.canvas,
+                      .viewport = kScreen,
+                      .theme = &theme,
+                      .frame_arena = arena});
+    page.Stepper({.id = kId, .value = Binding<float>::FromPointer(&value)});
+    return page.Diagnostics().dropped_cmds;
+  };
+
+  CHECK(build(nullptr) == 0);
+  const auto* cmd = frame.list.FindById(SubDrawId(kId, 2));
+  CHECK(cmd != nullptr && cmd->type == CmdType::kText && !cmd->payload.text.is_external);
+  CHECK(std::string_view(cmd->payload.text.text, cmd->payload.text.text_len) == kExpected);
+
+  std::array<char, 32> storage{};
+  FrameArena arena(storage.data(), storage.size());
+  CHECK(build(&arena) == 0 && frame.canvas.GetFrameArena() == nullptr);
+  cmd = frame.list.FindById(SubDrawId(kId, 2));
+  CHECK(cmd != nullptr && cmd->type == CmdType::kTtfText);
+  const auto& text = cmd->payload.ttf_text;
+  const auto used = storage.begin() + arena.UsedBytes();
+  const auto stored = std::find_if(storage.begin(), used,
+                                   [&](const char& byte) { return &byte == text.utf8; });
+  CHECK(stored != used && text.text_len <= static_cast<std::size_t>(used - stored));
+  CHECK(std::string_view(text.utf8, text.text_len) == kExpected);
+  return true;
+}
+
 bool KitWidgetsTtfReplayAfterBuild() {
   TtfFont font;
   const auto& bytes = mcui::examples::kMediaFont;
@@ -5601,13 +6071,18 @@ bool RunTests() {
 #endif
 #if MCUI_RENDER_TTF
   if (!PageArenaOwnsLabelText() || !TtfRolePriorityAndFallback() || !TtfLayoutAndPixelReplay() ||
-      !KitWidgetsTtfReplayAfterBuild()) {
+      !KitWidgetsTtfReplayAfterBuild() || !StepperAutoFormattedTextLivesThroughReplay()) {
     return false;
   }
 #endif
   const Theme dark = DefaultDarkTheme();
   const Theme light = DefaultLightTheme();
-  return PageArenaScopesRestoreTheCanvas() && KitStateStoreLifetimeAndFailure() &&
+  return ExpandedButtonsDividersAndInfoRows() &&
+         SelectionRowsHonorBindingsAndWholeRowActivation() &&
+         ExpandedRangeControlsReportStoredValue() && BadgeAndPageIndicatorHaveStableVisuals() &&
+         ExpandedHooksSkipFocusRevealMeasurement() &&
+         HeaderAndCompactDialogRouteDistinctActions() && PageArenaScopesRestoreTheCanvas() &&
+         KitStateStoreLifetimeAndFailure() &&
          KitStateStoreErasesCustomTypesAndPrunesInOrder() &&
          KitStateStoreRejectsReentrantMutationDuringCallbacks() &&
          RollerSetterCanReplaceManagedState() && RollerAdoptsExternalSelectionBeforeInput() &&

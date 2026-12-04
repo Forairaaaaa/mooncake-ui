@@ -24,6 +24,25 @@ int16_t DefaultSpacing(int16_t requested, int16_t fallback) {
   return requested < 0 ? fallback : requested;
 }
 
+bool HasText(const char* text) { return text != nullptr && text[0] != '\0'; }
+
+int RowHeight(const char* subtitle, const Theme& theme) {
+  if (!HasText(subtitle)) {
+    return theme.button_height + 4;
+  }
+  return std::max({48, theme.button_height + 12,
+                   internal::TextHeight(TextRole::kBody, theme) +
+                       internal::TextHeight(TextRole::kCaption, theme) + 14});
+}
+
+int ButtonWidth(const char* label, const render::AlphaMaskAsset* icon, const Theme& theme) {
+  const int padding = std::max<int>(0, theme.padding);
+  const int text_width = internal::TextWidth(label, TextRole::kBody, theme);
+  const int icon_width = internal::HasIcon(icon) ? icon->width : 0;
+  const int gap = text_width > 0 && icon_width > 0 ? padding / 2 : 0;
+  return text_width + icon_width + gap + 2 * padding;
+}
+
 int AxisPosition(render::Point point, bool horizontal) {
   return horizontal ? point.x : point.y;
 }
@@ -190,7 +209,7 @@ const StyleHooks& PageBuilder::CurrentStyles() const { return styles_; }
 
 template <typename Fn, typename... Args>
 void PageBuilder::DrawStyled(const Rect& rect, Fn StyleHooks::* hook, Args&&... args) {
-  if (!IsVisible(rect)) {
+  if (measuring_ || !IsVisible(rect)) {
     return;
   }
   const Fn custom = styles_.*hook;
@@ -249,24 +268,27 @@ bool PageBuilder::BeginCard(const CardProps& props) {
     return false;
   }
   const LayoutRect rect = AllocateRect(props.width, props.height);
-  const Rect draw_rect = rect.ToRect();
-  const WidgetId id = ResolveId(props.id);
-  if (props.background != nullptr && props.background->surface.Valid()) {
-    const Rect device_rect = DeviceBounds(context_.canvas, draw_rect, true);
-    if (IsVisible(device_rect)) {
-      Draw(context_, device_rect, internal::DrawCardSkin, id, draw_rect, *props.background,
-           &diagnostics_);
-    }
-  } else {
-    const bool uses_theme_skin = styles_.draw_card == nullptr &&
-                                 theme_.card_background != nullptr &&
-                                 theme_.card_background->surface.Valid();
-    const Rect device_rect = DeviceBounds(context_.canvas, draw_rect, uses_theme_skin);
-    DrawStyled(device_rect, &StyleHooks::draw_card, id, draw_rect);
-  }
+  DrawCardAt(ResolveId(props.id), rect.ToRect(), props.background);
   PushLayout(Layout::kVertical, rect, DefaultSpacing(props.gap, theme_.gap),
              DefaultSpacing(props.padding, theme_.padding));
   return true;
+}
+
+void PageBuilder::DrawCardAt(WidgetId id, const Rect& rect, const NineSliceSurface* background) {
+  if (measuring_) {
+    return;
+  }
+  if (background != nullptr && background->surface.Valid()) {
+    const Rect device_rect = DeviceBounds(context_.canvas, rect, true);
+    if (IsVisible(device_rect)) {
+      Draw(context_, device_rect, internal::DrawCardSkin, id, rect, *background, &diagnostics_);
+    }
+    return;
+  }
+  const bool uses_theme_skin = styles_.draw_card == nullptr && theme_.card_background != nullptr &&
+                               theme_.card_background->surface.Valid();
+  const Rect device_rect = DeviceBounds(context_.canvas, rect, uses_theme_skin);
+  DrawStyled(device_rect, &StyleHooks::draw_card, id, rect);
 }
 
 void PageBuilder::MeasureScrollView(const ScrollViewProps& props, void* body,
@@ -464,7 +486,10 @@ void PageBuilder::PushLayout(Layout layout, const LayoutRect& rect, int16_t gap,
   const int inset = std::max(0, static_cast<int>(padding));
   const LayoutRect inner{rect.x + inset, rect.y + inset, std::max(0, rect.width - 2 * inset),
                          std::max(0, rect.height - 2 * inset)};
-  layouts_[depth_++] = {layout, inner, layout == Layout::kHorizontal ? inner.x : inner.y, gap};
+  layouts_[depth_++] = {.inner = inner,
+                        .cursor = layout == Layout::kHorizontal ? inner.x : inner.y,
+                        .layout = layout,
+                        .gap = gap};
 }
 
 PageBuilder::LayoutRect PageBuilder::AllocateRect(int req_w, int req_h, bool intrinsic_width) {
@@ -693,7 +718,14 @@ Rect PageBuilder::Divider(const DividerProps& props) {
   const int16_t thickness = props.thickness > 0 ? props.thickness : theme_.divider_thickness;
   const bool horizontal = layouts_[depth_ - 1].layout == Layout::kHorizontal;
   const Rect rect = (horizontal ? AllocateRect(thickness, 0) : AllocateRect(0, thickness)).ToRect();
-  DrawStyled(rect, &StyleHooks::draw_divider, ResolveId(props.id), rect);
+  const WidgetId id = ResolveId(props.id);
+  const int left = std::max<int>(0, props.inset_left);
+  const int right = std::max<int>(0, props.inset_right);
+  if (left + right < rect.width) {
+    const Rect rule =
+        LayoutRect{rect.x + left, rect.y, rect.width - left - right, rect.height}.ToRect();
+    DrawStyled(rule, &StyleHooks::draw_divider, id, rule);
+  }
   return rect;
 }
 
@@ -759,17 +791,22 @@ Rect PageBuilder::Backdrop(const BackdropProps& props) {
 core::ClickableResult PageBuilder::Button(const ButtonProps& props) {
   const bool intrinsic_width =
       props.width == 0 && layouts_[depth_ - 1].layout == Layout::kHorizontal;
-  const int width = intrinsic_width ? internal::TextWidth(props.label, TextRole::kBody, theme_) +
-                                          2 * std::max(0, static_cast<int>(theme_.padding))
-                                    : props.width;
+  const int width = intrinsic_width ? ButtonWidth(props.label, props.icon, theme_) : props.width;
   const LayoutRect placement =
       AllocateRect(width, DefaultSize(props.height, theme_.button_height), intrinsic_width);
-  const Rect rect = placement.ToRect();
-  const WidgetId id = ResolveId(props.id);
-  const auto route = PrepareInteraction(id, placement, props.enabled);
+  return ButtonAt(ResolveId(props.id), placement, props);
+}
+
+core::ClickableResult PageBuilder::ButtonAt(WidgetId id, const LayoutRect& placement,
+                                            const ButtonProps& props) {
   if (measuring_) {
+    if (props.enabled && HasFocus(id)) {
+      TrackFocusedChild(placement);
+    }
     return {};
   }
+  const Rect rect = placement.ToRect();
+  const auto route = PrepareInteraction(id, placement, props.enabled);
   const auto state =
       core::UpdateClickable({id, route.hit_rect, props.enabled, props.hold_confirm_ms}, route.slot,
                             route.input, route.gesture, context_.dt_ms, route.focused);
@@ -824,22 +861,24 @@ SegmentedControlResult PageBuilder::SegmentedControl(const SegmentedControlProps
 }
 
 core::ClickableResult PageBuilder::ListItem(const ListItemProps& props) {
-  const bool has_subtitle = props.subtitle != nullptr && props.subtitle[0] != '\0';
-  const int default_height =
-      has_subtitle ? std::max({48, theme_.button_height + 12,
-                               internal::TextHeight(TextRole::kBody, theme_) +
-                                   internal::TextHeight(TextRole::kCaption, theme_) + 14})
-                   : theme_.button_height + 4;
-  const LayoutRect placement = AllocateRect(props.width, DefaultSize(props.height, default_height));
+  const LayoutRect placement =
+      AllocateRect(props.width, DefaultSize(props.height, RowHeight(props.subtitle, theme_)));
   const Rect rect = placement.ToRect();
   const WidgetId id = ResolveId(props.id);
-  const auto route = PrepareInteraction(id, placement, props.enabled);
   if (measuring_) {
+    if (props.enabled && props.interactive && HasFocus(id)) {
+      TrackFocusedChild(placement);
+    }
     return {};
   }
-  const auto state = core::UpdateClickable({id, route.hit_rect, props.enabled}, route.slot,
-                                           route.input, route.gesture, context_.dt_ms,
-                                           route.focused);
+  core::ClickableResult state{};
+  if (props.interactive) {
+    const auto route = PrepareInteraction(id, placement, props.enabled);
+    state = core::UpdateClickable({id, route.hit_rect, props.enabled}, route.slot, route.input,
+                                  route.gesture, context_.dt_ms, route.focused);
+  } else if (auto* slot = GetStateSlot(id, false)) {
+    ClearPress(*slot);
+  }
   DrawStyled(rect, &StyleHooks::draw_list_item, id, rect, props, state);
   return state;
 }
@@ -853,11 +892,18 @@ core::ToggleableResult PageBuilder::Switch(const SwitchProps& props) {
   if (measuring_) {
     return {};
   }
-  auto state = core::UpdateToggleable({id, route.hit_rect, props.enabled}, route.slot, props.value,
-                                      route.input, route.gesture, context_.dt_ms, route.focused);
-  state.visual_position = std::clamp(
-      AnimateValue(route.slot, state.visual_position, ResolveMotion(props.motion)), 0.0f, 1.0f);
+  const auto state = UpdateToggle(id, props.enabled, props.value, props.motion, route);
   DrawStyled(rect, &StyleHooks::draw_switch, id, rect, props, state);
+  return state;
+}
+
+core::ToggleableResult PageBuilder::UpdateToggle(WidgetId id, bool enabled,
+                                                 const core::Binding<bool>& value,
+                                                 MotionMode motion, const Interaction& route) {
+  auto state = core::UpdateToggleable({id, route.hit_rect, enabled}, route.slot, value, route.input,
+                                      route.gesture, context_.dt_ms, route.focused);
+  const auto position = AnimateValue(route.slot, state.visual_position, ResolveMotion(motion));
+  state.visual_position = std::clamp(position, 0.0f, 1.0f);
   return state;
 }
 
@@ -866,12 +912,19 @@ core::RangeResult PageBuilder::Slider(const SliderProps& props) {
   const LayoutRect placement =
       AllocateRect(DefaultSize(props.width, horizontal ? 0 : theme_.slider_height),
                    DefaultSize(props.height, horizontal ? theme_.slider_height : 0));
-  const Rect rect = placement.ToRect();
-  const WidgetId id = ResolveId(props.id);
-  const auto route = PrepareInteraction(id, placement, props.enabled);
+  return SliderAt(ResolveId(props.id), placement, props);
+}
+
+core::RangeResult PageBuilder::SliderAt(WidgetId id, const LayoutRect& placement,
+                                        const SliderProps& props) {
   if (measuring_) {
+    if (props.enabled && HasFocus(id)) {
+      TrackFocusedChild(placement);
+    }
     return {};
   }
+  const Rect rect = placement.ToRect();
+  const auto route = PrepareInteraction(id, placement, props.enabled);
   auto state = core::UpdateRange(
       {id, rect, props.min_value, props.max_value, props.step, props.axis, props.enabled,
        &route.hit_rect},
@@ -888,4 +941,309 @@ core::RangeResult PageBuilder::Slider(const SliderProps& props) {
   return state;
 }
 
+void PageBuilder::DrawLabelAt(WidgetId id, const LayoutRect& placement, const LabelProps& props) {
+  const Rect rect = placement.ToRect();
+  DrawStyled(rect, &StyleHooks::draw_label, id, rect, props);
+}
+
+core::ToggleableResult PageBuilder::Checkbox(const CheckboxProps& props) {
+  const LayoutRect placement =
+      AllocateRect(props.width, DefaultSize(props.height, theme_.button_height));
+  const WidgetId id = ResolveId(props.id);
+  if (measuring_) {
+    if (props.enabled && HasFocus(id)) {
+      TrackFocusedChild(placement);
+    }
+    return {};
+  }
+  const auto route = PrepareInteraction(id, placement, props.enabled);
+  const auto state = UpdateToggle(id, props.enabled, props.value, props.motion, route);
+  const Rect rect = placement.ToRect();
+  DrawStyled(rect, &StyleHooks::draw_checkbox, id, rect, props, state);
+  return state;
+}
+
+RadioResult PageBuilder::RadioItem(const RadioItemProps& props) {
+  const LayoutRect placement =
+      AllocateRect(props.width, DefaultSize(props.height, RowHeight(props.subtitle, theme_)));
+  const WidgetId id = ResolveId(props.id);
+  if (measuring_) {
+    if (props.enabled && HasFocus(id)) {
+      TrackFocusedChild(placement);
+    }
+    return {};
+  }
+  const auto route = PrepareInteraction(id, placement, props.enabled);
+  const auto click =
+      core::UpdateClickable({id, route.hit_rect, props.enabled}, route.slot, route.input,
+                            route.gesture, context_.dt_ms, route.focused);
+  const int before = props.selected.Get();
+  int selected = before;
+  if (click.clicked && before != props.value) {
+    props.selected.SetAndRead(props.value, selected);
+  }
+  const RadioResult result{selected == props.value, selected != before, click.pressed,
+                           click.focused};
+  const Rect rect = placement.ToRect();
+  DrawStyled(rect, &StyleHooks::draw_radio_item, id, rect, props, result);
+  return result;
+}
+
+core::RangeResult PageBuilder::Stepper(const StepperProps& props) {
+  const LayoutRect placement =
+      AllocateRect(props.width, DefaultSize(props.height, theme_.button_height));
+  const WidgetId id = ResolveId(props.id);
+  if (measuring_) {
+    if (props.enabled && HasFocus(id)) {
+      TrackFocusedChild(placement);
+    }
+    return {};
+  }
+  const auto route = PrepareInteraction(id, placement, props.enabled);
+  const Rect rect = placement.ToRect();
+  const auto zone = [&](render::Point pos) {
+    const int width = internal::StepperZoneWidth(rect);
+    return static_cast<int>(pos.x >= rect.Right() - width) -
+           static_cast<int>(pos.x < rect.x + width);
+  };
+  const auto click =
+      core::UpdateClickable({id, route.hit_rect, props.enabled}, route.slot, route.input,
+                            route.gesture, context_.dt_ms, route.focused);
+  if (click.pressed && route.input != nullptr &&
+      route.input->type == core::InputEventType::kPointerDown) {
+    route.slot->spring.SnapTo(static_cast<float>(zone(route.input->pos)));
+  }
+  core::RangeResult state{
+      .value = props.value.Get(), .focused = route.focused, .cancelled = route.pointer_cancelled};
+  const double span = static_cast<double>(props.max_value) - props.min_value;
+  const bool valid_range = std::isfinite(span) && span > 0;
+  if (props.enabled && valid_range) {
+    int64_t steps = route.focused ? SegmentStep(route.input) : 0;
+    if (click.clicked && route.gesture != nullptr &&
+        route.gesture->type == core::GestureType::kTap) {
+      const int tapped = zone(route.gesture->pos);
+      if (tapped == zone(route.gesture->start_pos)) {
+        steps = tapped;
+      }
+    } else if (click.clicked && route.input != nullptr &&
+               route.input->type == core::InputEventType::kPointerUp && route.slot != nullptr) {
+      const int released = zone(route.input->pos);
+      if (released == route.slot->spring.value) {
+        steps = released;
+      }
+    }
+    if (steps != 0) {
+      const double step = std::isfinite(props.step) && props.step > 0 ? props.step : 1.0;
+      const float before = state.value;
+      const double base = std::isfinite(before) ? before : props.min_value;
+      const float next = static_cast<float>(
+          std::clamp(base + steps * step, double{props.min_value}, double{props.max_value}));
+      if (next != before) {
+        state.changed = props.value.SetAndRead(next, state.value) && state.value != before;
+      }
+      state.committed = true;
+      state.cancelled = false;
+    }
+  }
+  if (valid_range && std::isfinite(state.value)) {
+    state.normalized = static_cast<float>(
+        std::clamp((static_cast<double>(state.value) - props.min_value) / span, 0.0, 1.0));
+  }
+  DrawStyled(rect, &StyleHooks::draw_stepper, id, rect, props, state);
+  return state;
+}
+
+Rect PageBuilder::Badge(const BadgeProps& props) {
+  const int padding = std::max(0, theme_.padding / 2);
+  const int width =
+      std::max(1, internal::TextWidth(props.text, TextRole::kCaption, theme_) + 2 * padding);
+  const int height = internal::TextHeight(TextRole::kCaption, theme_) + 2 * padding;
+  const Rect rect = AllocateRect(DefaultSize(props.width, width), DefaultSize(props.height, height),
+                                 props.width == 0)
+                        .ToRect();
+  const WidgetId id = ResolveId(props.id);
+  DrawStyled(rect, &StyleHooks::draw_badge, id, rect, props);
+  return rect;
+}
+
+Rect PageBuilder::PageIndicator(const PageIndicatorProps& props) {
+  const int dot = std::max<int>(1, props.dot_size);
+  const bool active = props.current >= 0 && props.current < props.count;
+  const int64_t count = std::max(0, props.count);
+  const int64_t width =
+      (count + active) * dot + std::max<int64_t>(0, count - 1) * std::max<int>(0, props.gap);
+  const WidgetId id = ResolveId(props.id);
+  if (count == 0 && props.width == 0 && props.height == 0) {
+    return {};
+  }
+  const int intrinsic_width = static_cast<int>(std::clamp<int64_t>(width, 1, INT16_MAX));
+  const Rect rect = AllocateRect(DefaultSize(props.width, intrinsic_width),
+                                 DefaultSize(props.height, dot), props.width == 0)
+                        .ToRect();
+  if (count > 0) {
+    DrawStyled(rect, &StyleHooks::draw_page_indicator, id, rect, props);
+  }
+  return rect;
+}
+
+core::ToggleableResult PageBuilder::SwitchItem(const SwitchItemProps& props) {
+  const LayoutRect placement =
+      AllocateRect(props.width, DefaultSize(props.height, RowHeight(props.subtitle, theme_)));
+  const WidgetId id = ResolveId(props.id);
+  if (measuring_) {
+    if (props.enabled && HasFocus(id)) {
+      TrackFocusedChild(placement);
+    }
+    return {};
+  }
+  const auto route = PrepareInteraction(id, placement, props.enabled);
+  const auto state = UpdateToggle(id, props.enabled, props.value, props.motion, route);
+  const Rect rect = placement.ToRect();
+  DrawStyled(rect, &StyleHooks::draw_switch_item, id, rect, props, state);
+  return state;
+}
+
+core::RangeResult PageBuilder::SliderItem(const SliderItemProps& props) {
+  const int text_height = internal::TextHeight(TextRole::kBody, theme_) + 4;
+  const int pad = std::max(0, theme_.padding / 2);
+  const int height = DefaultSize(props.height, text_height + theme_.slider_height + 2 * pad);
+  const LayoutRect row = AllocateRect(props.width, height);
+  const WidgetId id = ResolveId(props.id);
+  if (row.Empty()) {
+    return {};
+  }
+  const int inset = std::min({pad, (row.height - 1) / 2, (row.width - 1) / 2});
+  const int inner_height = row.height - 2 * inset;
+  constexpr int kTallSliderRow = 72;
+  const int title_height = internal::TextHeight(TextRole::kTitle, theme_) + 4;
+  const bool tall = row.height >= kTallSliderRow && inner_height >= 2 * title_height;
+  const auto role = tall ? TextRole::kTitle : TextRole::kBody;
+  const int header_height = std::min(tall ? title_height : text_height, inner_height / 2);
+  const int inner_width = row.width - 2 * inset;
+  const int value_width =
+      std::min(inner_width / 2, internal::TextWidth(props.value_text, role, theme_));
+  const int gap = value_width > 0 ? std::min(inset, inner_width - value_width) : 0;
+  DrawLabelAt(SubDrawId(id, 4),
+              {row.x + inset, row.y + inset, inner_width - value_width - gap, header_height},
+              {.text = props.label, .role = role, .ellipsis = true});
+  DrawLabelAt(SubDrawId(id, 5),
+              {row.x + row.width - inset - value_width, row.y + inset, value_width, header_height},
+              {.text = props.value_text,
+               .role = role,
+               .align = render::TextAlign::kRight,
+               .ellipsis = true});
+  return SliderAt(
+      id, {row.x + inset, row.y + inset + header_height, inner_width, inner_height - header_height},
+      {.id = props.id,
+       .value = props.value,
+       .min_value = props.min_value,
+       .max_value = props.max_value,
+       .step = props.step,
+       .enabled = props.enabled,
+       .motion = props.motion});
+}
+
+HeaderBarResult PageBuilder::HeaderBar(const HeaderBarProps& props) {
+  const int height =
+      std::max<int>(theme_.button_height, internal::TextHeight(TextRole::kTitle, theme_) + 4);
+  const LayoutRect bar = AllocateRect(props.width, DefaultSize(props.height, height));
+  const WidgetId id = ResolveId(props.id);
+  const char* back_label = props.back_label;
+  if (!HasText(back_label) && !internal::HasIcon(props.back_icon)) {
+    back_label = "Back";
+  }
+  const bool has_action = HasText(props.action_label) || internal::HasIcon(props.action_icon);
+  const int available = has_action && props.show_back ? bar.width / 2 : bar.width;
+  const auto button_width = [&](const char* label, const render::AlphaMaskAsset* icon) {
+    return std::min(available, std::max(34, ButtonWidth(label, icon, theme_)));
+  };
+  const int back = props.show_back ? button_width(back_label, props.back_icon) : 0;
+  const int action = has_action ? button_width(props.action_label, props.action_icon) : 0;
+  const int left = props.center_title ? std::max(back, action) : back;
+  const int right = props.center_title ? left : action;
+  DrawLabelAt(SubDrawId(id, 0), {bar.x + left, bar.y, bar.width - left - right, bar.height},
+              {.text = props.title,
+               .role = TextRole::kTitle,
+               .align = props.center_title ? render::TextAlign::kCenter : render::TextAlign::kLeft,
+               .ellipsis = true});
+  HeaderBarResult result{};
+  if (back > 0) {
+    result.back_clicked =
+        ButtonAt(SubDrawId(id, 1), {bar.x, bar.y, back, bar.height},
+                 {.label = back_label, .variant = ButtonVariant::kGhost, .icon = props.back_icon})
+            .clicked;
+  }
+  if (action > 0) {
+    result.action_clicked =
+        ButtonAt(SubDrawId(id, 2), {bar.x + bar.width - action, bar.y, action, bar.height},
+                 {.label = props.action_label,
+                  .variant = ButtonVariant::kGhost,
+                  .icon = props.action_icon})
+            .clicked;
+  }
+  return result;
+}
+
+AlertDialogResult PageBuilder::AlertDialog(const AlertDialogProps& props) {
+  const int title_height = internal::TextHeight(TextRole::kTitle, theme_) + 4;
+  const int caption_height = internal::TextHeight(TextRole::kCaption, theme_);
+  const int gap = std::max<int>(0, theme_.gap / 2);
+  const int button_height = std::max<int>(1, theme_.button_height);
+  const int preferred_height = 2 * std::max<int>(0, theme_.padding) + title_height + gap +
+                               (HasText(props.message) ? 2 * caption_height + 2 + gap : 0) +
+                               button_height;
+  const LayoutRect card = AllocateRect(props.width, DefaultSize(props.height, preferred_height));
+  const WidgetId id = ResolveId(props.id);
+  DrawCardAt(id, card.ToRect());
+  if (card.Empty()) {
+    return {};
+  }
+  const bool has_cancel = HasText(props.cancel_label);
+  const bool has_confirm = HasText(props.confirm_label);
+  const int min_buttons_width = has_cancel && has_confirm ? 2 : 1;
+  const int x_pad = std::clamp<int>(theme_.padding, 0,
+                                    std::max(0, (card.width - min_buttons_width) / 2));
+  const int title_space = HasText(props.title) ? title_height + gap : 0;
+  const int y_pad = std::clamp<int>(theme_.padding, 0,
+                                    std::max(0, (card.height - button_height - title_space) / 2));
+  const int width = card.width - 2 * x_pad;
+  const int height = card.height - 2 * y_pad;
+  const int buttons = std::min(height, button_height);
+  const int title = std::min(title_height, std::max(0, height - buttons - gap));
+  const int message = height - buttons - title - 2 * gap;
+  const int64_t x = card.x + x_pad;
+  const int64_t y = card.y + y_pad;
+  DrawLabelAt(SubDrawId(id, 0), {x, y, width, title},
+              {.text = props.title,
+               .role = TextRole::kTitle,
+               .align = render::TextAlign::kCenter,
+               .ellipsis = true});
+  if (HasText(props.message) && message >= caption_height) {
+    DrawLabelAt(SubDrawId(id, 1), {x, y + title + gap, width, message},
+                {.text = props.message,
+                 .role = TextRole::kCaption,
+                 .align = render::TextAlign::kCenter,
+                 .max_lines = 2,
+                 .line_spacing = 2,
+                 .wrap = true,
+                 .ellipsis = true});
+  }
+  const int64_t buttons_y = y + height - buttons;
+  const int button_gap = has_cancel && has_confirm ? std::min(gap, std::max(0, width - 2)) : 0;
+  const int cancel = has_cancel ? (has_confirm ? (width - button_gap) / 2 : width) : 0;
+  const int confirm = has_confirm ? width - cancel - button_gap : 0;
+  AlertDialogResult result{};
+  if (cancel > 0) {
+    result.cancelled =
+        ButtonAt(SubDrawId(id, 2), {x, buttons_y, cancel, buttons}, {.label = props.cancel_label})
+            .clicked;
+  }
+  if (confirm > 0) {
+    result.confirmed =
+        ButtonAt(SubDrawId(id, 3), {x + cancel + button_gap, buttons_y, confirm, buttons},
+                 {.label = props.confirm_label, .variant = props.confirm_variant})
+            .clicked;
+  }
+  return result;
+}
 }

@@ -179,6 +179,15 @@ class PageBuilder {
   core::ClickableResult ListItem(const ListItemProps& props);
   core::ToggleableResult Switch(const SwitchProps& props);
   core::RangeResult Slider(const SliderProps& props);
+  core::ToggleableResult Checkbox(const CheckboxProps& props);
+  RadioResult RadioItem(const RadioItemProps& props);
+  core::RangeResult Stepper(const StepperProps& props);
+  render::Rect Badge(const BadgeProps& props);
+  render::Rect PageIndicator(const PageIndicatorProps& props);
+  core::ToggleableResult SwitchItem(const SwitchItemProps& props);
+  core::RangeResult SliderItem(const SliderItemProps& props);
+  HeaderBarResult HeaderBar(const HeaderBarProps& props);
+  AlertDialogResult AlertDialog(const AlertDialogProps& props);
 
   template <typename Fn>
   render::Rect CustomCanvas(const CustomCanvasProps& props, Fn&& draw_fn);
@@ -201,9 +210,9 @@ class PageBuilder {
   };
 
   struct LayoutFrame {
-    Layout layout;
     LayoutRect inner;
     int64_t cursor;
+    Layout layout;
     int16_t gap;
     bool scrollable = false;
     bool has_children = false;
@@ -270,6 +279,17 @@ class PageBuilder {
 
   template <typename Fn, typename... Args>
   void DrawStyled(const render::Rect& rect, Fn StyleHooks::* hook, Args&&... args);
+
+  void DrawCardAt(core::WidgetId id, const render::Rect& rect,
+                  const NineSliceSurface* background = nullptr);
+  void DrawLabelAt(core::WidgetId id, const LayoutRect& placement, const LabelProps& props);
+  core::ClickableResult ButtonAt(core::WidgetId id, const LayoutRect& placement,
+                                 const ButtonProps& props);
+  core::RangeResult SliderAt(core::WidgetId id, const LayoutRect& placement,
+                             const SliderProps& props);
+  core::ToggleableResult UpdateToggle(core::WidgetId id, bool enabled,
+                                      const core::Binding<bool>& value, MotionMode motion,
+                                      const Interaction& route);
 
   bool BeginStack(Layout layout, const StackProps& props);
   bool BeginCard(const CardProps& props);

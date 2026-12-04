@@ -51,6 +51,9 @@ struct Theme {
   const render::TtfFont* caption_ttf = nullptr;
   float title_ttf_size = 20.0f, body_ttf_size = 14.0f, caption_ttf_size = 12.0f;
 #endif
+
+  render::Color danger = render::Color::FromHex(0xd84040);
+  render::Color on_danger = render::Color::FromHex(0xf8f8f8);
 };
 
 Theme DefaultDarkTheme();
@@ -147,7 +150,7 @@ During measurement, interactive widgets report default interaction results. Bind
 
 ---
 
-## 3. Built-In Widgets (14 Total)
+## 3. Built-In Widgets
 
 **Header**: `#include "mooncake_ui/kit/style.h"` (includes `roller.h` and `number_flow.h`)
 
@@ -156,17 +159,30 @@ During measurement, interactive widgets report default interaction results. Bind
 | `Label(LabelProps)` | `render::Rect` | `text`, `role`, `align`, `wrap`, `max_lines`, `ellipsis`; auto-heights across bitmap/TTF/fallback fonts, no 24-byte limit |
 | `Image(ImageProps)` | `render::Rect` | `surface`, `src_rect`, `fit` (`kContain`/`kCover`/`kFill`/`kCenter`), `opacity`, `content_version` |
 | `Backdrop(BackdropProps)` | `render::Rect` | `fallback_tint`; single-pass `EffectsPassStackBlur` when `MCUI_RENDER_EFFECTS` is enabled and `blur != nullptr`, otherwise falls back to `FillRect` |
-| `Divider(DividerProps)` | `render::Rect` | Automatically horizontal or vertical based on parent stack |
+| `Divider(DividerProps)` | `render::Rect` | Automatically horizontal or vertical based on parent stack. Horizontal rules support `inset_left` and `inset_right` |
 | `ProgressBar(ProgressBarProps)` | `render::Rect` | `value` (0–1), optional spring `motion` |
 | `ProgressArc(ProgressArcProps)` | `render::Rect` | `value` (0–1), `size`, `thickness`, optional spring `motion` |
 | `Icon(IconProps)` | `render::Rect` | `AlphaMaskAsset* asset`, optional `color_override` |
-| `Button(ButtonProps)` | `core::ClickableResult` | `label`, `variant` (`kSecondary`/`kPrimary`), `hold_confirm_ms` |
+| `Button(ButtonProps)` | `core::ClickableResult` | `label`, optional leading `icon`, `variant` (`kSecondary`, `kPrimary`, `kDestructive`, `kGhost`), `hold_confirm_ms` |
 | `SegmentedControl(SegmentedControlProps)` | `SegmentedControlResult` | `options`, `option_count`, `Binding<int> selected`, `motion` |
-| `ListItem(ListItemProps)` | `core::ClickableResult` | `title`, `subtitle`, `trailing_text`, `icon`, `show_chevron` |
+| `ListItem(ListItemProps)` | `core::ClickableResult` | `title`, `subtitle`, `trailing_text`, `icon`, `show_chevron`. Set `interactive = false` for an info row with regular colors and no hit or focus entry |
 | `Switch(SwitchProps)` | `core::ToggleableResult` | `Binding<bool> value`, `motion` |
 | `Slider(SliderProps)` | `core::RangeResult` | `Binding<float> value`, `min_value`/`max_value`/`step`/`axis`; preserves full logical track range even when partially clipped by `ScrollView` |
 | `Roller(RollerProps)` | `RollerResult` | Separate translation unit (dead-stripped if unused); inertial drag, snapping, bounded or `loop`, tap/key/encoder stepping |
 | `NumberFlow(NumberFlowProps)` | `NumberFlowResult` | Separate translation unit (dead-stripped if unused); per-digit rolling slots, `precision`, `thousands_separator`, `prefix`/`suffix`, `stagger_ms`, `roll_crossfade` |
+| `Checkbox(CheckboxProps)` | `core::ToggleableResult` | Optional `label`, `Binding<bool> value`, `motion` |
+| `RadioItem(RadioItemProps)` | `RadioResult` | `title`, optional `subtitle`, shared `Binding<int> selected`, choice `value` |
+| `Stepper(StepperProps)` | `core::RangeResult` | `Binding<float> value`, `min_value`, `max_value`, `step` (default 1), optional `value_text` |
+| `Badge(BadgeProps)` | `render::Rect` | `text`, `variant` (`kNeutral`, `kAccent`, `kDanger`), caption-based auto width |
+| `PageIndicator(PageIndicatorProps)` | `render::Rect` | `count`, zero-based `current`, `dot_size` and `gap` (default 6px each). A nonpositive count draws nothing |
+| `SwitchItem(SwitchItemProps)` | `core::ToggleableResult` | Full-row toggle with one hit and focus target, `title`, optional `subtitle` and `icon`, `Binding<bool> value`, `motion` |
+| `SliderItem(SliderItemProps)` | `core::RangeResult` | `label` and optional `value_text` above the slider, `Binding<float> value`, `min_value`, `max_value`, `step`, `motion` |
+| `HeaderBar(HeaderBarProps)` | `HeaderBarResult` | `title`, `show_back`, `back_label`/`back_icon`, optional `action_label`/`action_icon`, `center_title`. Reports `back_clicked` and `action_clicked` |
+| `AlertDialog(AlertDialogProps)` | `AlertDialogResult` | `title`, optional wrapped `message`, `cancel_label` (default `"Cancel"`), `confirm_label` (default `"OK"`), `confirm_variant` (default `kPrimary`). Reports `cancelled` and `confirmed` |
+
+Select or tap a checkbox, radio row, or switch row to edit its binding. A radio group shares one `selected` binding and gives each row a distinct `value`. Its result reports whether the row matches the bound value (`selected`), along with `changed`, `pressed` and `focused`. The stepper adjusts with its left and right zones, directional keys, or the encoder. A nonpositive step falls back to 1, and an empty or reversed range disables adjustment. Controls read the stored value back after a write, so `changed` reflects the actual change even when a setter clamps or rejects the edit. Read-only bindings preserve their value. When `StepperProps::value_text` is null, the default style formats the bound value. With a frame arena it can store the formatted text for TTF rendering. Otherwise it records the value inline using the bitmap or built-in fallback font.
+
+Build `AlertDialog` in the host's modal viewport and use its returned edges to close the layer or perform the confirmed action. If room is tight, the dialog omits the message to keep the buttons available.
 
 `NumberFlowProps::roll_crossfade` defaults to `true`. Set it to `false` to keep both glyphs at the digit slot's opacity, scaled by the configured color alpha, while they roll. Slots still fade in when added and fade out when removed.
 
@@ -234,7 +250,7 @@ While a `KitStateOps` callback is running, `GetOrCreateRaw` on the same store re
 
 **Header**: `#include "mooncake_ui/kit/style.h"`
 
-`StyleHooks` exposes function-pointer draw hooks for all 14 widgets plus `Card` and `Scrollbar`. Any `nullptr` hook falls back to the built-in default style. Apply page-wide via `PageContext::styles` or locally via `PageBuilder::WithStyles(...)`.
+`StyleHooks` lets you customize the appearance of widgets, cards, and scrollbars through function pointers. A `nullptr` hook falls back to the built-in style. `SliderItem`, `HeaderBar` and `AlertDialog` inherit the hooks of their constituent controls. Apply page-wide via `PageContext::styles` or locally via `PageBuilder::WithStyles(...)`.
 
 ```cpp
 struct StyleHooks {
@@ -255,6 +271,12 @@ struct StyleHooks {
   void (*draw_backdrop)(...);
   void (*draw_roller)(...);
   void (*draw_number_flow)(...);
+  void (*draw_checkbox)(...);
+  void (*draw_radio_item)(...);
+  void (*draw_stepper)(...);
+  void (*draw_badge)(...);
+  void (*draw_page_indicator)(...);
+  void (*draw_switch_item)(...);
 };
 
 // Derive stable sub-command DrawIds inside custom StyleHooks:

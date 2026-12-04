@@ -76,6 +76,8 @@ struct Theme {
   float body_ttf_size = 14.0f;
   float caption_ttf_size = 12.0f;
 #endif
+  render::Color danger = render::Color::FromHex(0xd84040);
+  render::Color on_danger = render::Color::FromHex(0xf8f8f8);
 };
 
 Theme DefaultDarkTheme();

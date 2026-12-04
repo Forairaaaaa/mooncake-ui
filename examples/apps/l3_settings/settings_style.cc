@@ -31,62 +31,8 @@ void DrawPanel(Canvas& canvas, WidgetId id, const Rect& rect, const kit::Theme& 
   canvas.RoundRect(SubDrawId(id, 0), rect, theme.radius + 2, theme.surface);
 }
 
-void StrokeChevron(Canvas& canvas, WidgetId id, Point center, int direction, Color color) {
-  const auto tail = Coord(center.x - direction * 2);
-  const auto point = Coord(center.x + direction * 2);
-  canvas.Line(SubDrawId(id, 0), {tail, Coord(center.y - 4)}, {point, center.y}, 2, color);
-  canvas.Line(SubDrawId(id, 1), {point, center.y}, {tail, Coord(center.y + 4)}, 2, color);
-}
-
-void DrawListRow(Canvas& canvas, WidgetId id, const Rect& rect, const kit::ListItemProps& props,
-                 const core::ClickableResult& state, const kit::Theme& theme, void*) {
-  if (state.pressed) {
-    canvas.RoundRect(SubDrawId(id, 0), rect, 9, theme.surface_pressed);
-  }
-
-  int right = rect.Right() - kRowInset;
-  if (props.show_chevron && rect.width >= 32) {
-    StrokeChevron(canvas, SubDrawId(id, 1),
-                  {Coord(right - 3), Coord(rect.y + rect.height / 2)}, 1, theme.text_secondary);
-    right -= 14;
-  }
-  if (props.trailing_text != nullptr && props.trailing_text[0] != '\0' && rect.width >= 94) {
-    constexpr int kValueWidth = 38;
-    DrawLabel(canvas, SubDrawId(id, 2),
-              {Coord(right - kValueWidth), rect.y, kValueWidth, rect.height},
-              props.trailing_text, kit::TextRole::kBody, theme.text_secondary, theme,
-              TextAlign::kRight);
-    right -= kValueWidth + 4;
-  }
-  DrawSettingLabels(canvas, SubDrawId(id, 3), rect, props, theme, right);
-}
-
-void DrawBackButton(Canvas& canvas, WidgetId id, const Rect& rect, const kit::ButtonProps&,
-                    const core::ClickableResult& state, const kit::Theme& theme, void*) {
-  if (rect.width < 12 || rect.height < 12) {
-    return;
-  }
-  const Point center{Coord(rect.x + rect.width / 2), Coord(rect.y + rect.height / 2)};
-  if (state.pressed) {
-    const auto size = Coord(std::min<int>({32, rect.width, rect.height}));
-    canvas.RoundRect(SubDrawId(id, 0),
-                     {Coord(center.x - size / 2), Coord(center.y - size / 2), size, size},
-                     size / 2, theme.surface_pressed);
-  }
-  StrokeChevron(canvas, SubDrawId(id, 1), center, -1, theme.text_primary);
-}
-
-constexpr kit::StyleHooks kSettingsStyles{.draw_card = DrawPanel, .draw_list_item = DrawListRow};
-constexpr kit::StyleHooks kBackStyles{.draw_button = DrawBackButton};
-
-}  // namespace
-
-const kit::StyleHooks& SettingsStyles() { return kSettingsStyles; }
-
-const kit::StyleHooks& BackStyles() { return kBackStyles; }
-
-void DrawSettingLabels(Canvas& canvas, WidgetId id, const Rect& rect,
-                       const kit::ListItemProps& props, const kit::Theme& theme, int right) {
+void DrawRowLabels(Canvas& canvas, WidgetId id, const Rect& rect, const kit::ListItemProps& props,
+                   const kit::Theme& theme, int right) {
   int x = rect.x + kRowInset;
   if (props.icon != nullptr && right - x >= props.icon->width + 34) {
     canvas.AlphaMask(SubDrawId(id, 0),
@@ -96,7 +42,8 @@ void DrawSettingLabels(Canvas& canvas, WidgetId id, const Rect& rect,
   }
   const auto width = Coord(std::max(0, right - x));
   if (props.subtitle == nullptr) {
-    const auto role = rect.height >= 56 ? kit::TextRole::kTitle : kit::TextRole::kBody;
+    const bool tall = rect.height >= (props.interactive ? 56 : 52);
+    const auto role = tall ? kit::TextRole::kTitle : kit::TextRole::kBody;
     DrawLabel(canvas, SubDrawId(id, 1), {Coord(x), rect.y, width, rect.height}, props.title,
               role, theme.text_primary, theme);
     return;
@@ -115,8 +62,37 @@ void DrawSettingLabels(Canvas& canvas, WidgetId id, const Rect& rect,
             theme.text_secondary, theme);
 }
 
-render::Color DestructiveColor(const kit::Theme& theme) {
-  return theme.bg.r < theme.text_primary.r ? Color::FromHex(0xffa49d) : Color::FromHex(0xa3221a);
+void DrawListRow(Canvas& canvas, WidgetId id, const Rect& rect, const kit::ListItemProps& props,
+                 const core::ClickableResult& state, const kit::Theme& theme, void*) {
+  if (state.pressed) {
+    canvas.RoundRect(SubDrawId(id, 0), rect, 9, theme.surface_pressed);
+  }
+
+  int right = rect.Right() - kRowInset;
+  if (props.show_chevron && rect.width >= 32) {
+    const Point tip{Coord(right - 1), Coord(rect.y + rect.height / 2)};
+    canvas.Line(SubDrawId(id, 1), {Coord(tip.x - 4), Coord(tip.y - 4)}, tip,
+                2, theme.text_secondary);
+    canvas.Line(SubDrawId(id, 2), tip, {Coord(tip.x - 4), Coord(tip.y + 4)},
+                2, theme.text_secondary);
+    right -= 14;
+  }
+  if (props.trailing_text != nullptr && props.trailing_text[0] != '\0' && rect.width >= 94) {
+    const auto value_width = Coord(props.interactive ? 38 : rect.width * 44 / 100);
+    const auto role = props.interactive || rect.height >= 52 ? kit::TextRole::kBody
+                                                            : kit::TextRole::kCaption;
+    DrawLabel(canvas, SubDrawId(id, 3),
+              {Coord(right - value_width), rect.y, value_width, rect.height},
+              props.trailing_text, role, theme.text_secondary, theme, TextAlign::kRight);
+    right -= value_width + 4;
+  }
+  DrawRowLabels(canvas, SubDrawId(id, 4), rect, props, theme, right);
 }
+
+constexpr kit::StyleHooks kSettingsStyles{.draw_card = DrawPanel, .draw_list_item = DrawListRow};
+
+}  // namespace
+
+const kit::StyleHooks& SettingsStyles() { return kSettingsStyles; }
 
 }  // namespace mcui::examples::l3_settings

@@ -1,10 +1,19 @@
 #pragma once
 
+#include <algorithm>
 #include <utility>
 
 #include "mooncake_ui/kit/builder.h"
 
 namespace mcui::kit::internal {
+
+inline bool HasIcon(const render::AlphaMaskAsset* icon) {
+  return icon != nullptr && icon->data != nullptr && icon->width > 0 && icon->height > 0;
+}
+
+inline int StepperZoneWidth(const render::Rect& rect) {
+  return std::min<int>(rect.height, rect.width / 3);
+}
 
 const StyleHooks& DefaultStyles();
 int TextWidth(const char* text, TextRole role, const Theme& theme);

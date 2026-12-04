@@ -18,6 +18,8 @@ Theme DefaultLightTheme() {
       .text_secondary = Color::FromHex(0x686868),
       .disabled = Color::FromHex(0xb0b0b0),
       .on_accent = Color::FromHex(0xf8f8f8),
+      .danger = Color::FromHex(0xc83030),
+      .on_danger = Color::FromHex(0xf8f8f8),
   };
 }
 }

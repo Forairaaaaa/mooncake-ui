@@ -45,8 +45,13 @@ constexpr uint8_t kModalLayer = 1;
 constexpr int16_t kArcMargin = 10;
 constexpr int16_t kGroupPadding = 4;
 constexpr int16_t kGroupGap = 8;
+constexpr kit::DividerProps kRowDivider{.inset_left = kRowInset, .inset_right = kRowInset};
 constexpr int16_t kListEndGap = 12;
 constexpr int16_t kAppearanceBottomGap = 6;
+constexpr uint8_t kBackChevronPixels[]{0x06, 0x0c, 0x18, 0x30, 0x60,
+                                      0x60, 0x30, 0x18, 0x0c, 0x06};
+constexpr render::AlphaMaskAsset kBackChevron{
+    .data = kBackChevronPixels, .width = 8, .height = 10, .stride_bytes = 1, .bpp = 1};
 constexpr auto kScrollId = HashId("settings.scroll");
 constexpr auto kBrightnessId = HashId("settings.brightness");
 constexpr auto kVolumeId = HashId("settings.volume");
@@ -100,10 +105,6 @@ constexpr DetailMetrics kTallDetail{84, 82, 56, 52};
 
 int16_t Coordinate(int value) { return static_cast<int16_t>(value); }
 
-int16_t GroupInnerWidth(int16_t width) {
-  return Coordinate(std::max(1, width - 2 * kGroupPadding));
-}
-
 const char* PageTitle(Page page) { return kPageTitles[static_cast<std::size_t>(page)]; }
 
 WidgetId ScrollId(Page page) { return core::CombineId(HashId(PageTitle(page)), kScrollId); }
@@ -124,6 +125,8 @@ kit::Theme SettingsTheme(bool light) {
     theme.surface_pressed = render::Color::FromHex(0x303030);
     theme.border = render::Color::FromHex(0x383838);
     theme.text_secondary = render::Color::FromHex(0xa0a0a0);
+    theme.danger = render::Color::FromHex(0xffa49d);
+    theme.on_danger = render::Color::FromHex(0x321212);
   }
   theme.animate_widgets = true;
   return theme;
@@ -146,83 +149,6 @@ void SettingsGroup(PageBuilder& builder, const char* title, int16_t width, int h
       });
     }
     builder.Card({.gap = 0, .padding = kGroupPadding, .height = panel_height}, body);
-  });
-}
-
-void RowRule(PageBuilder& builder, int inset = kRowInset) {
-  const auto color = builder.CurrentTheme().border;
-  builder.CustomCanvas({.height = 1}, [inset, color](Canvas& canvas, Rect rect, WidgetId id) {
-    const int width = rect.width - inset - kRowInset;
-    if (width > 0) {
-      canvas.FillRect(id, {Coordinate(rect.x + inset), rect.y, Coordinate(width), 1}, color);
-    }
-  });
-}
-
-void ValueRow(PageBuilder& builder, const char* name, const char* value, int16_t width,
-              int16_t height) {
-  const int16_t value_width = Coordinate(std::max(1, width * 44 / 100));
-  const auto label_height = Coordinate(height - 2 * kRowInset);
-  const bool tall = height > kCompactDetail.value;
-  builder.HStack({.gap = 4, .padding = kRowInset, .height = height}, [&] {
-    builder.Label({.text = name,
-                   .role = tall ? TextRole::kTitle : TextRole::kBody,
-                   .width = Coordinate(std::max(1, width - value_width - 2 * kRowInset - 4)),
-                   .height = label_height, .ellipsis = true});
-    builder.Label({.text = value, .role = tall ? TextRole::kBody : TextRole::kCaption,
-                   .width = value_width, .height = label_height,
-                   .align = render::TextAlign::kRight, .ellipsis = true});
-  });
-}
-
-void SwitchRow(PageBuilder& builder, const kit::ListItemProps& labels, Binding<bool> binding,
-               int16_t width, int16_t height) {
-  const auto& theme = builder.CurrentTheme();
-  const bool has_switch = width >= kSwitchReserve + 2 && height >= theme.switch_height;
-  builder.ZStack({.height = height}, [&] {
-    builder.CustomInteractive({.focusable = false, .needs_slot = false, .height = height},
-                              [&](Canvas* canvas, const kit::CustomInteraction& row) {
-      if (const auto* tap = row.gesture; tap != nullptr && tap->type == GestureType::kTap &&
-          row.hit_rect.Contains({tap->pos.x, tap->pos.y, 1, 1})) {
-        binding.Set(!binding.Get());
-      }
-      if (canvas != nullptr) {
-        const int right = row.rect.Right() - (has_switch ? kSwitchReserve : kRowInset);
-        DrawSettingLabels(*canvas, row.id, row.rect, labels, theme, right);
-      }
-    });
-    if (has_switch) {
-      builder.VStack({.gap = 0, .height = height}, [&] {
-        builder.Spacer(Coordinate((height - theme.switch_height) / 2));
-        builder.HStack({.gap = 0, .height = theme.switch_height}, [&] {
-          builder.Spacer(Coordinate(width - kRowInset - theme.switch_width));
-          builder.Switch({.value = binding});
-        });
-      });
-    }
-  });
-}
-
-void LevelRow(PageBuilder& builder, WidgetId id, const char* label, float& value, int16_t width,
-              int16_t height) {
-  char percentage[8];
-  std::snprintf(percentage, sizeof(percentage), "%d%%", static_cast<int>(value));
-  const bool tall = height > kCompactDetail.level;
-  const int16_t label_height = tall ? 24 : 20;
-  builder.VStack({.gap = 0, .padding = 4, .height = height}, [&] {
-    builder.HStack({.gap = 0, .height = label_height}, [&] {
-      builder.Spacer(4);
-      const auto value_width = Coordinate(std::clamp((width - 16) / 2, 1, 48));
-      const auto label_width = Coordinate(std::max(1, width - 16 - value_width));
-      builder.Label({.text = label, .role = tall ? TextRole::kTitle : TextRole::kBody,
-                     .width = label_width, .height = label_height, .ellipsis = true});
-      builder.Label({.text = percentage, .role = TextRole::kTitle, .width = value_width,
-                     .height = label_height,
-                     .align = render::TextAlign::kRight, .ellipsis = true});
-      builder.Spacer(4);
-    });
-    builder.Slider({.id = id, .value = Binding<float>::FromPointer(&value), .step = 1,
-                    .height = Coordinate(height - 8 - label_height)});
   });
 }
 
@@ -529,7 +455,8 @@ class SettingsApp final : public IExampleApp {
 
     const Rect header = HeaderBounds(page);
     const Rect scroll = ScrollBounds(page, header);
-    Action action = page == Page::kHome ? Action::kNone : DrawHeader(page, context, header, scroll);
+    Action action =
+        page == Page::kHome ? Action::kNone : BuildPageHeader(page, context, header, scroll);
     if (auto next = DrawContents(page, context, scroll, header); next != Action::kNone) {
       action = next;
     }
@@ -537,7 +464,7 @@ class SettingsApp final : public IExampleApp {
       DrawScrollbar(*canvas, page, scroll, theme);
     }
     if (has_modal) {
-      action = DrawDialog(context);
+      action = BuildResetModal(context);
     }
     if (live) {
       std::swap(hits_, next_hits_);
@@ -545,7 +472,7 @@ class SettingsApp final : public IExampleApp {
     return action;
   }
 
-  Action DrawHeader(Page page, kit::PageContext context, Rect header, Rect body) {
+  Action BuildPageHeader(Page page, kit::PageContext context, Rect header, Rect body) {
     const bool round = mask_ != nullptr;
     header.width = body.width;
     header.x = body.x;
@@ -561,32 +488,11 @@ class SettingsApp final : public IExampleApp {
     context.viewport = header;
     PageBuilder builder(context);
     builder.PushId(PageTitle(page));
-    builder.PushId("header");
-    Action action = Action::kNone;
-    const auto title = [&](render::TextAlign align) {
-      builder.Label({.text = PageTitle(page), .role = TextRole::kTitle, .height = header.height,
-                     .align = align, .ellipsis = true});
-    };
-    const auto back = [&] {
-      builder.WithStyles(BackStyles(), [&] {
-        if (builder.Button({.id = HashId("settings.back"), .label = "Back", .width = 44,
-                            .height = header.height}).clicked) {
-          action = Action::kBack;
-        }
-      });
-    };
-    if (round && header.width >= 140) {
-      builder.ZStack({.height = header.height}, [&] {
-        title(render::TextAlign::kCenter);
-        back();
-      });
-    } else {
-      builder.HStack({.gap = 0}, [&] {
-        back();
-        title(render::TextAlign::kLeft);
-      });
-    }
-    return action;
+    const auto result = builder.HeaderBar({.id = HashId("header"), .title = PageTitle(page),
+                                           .back_icon = &kBackChevron,
+                                           .center_title = round && header.width >= 140,
+                                           .height = header.height});
+    return result.back_clicked ? Action::kBack : Action::kNone;
   }
 
   Action DrawContents(Page page, kit::PageContext context, Rect view, Rect header) {
@@ -604,38 +510,47 @@ class SettingsApp final : public IExampleApp {
         case Page::kHome:
           builder.VStack({.gap = 0, .width = width, .height = Coordinate(header.Bottom())}, [&] {
             builder.Spacer(header.y);
-            builder.Label({.text = PageTitle(Page::kHome), .role = TextRole::kTitle,
-                           .height = header.height, .align = render::TextAlign::kCenter,
-                           .ellipsis = true});
+            builder.HeaderBar({.id = HashId("header"), .title = PageTitle(Page::kHome),
+                               .show_back = false, .center_title = true, .height = header.height});
           });
           action = DrawHome(builder, width, compact ? 48 : 64, compact);
           break;
         case Page::kDisplay:
           SettingsGroup(builder, nullptr, width,
                         metrics.level + 2 * metrics.choice + 2 + kAppearanceBottomGap, [&] {
-            LevelRow(builder, kBrightnessId, "Brightness", settings_.brightness,
-                     GroupInnerWidth(width), metrics.level);
-            RowRule(builder);
+            char brightness[8];
+            std::snprintf(brightness, sizeof(brightness), "%d%%",
+                          static_cast<int>(settings_.brightness));
+            builder.SliderItem({.id = kBrightnessId, .label = "Brightness",
+                                .value_text = brightness,
+                                .value = Binding<float>::FromPointer(&settings_.brightness),
+                                .step = 1, .height = metrics.level});
+            builder.Divider(kRowDivider);
             ChoiceRow(builder, "Appearance", kThemeOptions, settings_.theme, metrics.choice);
             builder.Spacer(kAppearanceBottomGap);
-            RowRule(builder);
+            builder.Divider(kRowDivider);
             ChoiceRow(builder, "Auto sleep", kSleepOptions, settings_.auto_sleep, metrics.choice);
           });
           break;
         case Page::kSound:
           SettingsGroup(builder, nullptr, width, metrics.level + 3 * metrics.toggle + 3, [&] {
-            const auto inner_width = GroupInnerWidth(width);
-            LevelRow(builder, kVolumeId, "Volume", settings_.volume, inner_width, metrics.level);
-            RowRule(builder);
-            SwitchRow(builder, {.title = "Touch sounds"},
-                      Binding<bool>::FromPointer(&settings_.touch_sounds), inner_width,
-                      metrics.toggle);
-            RowRule(builder);
-            SwitchRow(builder, {.title = "Haptics"},
-                      Binding<bool>::FromPointer(&settings_.haptics), inner_width, metrics.toggle);
-            RowRule(builder);
-            SwitchRow(builder, {.title = "Mute"}, Binding<bool>::FromPointer(&settings_.mute),
-                      inner_width, metrics.toggle);
+            char volume[8];
+            std::snprintf(volume, sizeof(volume), "%d%%", static_cast<int>(settings_.volume));
+            builder.SliderItem({.id = kVolumeId, .label = "Volume", .value_text = volume,
+                                .value = Binding<float>::FromPointer(&settings_.volume),
+                                .step = 1, .height = metrics.level});
+            builder.Divider(kRowDivider);
+            builder.SwitchItem({.id = HashId("touch_sounds"), .title = "Touch sounds",
+                                .value = Binding<bool>::FromPointer(&settings_.touch_sounds),
+                                .height = metrics.toggle});
+            builder.Divider(kRowDivider);
+            builder.SwitchItem({.id = HashId("haptics"), .title = "Haptics",
+                                .value = Binding<bool>::FromPointer(&settings_.haptics),
+                                .height = metrics.toggle});
+            builder.Divider(kRowDivider);
+            builder.SwitchItem({.id = HashId("mute"), .title = "Mute",
+                                .value = Binding<bool>::FromPointer(&settings_.mute),
+                                .height = metrics.toggle});
           });
           break;
         case Page::kSystem:
@@ -656,7 +571,8 @@ class SettingsApp final : public IExampleApp {
     const bool narrow = width < 200;
     const auto row = [&](const char* title, const char* subtitle, const char* value,
                          const render::AlphaMaskAsset* icon, Action next) {
-      if (builder.ListItem({.title = title, .subtitle = subtitle, .trailing_text = value,
+      if (builder.ListItem({.id = HashId(title), .title = title, .subtitle = subtitle,
+                            .trailing_text = value,
                             .icon = icon, .show_chevron = true, .height = row_height}).clicked) {
         action = next;
       }
@@ -668,23 +584,25 @@ class SettingsApp final : public IExampleApp {
     const auto theme_binding = Binding<bool>::FromCallbacks(
         &settings_.theme, [](const void* data) { return *static_cast<const int*>(data) == 0; },
         [](void* data, const bool& dark) { *static_cast<int*>(data) = dark ? 0 : 1; });
-    const int rule_inset = kRowInset + (assets::IconDisplay() != nullptr && width >= 120 ? 28 : 0);
+    auto divider = kRowDivider;
+    if (assets::IconDisplay() != nullptr && width >= 120) {
+      divider.inset_left += 28;
+    }
     SettingsGroup(builder, nullptr, width, 3 * row_height + 2, [&] {
       row("Display", narrow ? "Brightness" : "Brightness and sleep", brightness,
           assets::IconDisplay(), Action::kDisplay);
-      RowRule(builder, rule_inset);
+      builder.Divider(divider);
       row("Sound", narrow ? "Volume" : "Volume and feedback", settings_.mute ? "Muted" : volume,
           assets::IconSound(), Action::kSound);
-      RowRule(builder, rule_inset);
-      SwitchRow(builder, {.title = narrow ? "Theme" : "Appearance",
-                          .subtitle = kThemeOptions[settings_.theme],
-                          .icon = assets::IconTheme()}, theme_binding, GroupInnerWidth(width),
-                row_height);
+      builder.Divider(divider);
+      builder.SwitchItem({.id = HashId("appearance"), .title = narrow ? "Theme" : "Appearance",
+                          .subtitle = kThemeOptions[settings_.theme], .icon = assets::IconTheme(),
+                          .value = theme_binding, .height = row_height});
     });
     SettingsGroup(builder, compact_height ? nullptr : "General", width, 2 * row_height + 1, [&] {
       row("System", narrow ? "Connectivity" : "Connectivity and reset", nullptr,
           assets::IconSystem(), Action::kSystem);
-      RowRule(builder, rule_inset);
+      builder.Divider(divider);
       row("About", narrow ? "Display info" : "Device and display info", nullptr,
           assets::IconAbout(), Action::kAbout);
     });
@@ -693,18 +611,19 @@ class SettingsApp final : public IExampleApp {
 
   Action DrawSystem(PageBuilder& builder, int16_t width, const DetailMetrics& metrics) {
     SettingsGroup(builder, nullptr, width, metrics.toggle + metrics.choice + 1, [&] {
-      SwitchRow(builder, {.title = "Bluetooth"}, Binding<bool>::FromPointer(&settings_.bluetooth),
-                GroupInnerWidth(width), metrics.toggle);
-      RowRule(builder);
+      builder.SwitchItem({.id = HashId("bluetooth"), .title = "Bluetooth",
+                          .value = Binding<bool>::FromPointer(&settings_.bluetooth),
+                          .height = metrics.toggle});
+      builder.Divider(kRowDivider);
       ChoiceRow(builder, "Network mode", kNetworkOptions, settings_.network, metrics.choice);
     });
-    Action action = Action::kNone;
-    builder.WithTheme([](kit::Theme& theme) { theme.text_primary = DestructiveColor(theme); }, [&] {
-      if (builder.Button({.label = "Factory reset", .width = width, .height = 42}).clicked) {
-        action = Action::kReset;
-      }
+    bool reset_clicked = false;
+    builder.WithTheme([](kit::Theme& theme) { theme.text_primary = theme.danger; }, [&] {
+      reset_clicked =
+          builder.Button({.id = HashId("factory_reset"), .label = "Factory reset",
+                          .width = width, .height = 42}).clicked;
     });
-    return action;
+    return reset_clicked ? Action::kReset : Action::kNone;
   }
 
   void DrawAbout(PageBuilder& builder, int16_t width, const DetailMetrics& metrics) const {
@@ -717,18 +636,20 @@ class SettingsApp final : public IExampleApp {
         builder.Label({.text = "Settings demo", .role = TextRole::kCaption, .height = 16,
                        .ellipsis = true});
       });
-      RowRule(builder);
-      const auto inner_width = GroupInnerWidth(width);
-      ValueRow(builder, "Resolution", resolution, inner_width, metrics.value);
-      RowRule(builder);
-      ValueRow(builder, "Frame mode", "Direct", inner_width, metrics.value);
-      RowRule(builder);
-      ValueRow(builder, "Display", mask_ == nullptr ? "Rectangular" : "Round", inner_width,
-               metrics.value);
+      builder.Divider(kRowDivider);
+      builder.ListItem({.title = "Resolution", .trailing_text = resolution,
+                        .height = metrics.value, .interactive = false});
+      builder.Divider(kRowDivider);
+      builder.ListItem({.title = "Frame mode", .trailing_text = "Direct",
+                        .height = metrics.value, .interactive = false});
+      builder.Divider(kRowDivider);
+      builder.ListItem({.title = "Display", .trailing_text = mask_ == nullptr ? "Rectangular"
+                                                                            : "Round",
+                        .height = metrics.value, .interactive = false});
     });
   }
 
-  Action DrawDialog(kit::PageContext context) const {
+  Action BuildResetModal(kit::PageContext context) const {
     context.z_layer = kModalLayer;
     context.viewport = viewport_;
     {
@@ -736,50 +657,17 @@ class SettingsApp final : public IExampleApp {
       backdrop.Backdrop({.id = HashId("settings.backdrop"),
                          .fallback_tint = render::Color::FromHex(0, 164)});
     }
-    const Rect rect = layers_.TopModal()->content_bounds;
-    context.viewport = rect;
+    context.viewport = layers_.TopModal()->content_bounds;
     PageBuilder dialog(context);
-    dialog.PushId("settings.modal");
-    Action action = Action::kNone;
-    const int16_t padding = Coordinate(std::clamp<int>(rect.width / 12, 2, 12));
-    const int16_t button_width = Coordinate(std::max(1, (rect.width - 2 * padding - 6) / 2));
-    const bool compact = rect.height < 102;
-    dialog.Card({.gap = 4, .padding = padding, .height = rect.height}, [&] {
-      if (!compact) {
-        dialog.Label({.text = "Reset settings?", .role = TextRole::kTitle, .height = 24,
-                      .align = render::TextAlign::kCenter,
-                      .ellipsis = true});
-        dialog.Label({.text = "Restore all settings to their defaults.", .role = TextRole::kCaption,
-                      .height = 28, .align = render::TextAlign::kCenter, .max_lines = 2,
-                      .wrap = true, .ellipsis = true});
-      }
-      dialog.HStack({.gap = 6}, [&] {
-        dialog.WithTheme(
-            [button_width](kit::Theme& theme) {
-              if (button_width < 80) {
-                theme.padding = 6;
-              }
-            },
-            [&] {
-              if (dialog.Button({.label = "Cancel", .width = button_width, .height = 40})
-                      .clicked) {
-                action = Action::kCancel;
-              }
-              dialog.WithTheme([](kit::Theme& theme) {
-                theme.accent = DestructiveColor(theme);
-                theme.on_accent = theme.bg.r < theme.text_primary.r
-                                      ? render::Color::FromHex(0x321212)
-                                      : render::Color::FromHex(0xffffff);
-              }, [&] {
-                if (dialog.Button({.label = "Confirm", .width = button_width, .height = 40,
-                                   .variant = kit::ButtonVariant::kPrimary}).clicked) {
-                  action = Action::kConfirm;
-                }
-              });
-            });
-      });
-    });
-    return action;
+    const auto result = dialog.AlertDialog({.id = kModalId, .title = "Reset settings?",
+                                            .message = "Restore all settings to their defaults.",
+                                            .cancel_label = "Cancel", .confirm_label = "Confirm",
+                                            .confirm_variant = kit::ButtonVariant::kDestructive,
+                                            .height = context.viewport.height});
+    if (result.cancelled) {
+      return Action::kCancel;
+    }
+    return result.confirmed ? Action::kConfirm : Action::kNone;
   }
 
   void DrawScrollbar(Canvas& canvas, Page page, Rect viewport, const kit::Theme& theme) const {
