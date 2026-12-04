@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <limits>
 
@@ -418,6 +417,8 @@ namespace {
 
 int16_t PillRadius(const Rect& rect) { return std::min(rect.width, rect.height) / 2; }
 
+}
+
 void DrawCard(Canvas& canvas, WidgetId id, const Rect& rect, const Theme& theme, void* data) {
   if (theme.card_background != nullptr && theme.card_background->surface.Valid()) {
     DrawCardSkin(canvas, id, rect, *theme.card_background, data);
@@ -548,6 +549,8 @@ void DrawButton(Canvas& canvas, WidgetId id, const Rect& rect, const ButtonProps
   }
 }
 
+namespace {
+
 int SegmentEdge(uint64_t index, int width, std::size_t count) {
   const uint64_t scaled = index * width;
   return scaled == 0 ? 0 : static_cast<int>(1 + (scaled - 1) / count);
@@ -582,6 +585,8 @@ Rect SegmentSelectionRect(const Rect& rect, std::size_t count, std::size_t selec
   const auto right =
       static_cast<int16_t>(std::lround(std::lerp(start.Right(), end.Right(), fraction)));
   return {left, start.y, static_cast<int16_t>(right - left), start.height};
+}
+
 }
 
 void DrawSegmented(Canvas& canvas, WidgetId id, const Rect& rect,
@@ -620,8 +625,10 @@ void DrawSegmented(Canvas& canvas, WidgetId id, const Rect& rect,
   }
 }
 
-void DrawSwitch(Canvas& canvas, WidgetId id, const Rect& rect, const SwitchProps& props,
-                const core::ToggleableResult& state, const Theme& theme, void* data) {
+namespace {
+
+void PaintSwitch(Canvas& canvas, WidgetId id, const Rect& rect, bool enabled,
+                 const core::ToggleableResult& state, const Theme& theme, void* data) {
   const int16_t radius = PillRadius(rect);
   const bool dark = IsDarkTheme(theme);
   const float t = std::isnan(state.visual_position)
@@ -629,7 +636,7 @@ void DrawSwitch(Canvas& canvas, WidgetId id, const Rect& rect, const SwitchProps
                       : std::clamp(state.visual_position, 0.0f, 1.0f);
   Color track_color = theme.disabled;
   Color thumb_color = dark ? theme.surface_pressed : theme.surface;
-  if (props.enabled) {
+  if (enabled) {
     const Color off_track = state.pressed ? theme.surface_pressed : theme.accent_muted;
     const Color off_thumb = dark ? theme.text_secondary : theme.surface;
     track_color = InterpolateColor(off_track, theme.accent, t);
@@ -640,7 +647,7 @@ void DrawSwitch(Canvas& canvas, WidgetId id, const Rect& rect, const SwitchProps
   const int diameter = std::min(rect.width, rect.height) - 2 * inset;
   const int x = inset + ProportionalLength(rect.width - 2 * inset - diameter, t);
   const Rect thumb = OffsetRect(rect, x, (rect.height - diameter) / 2, diameter, diameter);
-  const bool outlined = props.enabled && !dark && t < 1.0f;
+  const bool outlined = enabled && !dark && t < 1.0f;
   const Color outline = outlined ? InterpolateColor(theme.border, thumb_color, t) : theme.border;
   CountDropped(data, canvas.RoundRect(SubDrawId(id, 1), thumb, diameter / 2, thumb_color,
                                       outlined ? 1 : 0, outline));
@@ -652,6 +659,13 @@ void DrawSwitch(Canvas& canvas, WidgetId id, const Rect& rect, const SwitchProps
 Rect SliderRect(const Rect& rect, bool horizontal, int along, int across, int length, int width) {
   return horizontal ? OffsetRect(rect, along, across, length, width)
                     : OffsetRect(rect, across, along, width, length);
+}
+
+}
+
+void DrawSwitch(Canvas& canvas, WidgetId id, const Rect& rect, const SwitchProps& props,
+                const core::ToggleableResult& state, const Theme& theme, void* data) {
+  PaintSwitch(canvas, id, rect, props.enabled, state, theme, data);
 }
 
 void DrawSlider(Canvas& canvas, WidgetId id, const Rect& rect, const SliderProps& props,
@@ -764,6 +778,8 @@ void DrawBackdrop(Canvas& canvas, WidgetId id, const Rect& rect, const BackdropP
   }
 }
 
+namespace {
+
 void DrawRowSurface(Canvas& canvas, WidgetId id, const Rect& rect, bool enabled, bool pressed,
                     const Theme& theme, void* data) {
   const Color fill = pressed ? theme.surface_pressed : theme.surface;
@@ -806,6 +822,8 @@ void DrawRowText(Canvas& canvas, WidgetId id, const Rect& rect, int left, int wi
     CountDropped(data, PaintText(canvas, SubDrawId(id, 3), subtitle, subtitle_text, secondary_role,
                                  secondary, theme, false));
   }
+}
+
 }
 
 void DrawListItem(Canvas& canvas, WidgetId id, const Rect& rect, const ListItemProps& props,
@@ -894,6 +912,85 @@ void DrawRadioItem(Canvas& canvas, WidgetId id, const Rect& rect, const RadioIte
   }
 }
 
+namespace {
+
+void FormatStepperValue(float value, char (&out)[24]) {
+  if (!std::isfinite(value)) {
+    std::memcpy(out, "--", 3);
+    return;
+  }
+  if (value == 0.0f) {
+    std::memcpy(out, "0", 2);
+    return;
+  }
+
+  const double magnitude = std::fabs(static_cast<double>(value));
+  constexpr uint32_t kLeadingPlace = 100000;
+  constexpr uint32_t kCarry = kLeadingPlace * 10;
+  double scaled = magnitude;
+  double scale = 1.0;
+  int exponent = 5;
+  // Scale the original magnitude each time to avoid accumulating error at decimal midpoints.
+  for (; scaled < kLeadingPlace; --exponent) {
+    scale *= 10.0;
+    scaled = magnitude * scale;
+  }
+  for (; scaled >= kCarry; ++exponent) {
+    scale *= 10.0;
+    scaled = magnitude / scale;
+  }
+  uint32_t significant = static_cast<uint32_t>(scaled);
+  const double fraction = scaled - significant;
+  if (fraction > 0.5 || (fraction == 0.5 && significant % 2 != 0)) {
+    ++significant;
+  }
+  if (significant == kCarry) {
+    significant = kLeadingPlace;
+    ++exponent;
+  }
+
+  char* cursor = out;
+  if (value < 0.0f) {
+    *cursor++ = '-';
+  }
+  const bool scientific = exponent < -4 || exponent >= 6;
+  const int integer_digits = scientific ? 1 : exponent + 1;
+  if (integer_digits <= 0) {
+    *cursor++ = '0';
+    *cursor++ = '.';
+    for (int i = integer_digits; i < 0; ++i) {
+      *cursor++ = '0';
+    }
+  }
+  uint32_t place = kLeadingPlace;
+  for (int i = 0; i < 6; ++i) {
+    if (i > 0 && i == integer_digits) {
+      *cursor++ = '.';
+    }
+    *cursor++ = static_cast<char>('0' + significant / place);
+    significant %= place;
+    place /= 10;
+  }
+  if (integer_digits < 6) {
+    while (cursor[-1] == '0') {
+      --cursor;
+    }
+    if (cursor[-1] == '.') {
+      --cursor;
+    }
+  }
+  if (scientific) {
+    *cursor++ = 'e';
+    *cursor++ = exponent < 0 ? '-' : '+';
+    const int digits = std::abs(exponent);
+    *cursor++ = static_cast<char>('0' + digits / 10);
+    *cursor++ = static_cast<char>('0' + digits % 10);
+  }
+  *cursor = '\0';
+}
+
+}
+
 void DrawStepper(Canvas& canvas, WidgetId id, const Rect& rect, const StepperProps& props,
                  const core::RangeResult& state, const Theme& theme, void* data) {
   const Color border = props.enabled ? theme.border : theme.disabled;
@@ -907,7 +1004,7 @@ void DrawStepper(Canvas& canvas, WidgetId id, const Rect& rect, const StepperPro
   char formatted[24];
   const char* text = props.value_text;
   if (text == nullptr) {
-    std::snprintf(formatted, sizeof(formatted), "%.6g", static_cast<double>(state.value));
+    FormatStepperValue(state.value, formatted);
     text = formatted;
   }
   CountDropped(data,
@@ -992,8 +1089,7 @@ void DrawSwitchItem(Canvas& canvas, WidgetId id, const Rect& rect, const SwitchI
   if (!track.Empty()) {
     auto switch_state = state;
     switch_state.focused = false;
-    DrawSwitch(canvas, SubDrawId(id, 4), track, {.enabled = props.enabled}, switch_state, theme,
-               data);
+    PaintSwitch(canvas, SubDrawId(id, 4), track, props.enabled, switch_state, theme, data);
   }
   if (state.focused) {
     CountDropped(data, PaintFocus(canvas, SubDrawId(id, 7), rect, theme.radius, theme));
@@ -1017,7 +1113,6 @@ void DrawScrollbar(Canvas& canvas, WidgetId id, const Rect& viewport, const Scro
   const Rect thumb = SliderRect(viewport, horizontal, along, across - thickness, length, thickness);
   CountDropped(data, canvas.RoundRect(SubDrawId(id, 0), thumb, thickness / 2,
                                       state.dragging ? theme.focus_ring : theme.text_secondary));
-}
 }
 
 int TextWidth(const char* text, TextRole role, const Theme& theme) {
@@ -1070,32 +1165,6 @@ void DrawCardSkin(Canvas& canvas, WidgetId id, const Rect& rect, const NineSlice
   CountDropped(data,
                canvas.BlitNineSlice(base, skin.surface, src, skin.insets, rect, skin.sample,
                                     skin.content_version, skin.blend, skin.opacity, skin.dither));
-}
-
-const StyleHooks& DefaultStyles() {
-  static constexpr StyleHooks kStyles{
-      .draw_card = DrawCard,
-      .draw_label = DrawLabel,
-      .draw_divider = DrawDivider,
-      .draw_progress_bar = DrawProgressBar,
-      .draw_progress_arc = DrawProgressArc,
-      .draw_button = DrawButton,
-      .draw_switch = DrawSwitch,
-      .draw_slider = DrawSlider,
-      .draw_icon = DrawIcon,
-      .draw_list_item = DrawListItem,
-      .draw_scrollbar = DrawScrollbar,
-      .draw_segmented = DrawSegmented,
-      .draw_image = DrawImage,
-      .draw_backdrop = DrawBackdrop,
-      .draw_checkbox = DrawCheckbox,
-      .draw_radio_item = DrawRadioItem,
-      .draw_stepper = DrawStepper,
-      .draw_badge = DrawBadge,
-      .draw_page_indicator = DrawPageIndicator,
-      .draw_switch_item = DrawSwitchItem,
-  };
-  return kStyles;
 }
 
 }

@@ -208,12 +208,11 @@ const Theme& PageBuilder::CurrentTheme() const { return theme_; }
 const StyleHooks& PageBuilder::CurrentStyles() const { return styles_; }
 
 template <typename Fn, typename... Args>
-void PageBuilder::DrawStyled(const Rect& rect, Fn StyleHooks::* hook, Args&&... args) {
+void PageBuilder::DrawStyled(const Rect& rect, Fn custom, Fn fallback, Args&&... args) {
   if (measuring_ || !IsVisible(rect)) {
     return;
   }
-  const Fn custom = styles_.*hook;
-  const Fn draw = custom == nullptr ? internal::DefaultStyles().*hook : custom;
+  const Fn draw = custom == nullptr ? fallback : custom;
   void* data = custom == nullptr ? &diagnostics_ : styles_.user_data;
   Draw(context_, rect, draw, std::forward<Args>(args)..., theme_, data);
 }
@@ -288,7 +287,7 @@ void PageBuilder::DrawCardAt(WidgetId id, const Rect& rect, const NineSliceSurfa
   const bool uses_theme_skin = styles_.draw_card == nullptr && theme_.card_background != nullptr &&
                                theme_.card_background->surface.Valid();
   const Rect device_rect = DeviceBounds(context_.canvas, rect, uses_theme_skin);
-  DrawStyled(device_rect, &StyleHooks::draw_card, id, rect);
+  DrawStyled(device_rect, styles_.draw_card, internal::DrawCard, id, rect);
 }
 
 void PageBuilder::MeasureScrollView(const ScrollViewProps& props, void* body,
@@ -463,8 +462,8 @@ void PageBuilder::EndScrollView(const ScrollViewProps& props, const ScrollFrame&
             props.axis, offset, max_offset,
             static_cast<int16_t>(std::min(viewport_extent, kMaxExtent)),
             static_cast<int16_t>(std::min<int64_t>(content_extent, kMaxExtent)), dragging};
-        DrawStyled(scroll.visible_clip, &StyleHooks::draw_scrollbar, scroll.id, scroll.visible_clip,
-                   state);
+        DrawStyled(scroll.visible_clip, styles_.draw_scrollbar, internal::DrawScrollbar,
+                   scroll.id, scroll.visible_clip, state);
       }
     }
   }
@@ -710,7 +709,7 @@ Rect PageBuilder::Label(const LabelProps& props) {
     height = text_height + 4;
   }
   const Rect rect = AllocateRect(alloc_w, height, intrinsic_width).ToRect();
-  DrawStyled(rect, &StyleHooks::draw_label, ResolveId(props.id), rect, props);
+  DrawStyled(rect, styles_.draw_label, internal::DrawLabel, ResolveId(props.id), rect, props);
   return rect;
 }
 
@@ -724,7 +723,7 @@ Rect PageBuilder::Divider(const DividerProps& props) {
   if (left + right < rect.width) {
     const Rect rule =
         LayoutRect{rect.x + left, rect.y, rect.width - left - right, rect.height}.ToRect();
-    DrawStyled(rule, &StyleHooks::draw_divider, id, rule);
+    DrawStyled(rule, styles_.draw_divider, internal::DrawDivider, id, rule);
   }
   return rect;
 }
@@ -733,7 +732,7 @@ Rect PageBuilder::ProgressBar(const ProgressBarProps& props) {
   const Rect rect =
       AllocateRect(props.width, DefaultSize(props.height, theme_.progress_height)).ToRect();
   const WidgetId id = ResolveId(props.id);
-  DrawStyled(rect, &StyleHooks::draw_progress_bar, id, rect,
+  DrawStyled(rect, styles_.draw_progress_bar, internal::DrawProgressBar, id, rect,
              AnimateProgress(id, props.value, props.motion));
   return rect;
 }
@@ -742,7 +741,7 @@ Rect PageBuilder::ProgressArc(const ProgressArcProps& props) {
   const int16_t size = props.size > 0 ? props.size : 64;
   const Rect rect = AllocateRect(size, size).ToRect();
   const WidgetId id = ResolveId(props.id);
-  DrawStyled(rect, &StyleHooks::draw_progress_arc, id, rect,
+  DrawStyled(rect, styles_.draw_progress_arc, internal::DrawProgressArc, id, rect,
              AnimateProgress(id, props.value, props.motion), props.thickness);
   return rect;
 }
@@ -758,7 +757,7 @@ Rect PageBuilder::Icon(const IconProps& props) {
   }
   const Rect rect = AllocateRect(width, height, intrinsic_width).ToRect();
   if (props.asset != nullptr && props.asset->data != nullptr) {
-    DrawStyled(rect, &StyleHooks::draw_icon, id, rect, props);
+    DrawStyled(rect, styles_.draw_icon, internal::DrawIcon, id, rect, props);
   }
   return rect;
 }
@@ -776,7 +775,7 @@ Rect PageBuilder::Image(const ImageProps& props) {
   const Rect rect = AllocateRect(width, height, intrinsic_width).ToRect();
   if (!src.Empty() && props.opacity != 0) {
     const Rect device_rect = DeviceBounds(context_.canvas, rect, styles_.draw_image == nullptr);
-    DrawStyled(device_rect, &StyleHooks::draw_image, id, rect, props);
+    DrawStyled(device_rect, styles_.draw_image, internal::DrawImage, id, rect, props);
   }
   return rect;
 }
@@ -784,7 +783,7 @@ Rect PageBuilder::Image(const ImageProps& props) {
 Rect PageBuilder::Backdrop(const BackdropProps& props) {
   const WidgetId id = ResolveId(props.id);
   const Rect rect = AllocateRect(props.width, props.height).ToRect();
-  DrawStyled(rect, &StyleHooks::draw_backdrop, id, rect, props);
+  DrawStyled(rect, styles_.draw_backdrop, internal::DrawBackdrop, id, rect, props);
   return rect;
 }
 
@@ -810,7 +809,7 @@ core::ClickableResult PageBuilder::ButtonAt(WidgetId id, const LayoutRect& place
   const auto state =
       core::UpdateClickable({id, route.hit_rect, props.enabled, props.hold_confirm_ms}, route.slot,
                             route.input, route.gesture, context_.dt_ms, route.focused);
-  DrawStyled(rect, &StyleHooks::draw_button, id, rect, props, state);
+  DrawStyled(rect, styles_.draw_button, internal::DrawButton, id, rect, props, state);
   return state;
 }
 
@@ -856,7 +855,7 @@ SegmentedControlResult PageBuilder::SegmentedControl(const SegmentedControlProps
   const float target = static_cast<float>(state.selected);
   state.visual_position = std::clamp(AnimateValue(GetStateSlot(id, animate), target, animate),
                                      0.0f, static_cast<float>(last));
-  DrawStyled(rect, &StyleHooks::draw_segmented, id, rect, props, state);
+  DrawStyled(rect, styles_.draw_segmented, internal::DrawSegmented, id, rect, props, state);
   return state;
 }
 
@@ -879,7 +878,7 @@ core::ClickableResult PageBuilder::ListItem(const ListItemProps& props) {
   } else if (auto* slot = GetStateSlot(id, false)) {
     ClearPress(*slot);
   }
-  DrawStyled(rect, &StyleHooks::draw_list_item, id, rect, props, state);
+  DrawStyled(rect, styles_.draw_list_item, internal::DrawListItem, id, rect, props, state);
   return state;
 }
 
@@ -893,7 +892,7 @@ core::ToggleableResult PageBuilder::Switch(const SwitchProps& props) {
     return {};
   }
   const auto state = UpdateToggle(id, props.enabled, props.value, props.motion, route);
-  DrawStyled(rect, &StyleHooks::draw_switch, id, rect, props, state);
+  DrawStyled(rect, styles_.draw_switch, internal::DrawSwitch, id, rect, props, state);
   return state;
 }
 
@@ -937,13 +936,13 @@ core::RangeResult PageBuilder::SliderAt(WidgetId id, const LayoutRect& placement
   const bool animate = !state.dragging && ResolveMotion(props.motion);
   visual_state.normalized =
       std::clamp(AnimateValue(route.slot, state.normalized, animate), 0.0f, 1.0f);
-  DrawStyled(rect, &StyleHooks::draw_slider, id, rect, props, visual_state);
+  DrawStyled(rect, styles_.draw_slider, internal::DrawSlider, id, rect, props, visual_state);
   return state;
 }
 
 void PageBuilder::DrawLabelAt(WidgetId id, const LayoutRect& placement, const LabelProps& props) {
   const Rect rect = placement.ToRect();
-  DrawStyled(rect, &StyleHooks::draw_label, id, rect, props);
+  DrawStyled(rect, styles_.draw_label, internal::DrawLabel, id, rect, props);
 }
 
 core::ToggleableResult PageBuilder::Checkbox(const CheckboxProps& props) {
@@ -959,7 +958,7 @@ core::ToggleableResult PageBuilder::Checkbox(const CheckboxProps& props) {
   const auto route = PrepareInteraction(id, placement, props.enabled);
   const auto state = UpdateToggle(id, props.enabled, props.value, props.motion, route);
   const Rect rect = placement.ToRect();
-  DrawStyled(rect, &StyleHooks::draw_checkbox, id, rect, props, state);
+  DrawStyled(rect, styles_.draw_checkbox, internal::DrawCheckbox, id, rect, props, state);
   return state;
 }
 
@@ -985,7 +984,7 @@ RadioResult PageBuilder::RadioItem(const RadioItemProps& props) {
   const RadioResult result{selected == props.value, selected != before, click.pressed,
                            click.focused};
   const Rect rect = placement.ToRect();
-  DrawStyled(rect, &StyleHooks::draw_radio_item, id, rect, props, result);
+  DrawStyled(rect, styles_.draw_radio_item, internal::DrawRadioItem, id, rect, props, result);
   return result;
 }
 
@@ -1049,7 +1048,7 @@ core::RangeResult PageBuilder::Stepper(const StepperProps& props) {
     state.normalized = static_cast<float>(
         std::clamp((static_cast<double>(state.value) - props.min_value) / span, 0.0, 1.0));
   }
-  DrawStyled(rect, &StyleHooks::draw_stepper, id, rect, props, state);
+  DrawStyled(rect, styles_.draw_stepper, internal::DrawStepper, id, rect, props, state);
   return state;
 }
 
@@ -1062,7 +1061,7 @@ Rect PageBuilder::Badge(const BadgeProps& props) {
                                  props.width == 0)
                         .ToRect();
   const WidgetId id = ResolveId(props.id);
-  DrawStyled(rect, &StyleHooks::draw_badge, id, rect, props);
+  DrawStyled(rect, styles_.draw_badge, internal::DrawBadge, id, rect, props);
   return rect;
 }
 
@@ -1081,7 +1080,7 @@ Rect PageBuilder::PageIndicator(const PageIndicatorProps& props) {
                                  DefaultSize(props.height, dot), props.width == 0)
                         .ToRect();
   if (count > 0) {
-    DrawStyled(rect, &StyleHooks::draw_page_indicator, id, rect, props);
+    DrawStyled(rect, styles_.draw_page_indicator, internal::DrawPageIndicator, id, rect, props);
   }
   return rect;
 }
@@ -1099,7 +1098,7 @@ core::ToggleableResult PageBuilder::SwitchItem(const SwitchItemProps& props) {
   const auto route = PrepareInteraction(id, placement, props.enabled);
   const auto state = UpdateToggle(id, props.enabled, props.value, props.motion, route);
   const Rect rect = placement.ToRect();
-  DrawStyled(rect, &StyleHooks::draw_switch_item, id, rect, props, state);
+  DrawStyled(rect, styles_.draw_switch_item, internal::DrawSwitchItem, id, rect, props, state);
   return state;
 }
 

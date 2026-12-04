@@ -21,6 +21,34 @@ CORE_DIRS = {"src/render", "src/core", "src/kit"}
 DIRTY_SOURCE = "src/render/dirty_tracker.cc"
 DIRTY_FUNCTION = "DirtyTracker::Compute"
 TTF_SOURCE = "src/render/ttf_font.cc"
+KIT_STYLES_SOURCE = "src/kit/default_styles.cc"
+KIT_PROBE_CONTROLS = {"DrawLabel", "DrawButton"}
+KIT_DRAW_NAMES = KIT_PROBE_CONTROLS | {
+    "DrawCard", "DrawDivider", "DrawProgressBar", "DrawProgressArc", "DrawSwitch", "DrawSlider",
+    "DrawIcon", "DrawListItem", "DrawScrollbar", "DrawSegmented", "DrawImage", "DrawBackdrop",
+    "DrawCheckbox", "DrawRadioItem", "DrawStepper", "DrawBadge", "DrawPageIndicator",
+    "DrawSwitchItem", "DrawRoller", "DrawNumberFlow", "DefaultStyles",
+}
+KIT_DRAW_ENCODINGS = {f"{len(name)}{name}": name for name in sorted(KIT_DRAW_NAMES)}
+KIT_DRAW_SYMBOL = re.compile(
+    r"^_?_ZZ?N4mcui3kit(?:8internal)?(?:12_GLOBAL__N_1)?L?("
+    + "|".join(KIT_DRAW_ENCODINGS) + r")E"
+)
+STDIO_SYMBOL = re.compile(r"_?(?:v?sn?printf|printf)|_{2,3}(?:v?sn?printf|printf)_chk")
+KIT_PROBE_SOURCE = """\
+#include "mooncake_ui/kit/builder.h"
+
+int main() {
+  mcui::render::DrawCmd commands[32];
+  mcui::render::DisplayList list(commands, 32);
+  const mcui::render::Rect viewport{0, 0, 128, 96};
+  mcui::render::Canvas canvas(list, viewport);
+  mcui::kit::PageBuilder page({.canvas = &canvas, .viewport = viewport});
+  page.Label({.text = "A"});
+  page.Button({.label = "B"});
+  return list.Count() == 0;
+}
+"""
 DIRTY_SIGNATURE = (
     "mcui::render::DirtyTracker::Compute",
     ("const mcui::render::DisplayList&", "const mcui::render::DisplayList&",
@@ -347,6 +375,111 @@ def check_stack(root, max_frame_bytes, max_dirty_compute_bytes):
     return {"matrices": matrices, "errors": errors}
 
 
+def nm_symbols(output, undefined_only=False):
+    symbols = set()
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) == 1 and undefined_only and not fields[0].endswith(":"):
+            symbols.add(fields[0])
+        elif len(fields) in (2, 3) and len(fields[-2]) == 1:
+            if not undefined_only or fields[-2] in {"U", "w", "v"}:
+                symbols.add(fields[-1])
+    return symbols
+
+
+def stdio_symbols(symbols):
+    return sorted(symbol for symbol in symbols if STDIO_SYMBOL.fullmatch(symbol.partition("@")[0]))
+
+
+def kit_draw_symbols(symbols):
+    return {KIT_DRAW_ENCODINGS[match[1]] for symbol in symbols
+            if (match := KIT_DRAW_SYMBOL.match(symbol))}
+
+
+def text_size(root, binary, darwin):
+    if darwin:
+        flags = ["-m", "-arch", "all"]
+        pattern = r"^\s*Section (?:__text|\(__TEXT,\s*__text\)):\s*(\d+)\s*$"
+    else:
+        flags = ["-A"]
+        pattern = r"^\s*\.text(?:\.\S+)?\s+(\d+)\s+\d+\s*$"
+    output = run_command(["size", *flags, str(binary)], root)
+    sizes = re.findall(pattern, output, re.MULTILINE)
+    if not sizes:
+        raise GateError(f"{binary}: could not read text section size\n{output.rstrip()}")
+    return sum(map(int, sizes))
+
+
+def kit_probe_command(root, matrix, probe, binary, archives, darwin):
+    for source, directory, argv in stack_commands(root, matrix):
+        if source != KIT_STYLES_SOURCE:
+            continue
+        command = argv.copy()
+        output_index = command.index("-o") + 1
+        styles_object = directory / command[output_index]
+        command[output_index] = str(binary)
+        command.remove("-c")
+        source_index = next((index for index, arg in enumerate(command[1:], 1)
+                             if (directory / arg).resolve() == root / source), None)
+        if source_index is None:
+            raise GateError(f"{source}: missing input in compile command")
+        command[source_index] = str(probe)
+        gc_flag = "-Wl,-dead_strip" if darwin else "-Wl,--gc-sections"
+        command += ["-std=c++20", "-O2", "-fno-exceptions", "-fno-rtti",
+                    "-ffunction-sections", "-fdata-sections", *archives, gc_flag]
+        return command, directory, styles_object
+    raise GateError(f"missing compile command for {KIT_STYLES_SOURCE}")
+
+
+def check_kit_gc(root):
+    darwin = sys.platform == "darwin"
+    nm = ["nm", "-arch", "all"] if darwin else ["nm"]
+    matrices = {}
+    errors = []
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = Path(tmp) / "probe.cc"
+        probe.write_text(KIT_PROBE_SOURCE, encoding="utf-8")
+        for matrix in MATRICES:
+            archives = [str(root / "build" / matrix / f"libmcui_{layer}.a")
+                        for layer in ("kit", "core", "render")]
+            binary = Path(tmp) / f"probe-{matrix}"
+            metrics = matrices[matrix] = {}
+            try:
+                archive_symbols = nm_symbols(run_command([*nm, "-u", archives[0]], root),
+                                             undefined_only=True)
+                stdio = metrics["archive_stdio_symbols"] = stdio_symbols(archive_symbols)
+                if stdio:
+                    errors.append(f"{matrix} libmcui_kit.a: undefined stdio symbols "
+                                  f"{', '.join(stdio)}")
+            except GateError as error:
+                errors.append(f"{matrix} libmcui_kit.a: {error}")
+            try:
+                check_matrix_cache(root, matrix)
+                command, directory, styles_object = kit_probe_command(
+                    root, matrix, probe, binary, archives, darwin
+                )
+                run_command(command, directory)
+                symbols = nm_symbols(run_command([*nm, str(binary)], root))
+                stdio = metrics["probe_stdio_symbols"] = stdio_symbols(symbols)
+                widgets = kit_draw_symbols(symbols)
+                retained = metrics["retained_widget_symbols"] = sorted(widgets - KIT_PROBE_CONTROLS)
+                missing = sorted(KIT_PROBE_CONTROLS - widgets)
+                for label, names in (
+                    ("retained stdio symbols", stdio),
+                    ("retained unused widget symbols", retained),
+                    ("missing default draw symbols", missing),
+                ):
+                    if names:
+                        errors.append(f"{matrix} probe: {label} {', '.join(names)}")
+                metrics["probe_text_bytes"] = text_size(root, binary, darwin)
+                metrics["default_styles_text_bytes"] = (
+                    text_size(root, styles_object, darwin) if styles_object.is_file() else None
+                )
+            except (GateError, OSError, ValueError, KeyError, IndexError, TypeError) as error:
+                errors.append(f"{matrix} probe: {error}")
+    return {"matrices": matrices, "errors": errors}
+
+
 def test_python(root):
     checks = (
         ("output", [sys.executable, "-B", "-m", "unittest", "discover",
@@ -478,6 +611,7 @@ def main():
         run_gate("C++ stack frames", lambda: check_stack(
             ROOT, args.max_frame_bytes, args.max_dirty_compute_bytes
         )),
+        run_gate("L3 link-time GC and symbol hygiene", lambda: check_kit_gc(ROOT)),
         run_gate("Python unit tests", lambda: test_python(ROOT)),
         {"name": headless_name, "status": "SKIP"} if args.skip_headless else
         run_gate(headless_name, lambda: check_headless(ROOT, args.skip_build)),

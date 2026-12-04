@@ -4867,6 +4867,49 @@ bool ExpandedRangeControlsReportStoredValue() {
   return true;
 }
 
+bool StepperFormatsValuesWithoutTrailingZeros() {
+  constexpr WidgetId kId = HashId("stepper-format-cases");
+  constexpr auto kCases = std::to_array<std::pair<float, std::string_view>>({
+      {0.0f, "0"},
+      {-0.0f, "0"},
+      {4.0f, "4"},
+      {-120.0f, "-120"},
+      {-2.5f, "-2.5"},
+      {3.125f, "3.125"},
+      {0.00025f, "0.00025"},
+      {0.0009765625f, "0.000976562"},
+      {123456.5f, "123456"},
+      {123457.5f, "123458"},
+      {1234565.0f, "1.23456e+06"},
+      {1234575.0f, "1.23458e+06"},
+      {999999.0f, "999999"},
+      {999999.5f, "1e+06"},
+      {1.25e-05f, "1.25e-05"},
+      {9.999994e-05f, "9.99999e-05"},
+      {9.999996e-05f, "0.0001"},
+      {std::numeric_limits<float>::max(), "3.40282e+38"},
+      {-std::numeric_limits<float>::max(), "-3.40282e+38"},
+      {std::numeric_limits<float>::min(), "1.17549e-38"},
+      {std::numeric_limits<float>::denorm_min(), "1.4013e-45"},
+      {std::numeric_limits<float>::quiet_NaN(), "--"},
+      {std::numeric_limits<float>::infinity(), "--"},
+      {-std::numeric_limits<float>::infinity(), "--"},
+  });
+  FrameStorage frame;
+  for (auto [value, expected] : kCases) {
+    frame.list.Clear();
+    {
+      PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen});
+      page.Stepper({.id = kId, .value = Binding<float>::FromPointer(&value)});
+      CHECK(page.Diagnostics().dropped_cmds == 0);
+    }
+    const auto* cmd = frame.list.FindById(SubDrawId(kId, 2));
+    CHECK(cmd != nullptr && cmd->type == CmdType::kText && !cmd->payload.text.is_external);
+    CHECK(std::string_view(cmd->payload.text.text, cmd->payload.text.text_len) == expected);
+  }
+  return true;
+}
+
 bool BadgeAndPageIndicatorHaveStableVisuals() {
   ExpandedKitFixture fixture;
   const Theme theme = DefaultDarkTheme();
@@ -5962,11 +6005,26 @@ bool StepperAutoFormattedTextLivesThroughReplay() {
     page.Stepper({.id = kId, .value = Binding<float>::FromPointer(&value)});
     return page.Diagnostics().dropped_cmds;
   };
+  std::array<TtfGlyphSlot, 8> glyphs{};
+  std::array<uint8_t, 8 * 32 * 32> atlas{};
+  std::array<uint8_t, 24 * 1024> scratch{};
+  TtfGlyphCache cache(glyphs.data(), glyphs.size(), atlas.data(), atlas.size(), 32, 32);
+  SoftwareRasterizer rasterizer;
+  rasterizer.SetTtfCache(&cache, {scratch.data(), scratch.size()});
+  std::array<uint16_t, kScreen.Area()> pixels{};
+  const Surface target{pixels.data(), kScreen.width, kScreen.height, kScreen.width};
+  const auto replay_value = [&](const DrawCmd& cmd) {
+    DrawCmd storage{};
+    DisplayList readout(&storage, 1);
+    return readout.Push(cmd) && RenderToSurface(rasterizer, target, readout) == RenderStatus::kOk &&
+           std::any_of(pixels.begin(), pixels.end(), [](uint16_t pixel) { return pixel != 0; });
+  };
 
   CHECK(build(nullptr) == 0);
   const auto* cmd = frame.list.FindById(SubDrawId(kId, 2));
   CHECK(cmd != nullptr && cmd->type == CmdType::kText && !cmd->payload.text.is_external);
   CHECK(std::string_view(cmd->payload.text.text, cmd->payload.text.text_len) == kExpected);
+  CHECK(replay_value(*cmd));
 
   std::array<char, 32> storage{};
   FrameArena arena(storage.data(), storage.size());
@@ -5979,6 +6037,7 @@ bool StepperAutoFormattedTextLivesThroughReplay() {
                                    [&](const char& byte) { return &byte == text.utf8; });
   CHECK(stored != used && text.text_len <= static_cast<std::size_t>(used - stored));
   CHECK(std::string_view(text.utf8, text.text_len) == kExpected);
+  CHECK(replay_value(*cmd));
   return true;
 }
 
@@ -6079,7 +6138,8 @@ bool RunTests() {
   const Theme light = DefaultLightTheme();
   return ExpandedButtonsDividersAndInfoRows() &&
          SelectionRowsHonorBindingsAndWholeRowActivation() &&
-         ExpandedRangeControlsReportStoredValue() && BadgeAndPageIndicatorHaveStableVisuals() &&
+         ExpandedRangeControlsReportStoredValue() && StepperFormatsValuesWithoutTrailingZeros() &&
+         BadgeAndPageIndicatorHaveStableVisuals() &&
          ExpandedHooksSkipFocusRevealMeasurement() &&
          HeaderAndCompactDialogRouteDistinctActions() && PageArenaScopesRestoreTheCanvas() &&
          KitStateStoreLifetimeAndFailure() &&

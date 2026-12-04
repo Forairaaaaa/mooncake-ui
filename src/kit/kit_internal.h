@@ -15,7 +15,56 @@ inline int StepperZoneWidth(const render::Rect& rect) {
   return std::min<int>(rect.height, rect.width / 3);
 }
 
-const StyleHooks& DefaultStyles();
+void DrawCard(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+              const Theme& theme, void* data);
+void DrawLabel(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+               const LabelProps& props, const Theme& theme, void* data);
+void DrawDivider(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                 const Theme& theme, void* data);
+void DrawProgressBar(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                     float normalized, const Theme& theme, void* data);
+void DrawProgressArc(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                     float normalized, int16_t thickness, const Theme& theme, void* data);
+void DrawButton(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                const ButtonProps& props, const core::ClickableResult& state, const Theme& theme,
+                void* data);
+void DrawSwitch(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                const SwitchProps& props, const core::ToggleableResult& state, const Theme& theme,
+                void* data);
+void DrawSlider(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                const SliderProps& props, const core::RangeResult& state, const Theme& theme,
+                void* data);
+void DrawIcon(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+              const IconProps& props, const Theme& theme, void* data);
+void DrawListItem(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                  const ListItemProps& props, const core::ClickableResult& state,
+                  const Theme& theme, void* data);
+void DrawScrollbar(render::Canvas& canvas, core::WidgetId id, const render::Rect& viewport,
+                   const ScrollbarState& state, const Theme& theme, void* data);
+void DrawSegmented(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                   const SegmentedControlProps& props, const SegmentedControlResult& state,
+                   const Theme& theme, void* data);
+void DrawImage(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+               const ImageProps& props, const Theme& theme, void* data);
+void DrawBackdrop(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                  const BackdropProps& props, const Theme& theme, void* data);
+void DrawCheckbox(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                  const CheckboxProps& props, const core::ToggleableResult& state,
+                  const Theme& theme, void* data);
+void DrawRadioItem(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                   const RadioItemProps& props, const RadioResult& state, const Theme& theme,
+                   void* data);
+void DrawStepper(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                 const StepperProps& props, const core::RangeResult& state, const Theme& theme,
+                 void* data);
+void DrawBadge(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+               const BadgeProps& props, const Theme& theme, void* data);
+void DrawPageIndicator(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                       const PageIndicatorProps& props, const Theme& theme, void* data);
+void DrawSwitchItem(render::Canvas& canvas, core::WidgetId id, const render::Rect& rect,
+                    const SwitchItemProps& props, const core::ToggleableResult& state,
+                    const Theme& theme, void* data);
+
 int TextWidth(const char* text, TextRole role, const Theme& theme);
 int TextHeight(TextRole role, const Theme& theme);
 render::Size MeasureLabel(const LabelProps& props, const Theme& theme, int16_t width);

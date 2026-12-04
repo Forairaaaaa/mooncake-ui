@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -118,6 +119,168 @@ __ZdaPv
             result = gates.run_gate("heap", lambda: gates.check_heap(gates.ROOT))
         self.assertEqual(result["status"], "FAIL")
         self.assertEqual(len(result["errors"]), 4)
+
+
+class KitGcGateTest(unittest.TestCase):
+    gate_name = "L3 link-time GC and symbol hygiene"
+    controls = """
+0000000000000020 T _ZN4mcui3kit8internal9DrawLabelERv
+0000000000000030 T _ZN4mcui3kit8internal10DrawButtonERv
+"""
+
+    def test_mach_o_and_elf_stdio_symbols(self):
+        archive = """
+default_styles.cc.o:
+_snprintf
+___sprintf_chk
+_printf_l
+                 U printf@@GLIBC_2.2.5
+                 w vsprintf@GLIBC_2.2.5
+                 v vsnprintf
+                 U __snprintf_chk@GLIBC_2.3.4
+                 U snprintf_compat
+                 U _ZN4mcui3kit8snprintfEv
+0000000000000020 T sprintf
+"""
+        self.assertEqual(
+            gates.stdio_symbols(gates.nm_symbols(archive, undefined_only=True)),
+            sorted(["_snprintf", "___sprintf_chk", "printf@@GLIBC_2.2.5", "vsprintf@GLIBC_2.2.5",
+                    "vsnprintf", "__snprintf_chk@GLIBC_2.3.4"]),
+        )
+        probe = """
+0000000100000800 T _sprintf
+                 U _vsnprintf
+                 U _vfprintf
+                 U ___printf_chk
+                 U fprintf
+                 U snprintf@@GLIBC_2.2.5
+"""
+        self.assertEqual(
+            gates.stdio_symbols(gates.nm_symbols(probe)),
+            ["___printf_chk", "_sprintf", "_vsnprintf", "snprintf@@GLIBC_2.2.5"],
+        )
+
+    def test_mach_o_and_elf_kit_draw_symbols(self):
+        output = self.controls + """
+0000000100000800 T __ZN4mcui3kit8internal11DrawStepperERv
+0000000000000040 t _ZN4mcui3kit8internal12_GLOBAL__N_1L12DrawCheckboxEv
+0000000000000050 t _ZN4mcui3kit12_GLOBAL__N_110DrawRollerEv.isra.0
+0000000000000060 d _ZZN4mcui3kit8internal13DefaultStylesEvE7kStyles
+0000000000000070 T _ZN4mcui3kit8internal12DrawStepperXEv
+0000000000000080 T _ZN4mcui3kit8internal8DrawTextER11DrawStepper
+0000000000000090 T _ZN5other11DrawStepperEv
+"""
+        self.assertEqual(
+            gates.kit_draw_symbols(gates.nm_symbols(output)),
+            {"DrawLabel", "DrawButton", "DrawStepper", "DrawCheckbox", "DrawRoller", "DefaultStyles"},
+        )
+
+    def run_gc(self, darwin, archive_output="", probe_output=None):
+        platform = "darwin" if darwin else "linux"
+        gc_flag = "-Wl,-dead_strip" if darwin else "-Wl,--gc-sections"
+        target_flags = (["-arch", "x86_64", "-isysroot", "/SDK path"] if darwin
+                        else ["--target=x86_64-linux-gnu", "-m64", "--sysroot", "/SDK path"])
+        nm = ["nm", "-arch", "all"] if darwin else ["nm"]
+        size = ["size", "-m", "-arch", "all"] if darwin else ["size", "-A"]
+        checked = []
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            for matrix in gates.MATRICES:
+                build = root / "build" / matrix
+                obj = build / "CMakeFiles/mcui_kit.dir/src/kit/default_styles.cc.o"
+                obj.parent.mkdir(parents=True)
+                obj.touch()
+                MatrixCacheTest().write_cache(root, matrix, dict.fromkeys(
+                    gates.RENDER_MODULES, "OFF" if matrix == "headless" else "ON")
+                )
+                entries = []
+                for source in (gates.DIRTY_SOURCE, "src/core/id.cc", gates.KIT_STYLES_SOURCE):
+                    argv = ["/compiler path/c++", *target_flags, f"-I{root / 'include'}"]
+                    if matrix == "headless-all":
+                        argv.append("-DMCUI_RENDER_TTF=1")
+                    argv.extend(["-o", str(obj.relative_to(build)), "-c", str(root / source)])
+                    entries.append({"directory": str(build), "file": str(root / source),
+                                    "command": shlex.join(argv)})
+                (build / "compile_commands.json").write_text(json.dumps(entries), encoding="utf-8")
+
+            def run(argv, cwd):
+                if argv[0] == "/compiler path/c++":
+                    matrix = cwd.name
+                    probe = next(Path(arg) for arg in argv if arg.endswith("/probe.cc"))
+                    source = probe.read_text(encoding="utf-8")
+                    self.assertIn('page.Label({.text = "A"});', source)
+                    self.assertIn('page.Button({.label = "B"});', source)
+                    self.assertEqual(argv[1:1 + len(target_flags)], target_flags)
+                    self.assertEqual("-DMCUI_RENDER_TTF=1" in argv, matrix == "headless-all")
+                    self.assertNotIn("-c", argv)
+                    self.assertEqual(argv[-4:], [
+                        *(str(cwd / f"libmcui_{layer}.a") for layer in ("kit", "core", "render")),
+                        gc_flag,
+                    ])
+                    for flag in ("-std=c++20", "-O2", "-fno-exceptions", "-fno-rtti",
+                                 "-ffunction-sections", "-fdata-sections"):
+                        self.assertIn(flag, argv)
+                    checked.append(matrix)
+                    return ""
+                self.assertEqual(cwd, root)
+                if argv[:-1] == [*nm, "-u"]:
+                    return archive_output
+                if argv[:-1] == nm:
+                    return self.controls if probe_output is None else probe_output
+                self.assertEqual(argv[:-1], size)
+                obj = argv[-1].endswith(".o")
+                if darwin:
+                    return ("Segment : 900\n\tSection (__TEXT, __text): 90\n"
+                            if obj else "Segment __TEXT: 4096\n\tSection __text: 110\n"
+                            "\tSection __cstring: 10\n"
+                            "Segment __TEXT: 4096\n\tSection __text: 90\n")
+                return (".text.DrawLabel 20 0\n.text.DrawButton 70 0\n.rodata 10 0\n"
+                        if obj else ".text 200 4096\n.rodata 10 20000\n")
+
+            with patch.object(sys, "platform", platform), patch.object(gates, "run_command", run):
+                result = gates.run_gate(self.gate_name, lambda: gates.check_kit_gc(root))
+        self.assertEqual(checked, list(gates.MATRICES))
+        return result
+
+    def test_probe_links_each_matrix_with_platform_gc_flags_and_reports_text_bytes(self):
+        for darwin in (False, True):
+            with self.subTest(darwin=darwin):
+                result = self.run_gc(darwin)
+                self.assertEqual(result["status"], "PASS")
+                self.assertEqual(result["errors"], [])
+                self.assertEqual(set(result["matrices"]), set(gates.MATRICES))
+                for metrics in result["matrices"].values():
+                    self.assertEqual(metrics, {
+                        "archive_stdio_symbols": [],
+                        "probe_stdio_symbols": [],
+                        "retained_widget_symbols": [],
+                        "probe_text_bytes": 200,
+                        "default_styles_text_bytes": 90,
+                    })
+
+    def test_probe_reports_forbidden_symbols_in_each_matrix(self):
+        result = self.run_gc(
+            True, archive_output="___snprintf_chk\n",
+            probe_output=self.controls + """
+0000000100000800 T __ZN4mcui3kit8internal11DrawStepperERv
+                 U _printf
+""")
+        self.assertEqual(result["status"], "FAIL")
+        self.assertEqual(result["errors"], [
+            message for matrix in gates.MATRICES for message in (
+                f"{matrix} libmcui_kit.a: undefined stdio symbols ___snprintf_chk",
+                f"{matrix} probe: retained stdio symbols _printf",
+                f"{matrix} probe: retained unused widget symbols DrawStepper",
+            )
+        ])
+
+    def test_probe_rejects_empty_symbol_table(self):
+        result = self.run_gc(False, probe_output="")
+        self.assertEqual(result["status"], "FAIL")
+        self.assertEqual(result["errors"], [
+            f"{matrix} probe: missing default draw symbols DrawButton, DrawLabel"
+            for matrix in gates.MATRICES
+        ])
 
 
 class StackDiagnosticsTest(unittest.TestCase):
@@ -408,7 +571,7 @@ class PythonGateTest(unittest.TestCase):
         self.assertEqual(run.call_args_list, self.commands)
         self.assertEqual(result, {"output": "OK", "skill_refs": sync_output})
 
-    def test_skill_ref_failure_fails_the_fourth_gate_and_reports_output(self):
+    def test_skill_ref_failure_fails_the_python_gate_and_reports_output(self):
         drift_error = "DRIFT_DETECTED: differs: kit.md"
         for unit_result in ("OK\n", gates.GateError("unit tests failed")):
             with (
@@ -417,6 +580,7 @@ class PythonGateTest(unittest.TestCase):
                              ["check_gates.py", "--skip-build", "--skip-headless", "--json"]),
                 patch.object(gates, "check_heap", return_value={}),
                 patch.object(gates, "check_stack", return_value={}),
+                patch.object(gates, "check_kit_gc", return_value={}),
                 patch.object(gates, "run_command",
                              side_effect=[unit_result, gates.GateError(drift_error)]) as run,
                 contextlib.redirect_stdout(io.StringIO()) as output,
@@ -425,8 +589,8 @@ class PythonGateTest(unittest.TestCase):
             self.assertEqual(run.call_args_list, self.commands)
             report = json.loads(output.getvalue())
             self.assertEqual(report["status"], "FAIL")
-            self.assertEqual(len(report["gates"]), 5)
-            gate = report["gates"][3]
+            self.assertEqual(len(report["gates"]), 6)
+            gate = report["gates"][4]
             self.assertEqual(gate["name"], "Python unit tests")
             self.assertEqual(gate["status"], "FAIL")
             expected = drift_error
@@ -653,7 +817,7 @@ class HeadlessGateTest(unittest.TestCase):
             self.assertIn("missing executable", error)
             self.assertIn(f"headless-{suffix}/mcui_example_headless", error)
 
-    def test_skip_build_fails_the_fifth_gate_for_missing_or_wrong_app(self):
+    def test_skip_build_fails_the_headless_gate_for_missing_or_wrong_app(self):
         for missing_app in (True, False):
             with self.subTest(missing_app=missing_app), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -675,6 +839,7 @@ class HeadlessGateTest(unittest.TestCase):
                     patch.object(sys, "argv", ["check_gates.py", "--skip-build", "--json"]),
                     patch.object(gates, "check_heap", return_value={}),
                     patch.object(gates, "check_stack", return_value={}),
+                    patch.object(gates, "check_kit_gc", return_value={}),
                     patch.object(gates, "test_python", return_value={}),
                     patch.object(gates, "run_command", side_effect=run),
                     contextlib.redirect_stdout(io.StringIO()) as output,
@@ -682,7 +847,7 @@ class HeadlessGateTest(unittest.TestCase):
                     self.assertEqual(gates.main(), 1)
                 report = json.loads(output.getvalue())
                 self.assertEqual(report["status"], "FAIL")
-                gate = report["gates"][4]
+                gate = report["gates"][5]
                 self.assertEqual(gate["name"], "Headless pixel verification")
                 self.assertEqual(gate["status"], "FAIL")
                 self.assertEqual(gate["examples"], {"l1_benchmark": self.summary})
@@ -691,7 +856,7 @@ class HeadlessGateTest(unittest.TestCase):
                     f"l3_meters: headless JSON app expected 'l3_meters', found {actual}",
                 ])
 
-    def test_cli_skip_flags_control_the_fifth_gate(self):
+    def test_cli_gate_order_and_skip_flags(self):
         for skip_headless in (False, True):
             args = ["check_gates.py", "--skip-build", "--json"]
             if skip_headless:
@@ -702,6 +867,7 @@ class HeadlessGateTest(unittest.TestCase):
                 patch.object(gates, "build_and_test") as build,
                 patch.object(gates, "check_heap", return_value={}),
                 patch.object(gates, "check_stack", return_value={}),
+                patch.object(gates, "check_kit_gc", return_value={}) as kit_gc,
                 patch.object(gates, "test_python", return_value={}),
                 patch.object(gates, "check_headless",
                              return_value={"examples": {"l1_benchmark": self.summary}}) as headless,
@@ -709,11 +875,20 @@ class HeadlessGateTest(unittest.TestCase):
             ):
                 self.assertEqual(gates.main(), 0)
                 build.assert_not_called()
+                kit_gc.assert_called_once_with(gates.ROOT)
                 report = json.loads(output.getvalue())
                 self.assertEqual(report["status"], "PASS")
-                self.assertEqual(len(report["gates"]), 5)
+                self.assertEqual([gate["name"] for gate in report["gates"]], [
+                    "CMake build and CTest",
+                    "Undefined heap symbols",
+                    "C++ stack frames",
+                    KitGcGateTest.gate_name,
+                    "Python unit tests",
+                    "Headless pixel verification",
+                ])
                 self.assertEqual(report["gates"][0]["status"], "SKIP")
-                gate = report["gates"][4]
+                self.assertEqual(report["gates"][3]["status"], "PASS")
+                gate = report["gates"][5]
                 self.assertEqual(gate["name"], "Headless pixel verification")
                 if skip_headless:
                     headless.assert_not_called()

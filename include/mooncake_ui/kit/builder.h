@@ -278,7 +278,7 @@ class PageBuilder {
   void Stack(Layout layout, const StackProps& props, Fn&& body);
 
   template <typename Fn, typename... Args>
-  void DrawStyled(const render::Rect& rect, Fn StyleHooks::* hook, Args&&... args);
+  void DrawStyled(const render::Rect& rect, Fn custom, Fn fallback, Args&&... args);
 
   void DrawCardAt(core::WidgetId id, const render::Rect& rect,
                   const NineSliceSurface* background = nullptr);

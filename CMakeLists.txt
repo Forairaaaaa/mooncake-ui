@@ -125,7 +125,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 function(mcui_compile_settings target)
   target_compile_features(${target} PUBLIC cxx_std_20)
-  target_compile_options(${target} PRIVATE -Wall -Wextra
+  target_compile_options(${target} PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti>)
 endfunction()
 
