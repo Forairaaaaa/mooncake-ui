@@ -353,13 +353,32 @@ src/render/dirty_tracker.cc:535:1: warning: the frame size of 528 bytes is large
                 )
                 self.assertEqual(frame.function, function)
 
+    @patch.dict(gates.RATCHET_LIMITS, SYNTHETIC_RATCHETS, clear=True)
+    def test_gcc_anonymous_lambda_uses_global_limit_without_inheriting_ratchet(self):
+        output = (
+            f"{RATCHET_SOURCE}: In member function '{RATCHET_GCC}':\n"
+            f"{RATCHET_SOURCE}: In lambda function:\n"
+            f"{RATCHET_SOURCE}:446:50: warning: the frame size of 48 bytes is larger than "
+            "0 bytes [-Wframe-larger-than=]\n"
+            f"{RATCHET_SOURCE}: In member function '{RATCHET_GCC}':\n"
+            f"{RATCHET_SOURCE}: In lambda function:\n"
+            f"{RATCHET_SOURCE}:450:50: warning: the frame size of 1408 bytes is larger than "
+            "0 bytes [-Wframe-larger-than=]"
+        )
+        small, large = gates.parse_stack_frames(output)
+        self.assertEqual(small, gates.StackFrame(RATCHET_SOURCE, "<lambda>", 48))
+        self.assertEqual(large, gates.StackFrame(RATCHET_SOURCE, "<lambda>", 1408))
+        self.assertEqual(gates.stack_limit(RATCHET_SOURCE, small, 1024, 512), 1024)
+        self.assertFalse(gates.stack_exceeded(RATCHET_SOURCE, small, 1024, 512))
+        self.assertTrue(gates.stack_exceeded(RATCHET_SOURCE, large, 1024, 512))
+
     def test_unresolved_gcc_frame_after_context_boundary_fails(self):
         for boundary in (
             "probe.cc: At global scope:",
-            "probe.cc: In lambda function:",
             "probe.cc: In instantiation of 'void Inspect(T)':",
             "In file included from probe.cc:1:",
             "other.cc: In function 'void Other()':",
+            "other.cc: In lambda function:",
         ):
             with self.subTest(boundary=boundary), self.assertRaises(gates.GateError):
                 gates.parse_stack_frames(

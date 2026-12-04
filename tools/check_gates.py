@@ -215,7 +215,12 @@ def parse_stack_frames(output):
         if context:
             context_file = context[1]
             heading = GCC_FUNCTION.fullmatch(context[2])
-            function = (heading[1] or heading[2]) if heading else None
+            if heading:
+                function = heading[1] or heading[2]
+            elif context[2] == "In lambda function":
+                function = "<lambda>"
+            else:
+                function = None
             continue
         if line.startswith("In file included from "):
             context_file = function = None

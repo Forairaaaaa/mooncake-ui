@@ -308,19 +308,34 @@ void PageBuilder::MeasureScrollView(const ScrollViewProps& props, void* body,
   const KitStateStore* kit_state = context_.kit_state;
   const ScopedOverride measure_core_state{measurement_state_store_, state_store};
   const ScopedOverride measure_kit_state{measurement_kit_state_, kit_state};
-  PageContext measurement = context_;
-  measurement.canvas = nullptr;
-  measurement.input = nullptr;
-  measurement.gesture = nullptr;
-  measurement.next_hits = nullptr;
-  measurement.state_store = nullptr;
-  measurement.kit_state = nullptr;
-  const ScopedOverride context_scope{context_, measurement};
+  const struct MeasurementContextGuard {
+    PageContext& context;
+    render::Canvas* canvas;
+    const core::InputEvent* input;
+    const core::GestureEvent* gesture;
+    core::HitRegistry* next_hits;
+    core::UiStateStore* state_store;
+    KitStateStore* kit_state;
+
+    ~MeasurementContextGuard() {
+      context.canvas = canvas;
+      context.input = input;
+      context.gesture = gesture;
+      context.next_hits = next_hits;
+      context.state_store = state_store;
+      context.kit_state = kit_state;
+    }
+  } context_scope{context_,          context_.canvas,     context_.input,   context_.gesture,
+                  context_.next_hits, context_.state_store, context_.kit_state};
+  context_.canvas = nullptr;
+  context_.input = nullptr;
+  context_.gesture = nullptr;
+  context_.next_hits = nullptr;
+  context_.state_store = nullptr;
+  context_.kit_state = nullptr;
   const ScopedOverride measure_flag{measuring_, true};
   const ScopedOverride sequence_scope{auto_seq_, saved_seq};
   const ScopedOverride diagnostics_scope{diagnostics_, diagnostics_};
-  const ScopedOverride theme_scope{theme_, theme_};
-  const ScopedOverride styles_scope{styles_, styles_};
   const ScopedOverride ids_scope{id_stack_, id_stack_};
   const ScopedOverride layout_scope{layouts_[depth_ - 1], layouts_[depth_ - 1]};
   const ScopedOverride depth_scope{depth_, depth_};
