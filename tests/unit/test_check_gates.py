@@ -530,6 +530,41 @@ class TargetSizeTypeTest(unittest.TestCase):
                     self.assertIn("__SIZE_TYPE__", error)
                     self.assertIn(reason, error)
 
+    def test_stack_gate_overrides_werror_and_uses_distinct_object_targets(self):
+        directory = gates.ROOT / "build" / "headless"
+        commands = [
+            (gates.DIRTY_SOURCE, directory,
+             ["c++", "-Werror", "-o", "dirty.o", "-c", gates.DIRTY_SOURCE]),
+            ("src/core/id.cc", directory,
+             ["c++", "-Werror", "-o", "id.o", "-c", "src/core/id.cc"]),
+        ]
+        seen_targets = []
+        seen_commands = []
+
+        def run(argv, cwd):
+            self.assertEqual(cwd, directory)
+            seen_commands.append(argv)
+            seen_targets.append(argv[argv.index("-o") + 1])
+            if gates.DIRTY_SOURCE in argv:
+                return (
+                    f"{gates.ROOT / gates.DIRTY_SOURCE}:10:1: warning: stack frame size (256) "
+                    f"exceeds limit (0) in '{DIRTY_CLANG}' [-Wframe-larger-than]\n"
+                )
+            return ""
+
+        with (
+            patch.object(gates, "check_matrix_cache"),
+            patch.object(gates, "stack_commands", return_value=commands),
+            patch.object(gates, "run_command", side_effect=run),
+        ):
+            result = gates.run_gate("stack", lambda: gates.check_stack(gates.ROOT, 1024, 512))
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(len(seen_targets), 4)
+        self.assertEqual(len(set(seen_targets)), 4)
+        for argv in seen_commands:
+            self.assertLess(argv.index("-Werror"), argv.index("-Wno-error"))
+            self.assertIn("-Wframe-larger-than=0", argv)
+
 
 class MatrixCacheTest(unittest.TestCase):
     def write_cache(self, root, matrix, values):
@@ -763,8 +798,9 @@ class HeadlessGateTest(unittest.TestCase):
                     else:
                         expected.extend([
                             ["cmake", "-S", "examples/platforms/headless", "-B", build,
-                             f"-DMCUI_EXAMPLE_APP={app}"],
-                            ["cmake", "--build", build],
+                             "--no-warn-unused-cli", f"-DMCUI_EXAMPLE_APP={app}",
+                             "-DMCUI_EXAMPLE_FETCH_ASSETS=OFF"],
+                            ["cmake", "--build", build, "--parallel"],
                         ])
                     expected.append([
                         str(binary), "--width", "468", "--height", "466", "--round", "--swapped",

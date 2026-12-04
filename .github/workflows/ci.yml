@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    name: Release gates (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux GCC
+            os: ubuntu-latest
+          - label: macOS Clang
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Pillow and offline TTF fixture (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-pil fonts-dejavu-core
+          echo "MCUI_TEST_TTF=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf" >> "$GITHUB_ENV"
+
+      - name: Install Pillow and offline TTF fixture (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --upgrade pip pillow
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "MCUI_TEST_TTF=/System/Library/Fonts/Supplemental/Arial.ttf" >> "$GITHUB_ENV"
+
+      - name: Run release gates
+        env:
+          CXXFLAGS: -Werror
+        run: python3 tools/check_gates.py
+
+  sanitizers:
+    name: Sanitizers (Linux Clang ASan+UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure and build with ASan + UBSan
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -S . -B build/asan \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DMCUI_BUILD_HEADLESS=ON \
+            -DBUILD_TESTING=ON \
+            -DMCUI_RENDER_VECTOR=ON \
+            -DMCUI_RENDER_EFFECTS=ON \
+            -DMCUI_RENDER_TTF=ON \
+            -DMCUI_RENDER_CODEC_QOI=ON \
+            -DMCUI_RENDER_CODEC_PNG=ON \
+            -DMCUI_RENDER_CODEC_JPEG=ON \
+            -DMCUI_RENDER_CODEC_GIF=ON \
+            -DCMAKE_CXX_FLAGS="-O1 -g -Werror -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build/asan --parallel
+
+      - name: Run CTest under ASan + UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build/asan --output-on-failure --no-tests=error --parallel
+
+  examples-and-modules:
+    name: Examples & module isolation (Linux)
+    runs-on: ubuntu-latest
+    env:
+      CXXFLAGS: -Werror
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install platform host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libdrm-dev libsdl2-dev
+
+      - name: Build and smoke-test remaining headless examples
+        run: |
+          for app in l1_confetti l1_thinking_orb l3_settings; do
+            echo "=== Headless example: $app ==="
+            build_dir="build/examples/headless-$app"
+            cmake -S examples/platforms/headless -B "$build_dir" \
+              --no-warn-unused-cli \
+              "-DMCUI_EXAMPLE_APP=$app" \
+              -DMCUI_EXAMPLE_FETCH_ASSETS=OFF
+            cmake --build "$build_dir" --parallel
+            "$build_dir/mcui_example_headless" \
+              --width 320 --height 240 --strip-rows 16 --frames 10 --verify-pixels
+            rm -rf "$build_dir"
+          done
+
+      - name: Build Linux DRM, SDL, and native WASM smoke hosts
+        run: |
+          for app in l1_benchmark l3_settings; do
+            echo "=== linux_drm: $app ==="
+            cmake -S examples/platforms/linux_drm -B "build/examples/drm-$app" \
+              --no-warn-unused-cli \
+              "-DMCUI_EXAMPLE_APP=$app" \
+              -DMCUI_EXAMPLE_FETCH_ASSETS=OFF
+            cmake --build "build/examples/drm-$app" --parallel
+            rm -rf "build/examples/drm-$app"
+
+            echo "=== sdl: $app ==="
+            cmake -S examples/platforms/sdl -B "build/examples/sdl-$app" \
+              --no-warn-unused-cli \
+              "-DMCUI_EXAMPLE_APP=$app" \
+              -DMCUI_EXAMPLE_FETCH_ASSETS=OFF
+            cmake --build "build/examples/sdl-$app" --parallel
+            rm -rf "build/examples/sdl-$app"
+
+            echo "=== wasm native smoke: $app ==="
+            cmake -S examples/platforms/wasm -B "build/examples/wasm-$app" \
+              --no-warn-unused-cli \
+              "-DMCUI_EXAMPLE_APP=$app" \
+              -DMCUI_EXAMPLE_FETCH_ASSETS=OFF
+            cmake --build "build/examples/wasm-$app" --parallel
+            "build/examples/wasm-$app/mcui_wasm_smoke"
+            rm -rf "build/examples/wasm-$app"
+          done
+
+      - name: Verify each optional L1 render module builds and passes tests in isolation
+        run: |
+          for mod in \
+            MCUI_RENDER_VECTOR \
+            MCUI_RENDER_EFFECTS \
+            MCUI_RENDER_TTF \
+            MCUI_RENDER_CODEC_QOI \
+            MCUI_RENDER_CODEC_PNG \
+            MCUI_RENDER_CODEC_JPEG \
+            MCUI_RENDER_CODEC_GIF; do
+            echo "=== Single module: $mod ==="
+            build_dir="build/single-$mod"
+            cmake -S . -B "$build_dir" \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DMCUI_BUILD_HEADLESS=ON \
+              -DBUILD_TESTING=ON \
+              "-D${mod}=ON"
+            cmake --build "$build_dir" --parallel
+            ctest --test-dir "$build_dir" --output-on-failure --no-tests=error --parallel
+            rm -rf "$build_dir"
+          done

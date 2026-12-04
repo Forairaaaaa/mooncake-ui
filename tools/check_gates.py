@@ -1,4 +1,5 @@
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -165,9 +166,10 @@ def build_and_test(root):
         try:
             run_command(["cmake", "--preset", matrix], root)
             check_matrix_cache(root, matrix)
-            run_command(["cmake", "--build", "--preset", matrix], root)
+            run_command(["cmake", "--build", "--preset", matrix, "--parallel"], root)
             results[matrix] = run_command(
-                ["ctest", "--preset", matrix, "--output-on-failure", "--no-tests=error"], root
+                ["ctest", "--preset", matrix, "--output-on-failure", "--no-tests=error",
+                 "--parallel"], root
             ).strip()
         except GateError as error:
             errors.append(f"{matrix}: {error}")
@@ -336,11 +338,22 @@ def probe_size_type(argv, directory, source_path):
     return size_type
 
 
+def inspect_stack_tu(root, source, directory, argv, target):
+    size_type = (probe_size_type(argv, directory, root / source)
+                 if source == TTF_SOURCE else None)
+    command = argv.copy()
+    command[command.index("-o") + 1] = target
+    command += ["-O2", "-fno-exceptions", "-fno-rtti", "-Wno-error", "-Wframe-larger-than=0",
+                "-fdiagnostics-color=never"]
+    frames = parse_stack_frames(run_command(command, directory))
+    return source, directory, size_type, frames
+
+
 def check_stack(root, max_frame_bytes, max_dirty_compute_bytes):
     matrices = {}
     errors = []
-    with tempfile.TemporaryDirectory() as tmp:
-        target = str(Path(tmp) / "frame.o")
+    workers = max(1, os.cpu_count() or 1)
+    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(max_workers=workers) as pool:
         for matrix in MATRICES:
             maxima = {}
             functions = {}
@@ -348,19 +361,21 @@ def check_stack(root, max_frame_bytes, max_dirty_compute_bytes):
             try:
                 check_matrix_cache(root, matrix)
                 commands = stack_commands(root, matrix)
-                for source, directory, argv in commands:
-                    size_type = (probe_size_type(argv, directory, root / source)
-                                 if source == TTF_SOURCE else None)
-                    argv = argv.copy()
-                    argv[argv.index("-o") + 1] = target
-                    argv += ["-O2", "-fno-exceptions", "-fno-rtti", "-Wframe-larger-than=0",
-                             "-fdiagnostics-color=never"]
-                    frames = parse_stack_frames(run_command(argv, directory))
+                futures = [
+                    pool.submit(
+                        inspect_stack_tu, root, source, directory, argv,
+                        str(Path(tmp) / f"{matrix}-{index}.o"),
+                    )
+                    for index, (source, directory, argv) in enumerate(commands)
+                ]
+                for future in futures:
+                    source, directory, size_type, frames = future.result()
                     maximum = max((frame.size for frame in frames), default=0)
                     maxima[source] = max(maxima.get(source, 0), maximum)
                     for frame in frames:
                         path = (directory / frame.file).resolve()
-                        file = path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)
+                        file = (path.relative_to(root).as_posix()
+                                if path.is_relative_to(root) else str(path))
                         frame = StackFrame(file, frame.function, frame.size)
                         function = stack_function(source, frame, size_type)
                         if function is not None:
@@ -562,9 +577,13 @@ def check_headless(root, skip_build):
             report = Path(tmp) / f"{app}.json"
             try:
                 if not skip_build:
-                    run_command(["cmake", "-S", "examples/platforms/headless", "-B", build_dir,
-                                 f"-DMCUI_EXAMPLE_APP={app}"], root)
-                    run_command(["cmake", "--build", build_dir], root)
+                    run_command(
+                        ["cmake", "-S", "examples/platforms/headless", "-B", build_dir,
+                         "--no-warn-unused-cli", f"-DMCUI_EXAMPLE_APP={app}",
+                         "-DMCUI_EXAMPLE_FETCH_ASSETS=OFF"],
+                        root,
+                    )
+                    run_command(["cmake", "--build", build_dir, "--parallel"], root)
                 if not binary.is_file():
                     raise GateError(f"missing executable {binary}")
                 argv = [str(binary), "--width", str(config.width), "--height", str(config.height)]
