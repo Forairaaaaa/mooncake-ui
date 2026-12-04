@@ -26,7 +26,7 @@ jobs:
           - label: macOS Clang
             os: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Pillow and offline TTF fixture (Linux)
         if: runner.os == 'Linux'
@@ -52,7 +52,7 @@ jobs:
     name: Sanitizers (Linux Clang ASan+UBSan)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Configure and build with ASan + UBSan
         env:
@@ -86,7 +86,7 @@ jobs:
     env:
       CXXFLAGS: -Werror
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install platform host dependencies
         run: |

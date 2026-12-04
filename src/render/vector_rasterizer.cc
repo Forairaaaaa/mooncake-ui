@@ -552,7 +552,8 @@ class PatternOutline {
     return std::sqrt(x * x + y * y);
   }
 
-  bool Slice(const Subpath& path, double first, double last, DashStroke& dash) const {
+  [[gnu::noinline]] bool Slice(const Subpath& path, double first, double last,
+                               DashStroke& dash) const {
     double position = 0;
     return path.Walk(stack_, [&](Vertex from, Vertex to) {
       if (position >= last) {
@@ -577,6 +578,11 @@ class PatternOutline {
       position = next;
       return ok;
     });
+  }
+
+  [[gnu::noinline]] bool SliceOpen(const Subpath& path, double first, double last) {
+    DashStroke dash(stroke_, pattern_, intervals_, path.start, false);
+    return Slice(path, first, last, dash) && dash.Finish();
   }
 
   bool Outline(const Subpath& path) {
@@ -614,19 +620,15 @@ class PatternOutline {
     if (last <= first) {
       return true;
     }
-    DashStroke dash(stroke_, pattern_, intervals_, path.start, false);
-    if (!Slice(path, first, last, dash)) {
-      return false;
-    }
     if (u1 <= 1) {
-      return dash.Finish();
+      return SliceOpen(path, first, last);
     }
     const double wrap_end = (u1 - 1) * length;
     if (path.closed) {
-      return Slice(path, 0, wrap_end, dash) && dash.Finish();
+      DashStroke dash(stroke_, pattern_, intervals_, path.start, false);
+      return Slice(path, first, last, dash) && Slice(path, 0, wrap_end, dash) && dash.Finish();
     }
-    DashStroke wrap(stroke_, pattern_, intervals_, path.start, false);
-    return dash.Finish() && Slice(path, 0, wrap_end, wrap) && wrap.Finish();
+    return SliceOpen(path, first, last) && SliceOpen(path, 0, wrap_end);
   }
 
   StrokeOutline& stroke_;
@@ -634,6 +636,17 @@ class PatternOutline {
   Curve* stack_;
   std::size_t intervals_ = 0;
 };
+
+[[gnu::noinline]] bool BuildPatternOutline(EdgeTable& edges,
+                                           const decltype(DrawCmd::payload.vector_path)& data,
+                                           Curve* stack) {
+  uint64_t hash = 0;
+  if (!detail::HashStrokePattern(*data.stroke.pattern, hash)) {
+    return false;
+  }
+  StrokeOutline stroke(edges, data.stroke, data.transform);
+  return PatternOutline(stroke, *data.stroke.pattern, stack).Build(data.path);
+}
 
 class PathOutline {
  public:
@@ -643,12 +656,7 @@ class PathOutline {
         stroke_(edges, data_.stroke, data_.transform),
         stroked_(cmd.type == CmdType::kStrokePath) {}
 
-  bool Build(Curve* stack) {
-    if (stroked_ && data_.stroke.pattern != nullptr) {
-      uint64_t hash = 0;
-      return detail::HashStrokePattern(*data_.stroke.pattern, hash) &&
-             PatternOutline(stroke_, *data_.stroke.pattern, stack).Build(data_.path);
-    }
+  [[gnu::noinline]] bool Build(Curve* stack) {
     const auto line = [&](Vertex end) { return Line(end); };
     const PointF* points = data_.path.points;
     for (std::size_t i = 0; i < data_.path.verb_count; ++i) {
@@ -795,7 +803,10 @@ struct VectorWorkspace {
       }
     }
 
-    if (!PathOutline(edges, cmd).Build(stack)) {
+    const bool built = (cmd.type == CmdType::kStrokePath && data.stroke.pattern != nullptr)
+                           ? BuildPatternOutline(edges, data, stack)
+                           : PathOutline(edges, cmd).Build(stack);
+    if (!built) {
       return false;
     }
     const std::size_t count = std::max<std::size_t>(1, edges.count());
