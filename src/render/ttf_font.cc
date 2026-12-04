@@ -973,32 +973,59 @@ void TtfGlyphRun::MeasureGlyph(int glyph, int x, int y, TtfPlacement& out) const
   out = {glyph, x + left, y + top, right - left, bottom - top, left, top, advance_px};
 }
 
+struct FlattenedGlyph {
+  stbtt_vertex* vertices = nullptr;
+  int* winding_lengths = nullptr;
+  stbtt__point* windings = nullptr;
+  int winding_count = 0;
+  float scale = 0;
+  bool valid = false;
+};
+
+[[gnu::noinline]] FlattenedGlyph LoadAndFlattenGlyph(const TtfFont& font, ScratchArena& arena,
+                                                     int glyph, uint16_t size_px_x4,
+                                                     bool rasterize) {
+  FlattenedGlyph out;
+  int budget = kMaxOutlinePoints;
+  if (!font.Valid() || !TtfAccess::GetOutlines(font).ValidGlyph(glyph, 0, budget)) {
+    return out;
+  }
+  out.valid = true;
+  const auto info = TtfAccess::Info(font, &arena);
+  out.scale = stbtt_ScaleForPixelHeight(&info, size_px_x4 * 0.25f);
+  const int vertex_count = stbtt_GetGlyphShape(&info, glyph, &out.vertices);
+  if (rasterize) {
+    out.windings = stbtt_FlattenCurves(out.vertices, vertex_count, 0.35f / out.scale,
+                                       &out.winding_lengths, &out.winding_count, &arena);
+  }
+  return out;
+}
+
+[[gnu::noinline]] void RasterizeWindings(stbtt__bitmap& bitmap, const FlattenedGlyph& flat,
+                                         int left, int top, ScratchArena& arena) {
+  stbtt__rasterize(&bitmap, flat.windings, flat.winding_lengths, flat.winding_count, flat.scale,
+                   flat.scale, 0.0f, 0.0f, left, top, 1, &arena);
+}
+
 bool RasterizeTtf(const TtfFont& font, TtfScratch scratch, uint8_t* pixels, int stride,
                   const TtfPlacement& placement, uint16_t size_px_x4, std::size_t& peak) {
-  int budget = kMaxOutlinePoints;
-  if (!font.Valid() || !TtfAccess::GetOutlines(font).ValidGlyph(placement.glyph, 0, budget)) {
+  ScratchArena arena{scratch};
+  const bool has_bitmap = placement.width > 0 && placement.height > 0;
+  const FlattenedGlyph flat =
+      LoadAndFlattenGlyph(font, arena, placement.glyph, size_px_x4, has_bitmap);
+  if (!flat.valid) {
     return false;
   }
-  ScratchArena arena{scratch};
-  stbtt_vertex* vertices;
-  int vertex_count;
-  int left, top;
-  float scale;
-  {
-    const auto info = TtfAccess::Info(font, &arena);
-    scale = stbtt_ScaleForPixelHeight(&info, size_px_x4 * 0.25f);
-    for (int y = 0; y < placement.height; ++y) {
-      std::memset(pixels + y * static_cast<std::size_t>(stride), 0, placement.width);
-    }
-    vertex_count = stbtt_GetGlyphShape(&info, placement.glyph, &vertices);
-    stbtt_GetGlyphBitmapBox(&info, placement.glyph, scale, scale, &left, &top, nullptr, nullptr);
+  for (int y = 0; y < placement.height; ++y) {
+    std::memset(pixels + y * static_cast<std::size_t>(stride), 0, placement.width);
   }
-  stbtt__bitmap bitmap{placement.width, placement.height, stride, pixels};
-  if (bitmap.w && bitmap.h) {
-    stbtt_Rasterize(&bitmap, 0.35f, vertices, vertex_count, scale, scale, 0.0f, 0.0f,
-                    left, top, 1, &arena);
+  if (has_bitmap && flat.windings != nullptr) {
+    stbtt__bitmap bitmap{placement.width, placement.height, stride, pixels};
+    RasterizeWindings(bitmap, flat, placement.x_off, placement.y_off, arena);
+    StbRelease(flat.winding_lengths, &arena);
+    StbRelease(flat.windings, &arena);
   }
-  StbRelease(vertices, &arena);
+  StbRelease(flat.vertices, &arena);
   peak = std::max(peak, arena.peak);
   return !arena.exhausted;
 }
