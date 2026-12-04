@@ -58,12 +58,13 @@ jobs:
           python3 -c '
           import json, sys
           report = json.load(open(sys.argv[1], encoding="utf-8"))
-          for gate in report["gates"]:
-              print(f"{gate[\"status\"]} {gate[\"name\"]}")
+          gates = report["gates"]
+          for gate in gates:
+              print(gate["status"], gate["name"])
               for error in gate.get("errors", []):
                   print(error)
-          passed = sum(gate["status"] == "PASS" for gate in report["gates"])
-          print(f"{passed}/{len(report[\"gates\"])} PASS")
+          passed = sum(gate["status"] == "PASS" for gate in gates)
+          print(f"{passed}/{len(gates)} PASS")
           ' "$RUNNER_TEMP/gates.json"
           exit "$status"
 
