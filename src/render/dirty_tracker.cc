@@ -472,13 +472,11 @@ void AddChanges(const DisplayList& prev, const DisplayList& curr, const Rect& sc
   }
 }
 
-DirtyResult FullFrame(const Rect& screen) {
-  DirtyResult result;
+void SetFullFrame(DirtyResult& result, const Rect& screen) {
   result.rects[0] = screen;
   result.count = 1;
   result.union_rect = screen;
   result.full_frame = true;
-  return result;
 }
 
 }
@@ -500,46 +498,54 @@ void DirtyTracker::InvalidateAll() {
 
 DirtyResult DirtyTracker::Compute(const DisplayList& prev, const DisplayList& curr,
                                   const DisplayCaps& caps) {
+  DirtyResult result;
   const Rect screen{0, 0, caps.width, caps.height};
   const bool full_frame = invalidate_all_;
   invalidate_all_ = false;
   if (screen.Empty() || full_frame) {
     manual_count_ = 0;
-    return screen.Empty() ? DirtyResult{} : FullFrame(screen);
+    if (!screen.Empty()) {
+      SetFullFrame(result, screen);
+    }
+    return result;
   }
 
-  RectBuffer rects{};
   std::size_t count = 0;
-  const DirtyRectCollector add{rects, count, screen, config_.merge_overhead_px};
   for (std::size_t i = 0; i < manual_count_; ++i) {
-    add(manual_[i]);
+    const Rect clipped = manual_[i].Intersect(screen);
+    if (!clipped.Empty()) {
+      manual_[count++] = clipped;
+    }
   }
   manual_count_ = 0;
+  const DirtyRectCollector add{manual_, count, screen, config_.merge_overhead_px};
   AddChanges(prev, curr, screen, add);
 
 #if MCUI_RENDER_EFFECTS
   PropagatePassChanges(curr, add);
 #endif
 
-  MergeNearby(rects, count, config_.merge_overhead_px);
+  MergeNearby(manual_, count, config_.merge_overhead_px);
   const auto limit = std::clamp<std::size_t>(config_.max_rects, 1, DirtyResult::kMaxCapacity);
-  MergeUntilLimit(rects, count, limit);
+  MergeUntilLimit(manual_, count, limit);
   for (std::size_t i = 0; i < count; ++i) {
-    rects[i] = rects[i].AlignTo(caps.align_x, caps.align_y, screen);
+    manual_[i] = manual_[i].AlignTo(caps.align_x, caps.align_y, screen);
   }
-  MergeNearby(rects, count, -1);
+  MergeNearby(manual_, count, -1);
 
-  DirtyResult result;
-  result.count = count;
   int64_t dirty_pixels = 0;
   for (std::size_t i = 0; i < count; ++i) {
-    result.rects[i] = rects[i];
-    result.union_rect = result.union_rect.Union(rects[i]);
-    dirty_pixels += rects[i].Area();
+    dirty_pixels += manual_[i].Area();
   }
   if (count != 0 && dirty_pixels * 100 >= static_cast<int64_t>(screen.Area()) *
                                               config_.full_frame_threshold_percent) {
-    return FullFrame(screen);
+    SetFullFrame(result, screen);
+    return result;
+  }
+  result.count = count;
+  for (std::size_t i = 0; i < count; ++i) {
+    result.rects[i] = manual_[i];
+    result.union_rect = result.union_rect.Union(manual_[i]);
   }
   return result;
 }

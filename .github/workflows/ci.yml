@@ -106,7 +106,7 @@ jobs:
           fi
 
       - name: Upload metrics artifact
-        if: success()
+        if: success() && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: metrics-${{ matrix.slug }}
