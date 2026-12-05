@@ -156,7 +156,7 @@ jobs:
       - name: Install platform host dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libdrm-dev libsdl2-dev python3-pil fonts-dejavu-core xvfb libgl1-mesa-dri
+          sudo apt-get install -y --no-install-recommends pkg-config libdrm-dev libgbm-dev libegl-dev libgles-dev libsdl2-dev python3-pil fonts-dejavu-core xvfb libgl1-mesa-dri
 
       - name: Build and smoke-test remaining headless examples
         run: |
@@ -210,9 +210,10 @@ jobs:
             rm -rf "build/examples/wasm-$app"
           done
 
-      - name: Build and self-test SDL GLES examples
+      - name: Build and self-test SDL GLES and Linux DRM GLES examples
         run: |
           for app in l1_cover_flow l1_benchmark; do
+            echo "=== sdl_gles: $app ==="
             build_dir="build/examples/sdl-gles-$app"
             cmake -S examples/platforms/sdl_gles -B "$build_dir" \
               --no-warn-unused-cli \
@@ -222,6 +223,16 @@ jobs:
             if [ "$app" = l1_cover_flow ]; then
               xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 "$build_dir/mcui_example_sdl_gles" --self-test
             fi
+            rm -rf "$build_dir"
+
+            echo "=== linux_drm_gles: $app ==="
+            build_dir="build/examples/drm-gles-$app"
+            cmake -S examples/platforms/linux_drm_gles -B "$build_dir" \
+              --no-warn-unused-cli \
+              "-DMCUI_EXAMPLE_APP=$app" \
+              -DMCUI_EXAMPLE_FETCH_ASSETS=OFF
+            cmake --build "$build_dir" --parallel
+            readelf -d "$build_dir/mcui_example_linux_drm_gles" | grep -q 'libGLESv2\.so'
             rm -rf "$build_dir"
           done
 
