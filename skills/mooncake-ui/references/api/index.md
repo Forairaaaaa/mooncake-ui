@@ -11,7 +11,7 @@ Public C++20 API reference for `mooncake-ui` (`-fno-exceptions -fno-rtti`), orga
 | [L1 Optional Extensions](render-extensions.md) | `mcui::render` | `vector`, `effects`, `ttf`, `codecs` (QOI / PNG / JPEG / GIF) |
 | [L2 Interaction & Reactive Core](core.md) | `mcui::core` | `id`, `observable`, `input`, `gesture`, `hit_test`, `focus`, `layer_stack`, `animator`, `transition`, `state_store`, `behaviors` |
 | [L3 Declarative UI Kit](kit.md) | `mcui::kit` | `theme`, `style`, `builder`, `state_store`, `roller`, `number_flow` |
-| [Display & Simulation Backends](backends.md) | `mcui::backend` | `M5GfxBackend`, `HeadlessBackend`, `WasmBackend`, `ChannelBus` |
+| [Display & Simulation Backends](backends.md) | `mcui::backend` | `M5GfxBackend`, `GlesRenderer` / `GlApi`, `HeadlessBackend`, `WasmBackend`, `ChannelBus` |
 
 ## 2. Build & Feature Flags
 
@@ -30,7 +30,7 @@ Disabled modules are physically excluded from compilation with zero residual sym
 | Macro / CMake Flag | ESP-IDF Kconfig | Header & Capabilities |
 | :--- | :--- | :--- |
 | `MCUI_RENDER_VECTOR` | `CONFIG_MCUI_RENDER_VECTOR` | `vector.h`: Bounded 8x sub-scanline vector rasterizer, SVG 1.1 paths, dash/`TrimPath`, gradients & patterns |
-| `MCUI_RENDER_EFFECTS` | `CONFIG_MCUI_RENDER_EFFECTS` | `effects.h`: Extended blend modes, `StackBlur`/`DropShadow`/`ColorMatrix`, `CustomPixelPass` |
+| `MCUI_RENDER_EFFECTS` | `CONFIG_MCUI_RENDER_EFFECTS` | `effects.h`: Extended blend modes, `StackBlur`/`DropShadow`/`ColorMatrix`, `CustomPixelPass`, `BackdropBlur`, 2.5D meshes (`ProjectQuad3D`/`BlitMesh`/`BlitQuad`) |
 | `MCUI_RENDER_TTF` | `CONFIG_MCUI_RENDER_TTF` | `ttf.h`: Runtime TTF rendering with frame-pinned LRU glyph cache |
 | `MCUI_RENDER_CODEC_QOI` | `CONFIG_MCUI_RENDER_CODEC_QOI` | `codecs.h`: QOI probe, direct surface decode, and row-streaming decode |
 | `MCUI_RENDER_CODEC_PNG` | `CONFIG_MCUI_RENDER_CODEC_PNG` | `codecs.h`: Zero-scratch `ProbePngHeader`, strict `ProbePng`, and zero-`seek` streaming decode |

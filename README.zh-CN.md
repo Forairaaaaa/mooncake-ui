@@ -75,10 +75,10 @@ npx skills add Forairaaaaa/mooncake-ui --skill mooncake-ui
 以高效 2D 合成为基础，提供灵活的视觉与动效定制能力，结合 Agent-native 工作流与模拟器验证闭环，满足嵌入式界面的个性化设计与开发需求。
 
 * **高效 2D 合成渲染引擎（`mcui::render`）**：支持 O(N) 自动脏区 Diff、O(1) Ping-Pong 显示列表交换，提供整帧刷新、窄脏区 DMA 暂存及异步双条带调度机制。内置 SDF 抗锯齿、多行文本排版、九宫格与 `Alpha8` 蒙版，渲染热路径零隐式堆分配。
-* **按需集成的渲染扩展**：提供矢量路径、模糊与阴影滤镜、运行时 TTF 字体渲染（支持懒校验与单字形降级跳过），以及 QOI / PNG / JPEG / GIF 图像解码。所有扩展默认关闭，仅在显式启用后编入产物，按需控制资源开销。
+* **按需集成的渲染扩展**：提供矢量路径、2.5D 透视网格贴图（`BlitMesh` / `BlitQuad`）、声明式圆角背景模糊（`BackdropBlur`）、模糊与阴影滤镜、运行时 TTF 字体渲染（支持懒校验与单字形降级跳过），以及 QOI / PNG / JPEG / GIF 图像解码。所有扩展默认关闭，仅在显式启用后编入产物，按需控制资源开销。
 * **视觉无关的交互框架（`mcui::core`）**：统一管理触摸、按键与旋钮焦点导航，提供模态图层栈、零拷贝快照转场、零堆分配的响应式绑定，以及弹簧与惯性物理机制。不预设视觉样式，不引入布局树，为界面设计保留充分的自由度。
 * **轻量化控件集（`mcui::kit`）**：提供单遍 `PageBuilder` 与常用基础控件，简化固定尺寸小屏上的设置页、列表及弹窗开发。无需重型多遍布局引擎，并通过 `CustomCanvas` / `CustomInteractive` 开放底层 L1/L2 能力，兼顾开发效率与定制自由度。
-* **可插拔显示后端与开放式扩展接口**：支持 LovyanGFX、M5GFX、Linux DRM/KMS、SDL 及自定义显示后端，通过 `IRasterizer::FinishSurface` 与 `IBlitFillAccelerator` 提供 2D 硬件同步与加速钩子，并支持基于 `StyleHooks` 的自定义绘制覆写。
+* **可插拔显示后端与开放式扩展接口**：支持 LovyanGFX、M5GFX、双 Profile OpenGL ES 3.0 / OpenGL 3.3 Core GPU 后端（`GlesRenderer` 零每帧回读直接重放 `DisplayList`）、Linux DRM/KMS、SDL 及自定义显示后端，通过 `IRasterizer::FinishSurface` 与 `IBlitFillAccelerator` 提供 2D 硬件同步与加速钩子，并支持基于 `StyleHooks` 的自定义绘制覆写。
 * **跨平台仿真与可观测性**：提供零依赖的 `HeadlessBackend` 与基于浏览器的 `WasmBackend` 工作台，支持渲染结果 PNG、脏区标注图及 JSON 统计数据导出。通过 `TruncatedTextCount`、`IgnoredTransformCount`、`LastTtfDroppedGlyphs` 和 `FrameStats` 等显式诊断指标，辅助构建开发、验证与迭代闭环。
 * **多生态集成与宽松开源许可**：兼容 CMake、ESP-IDF 与 PlatformIO 构建生态，库本体及内置依赖均采用 MIT 等宽松开源许可证。
 

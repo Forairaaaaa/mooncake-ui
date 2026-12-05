@@ -23,7 +23,7 @@ If no board profile matches your hardware, load only the module(s) that match yo
 | **Command-mode SPI / QSPI panels** (OLED / IPS / AMOLED) | `RenderMode::kPartialStrip` | [hardware/spi-qspi-cmd.md](hardware/spi-qspi-cmd.md) |
 | **Video-mode RGB / MIPI-DSI panels** (high-res, external RAM) | `RenderMode::kDirectBuffer` | [hardware/rgb-dsi-video.md](hardware/rgb-dsi-video.md) |
 | **LovyanGFX / M5GFX quick bring-up** (`M5GfxBackend`) | `kPartialStrip` or `kDirectBuffer` | [hardware/m5gfx-lovyangfx.md](hardware/m5gfx-lovyangfx.md) |
-| **Embedded Linux / SBC** (Raspberry Pi, DRM/KMS, fbdev, SDL2) | `RenderMode::kDirectBuffer` | [hardware/linux-sbc.md](hardware/linux-sbc.md) |
+| **Embedded Linux / SBC** (Raspberry Pi, DRM/KMS, GLES 3.0 `GlesRenderer`, fbdev, SDL2) | `RenderMode::kDirectBuffer` or `GlesRenderer` | [hardware/linux-sbc.md](hardware/linux-sbc.md) |
 | **Zero-fork 2D HW acceleration & SIMD** (PPA, DMA2D, PXP, NEON, Helium, PIE) | Any | [hardware/hw-accel-simd.md](hardware/hw-accel-simd.md) |
 
 ## 3. Shared Cross-Platform Fundamentals

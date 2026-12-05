@@ -1,8 +1,8 @@
 # Embedded Linux & SBC Display Integration
 
-Use this guide when integrating MooncakeUI on Embedded Linux or Single-Board Computers (Raspberry Pi, Allwinner/Rockchip/i.MX ARM Linux boards) via a host `mcui::render::IDisplayBackend`.
+Use this guide when integrating MooncakeUI on Embedded Linux or Single-Board Computers (Raspberry Pi, Allwinner/Rockchip/i.MX ARM Linux boards) via either a CPU `mcui::render::IDisplayBackend` or the direct GPU `mcui::backend::GlesRenderer` (`backends/gles/`).
 
-> See [../hardware-and-acceleration.md](../hardware-and-acceleration.md) for shared `IDisplayBackend` ownership rules, [hw-accel-simd.md](hw-accel-simd.md) if profiling warrants NEON acceleration, and the repository's reference host at `examples/platforms/linux_drm/` for a complete pure-UAPI DRM/KMS + `evdev` integration (zero `libdrm.so` runtime dependency).
+> See [../hardware-and-acceleration.md](../hardware-and-acceleration.md) for shared ownership rules, [../api/backends.md](../api/backends.md) for `GlesRenderer` / `GlApi`, [hw-accel-simd.md](hw-accel-simd.md) if CPU profiling warrants NEON acceleration, and the repository's reference hosts at `examples/platforms/linux_drm/` (CPU pure-UAPI DRM/KMS + `evdev`, zero `libdrm.so` runtime lock-in) and `examples/platforms/linux_drm_gles/` (DRM/KMS + GBM + EGL + GLES 3.0 GPU direct-to-display).
 
 ## 1. Choosing the Linux Display Backend
 
@@ -10,7 +10,8 @@ All Linux display backends typically use `RenderMode::kDirectBuffer`:
 
 | Linux Display Stack | Best For | Integration Strategy |
 | :--- | :--- | :--- |
-| **DRM / KMS** (`dumb buffer` + atomic damage / page flip) | Tear-free embedded appliances and kiosks without X11/Wayland (reference: `examples/platforms/linux_drm/`) | Use pure Linux DRM UAPI ioctls (`<drm/drm.h>`, `<drm/drm_mode.h>`) to avoid target `libdrm.so` sysroot lock-in. Allocate two dumb buffers, keep a persistent `OwnedSurface` to catch up previous-frame dirty rects before drawing, and prefer atomic `FB_DAMAGE_CLIPS` page flips (falling back to legacy `PAGE_FLIP` or `SETCRTC` + `DIRTYFB`). Save and restore CRTC state on exit/`SIGINT`/`SIGTERM`. |
+| **DRM / KMS + GBM + EGL + GLES 3.0** (`mcui::backend::GlesRenderer`) | GPU-equipped Linux SBCs (Raspberry Pi VC4/V3D, RK3566/RK3588) needing 60 FPS 2.5D meshes or real-time frosted glass without X11/Wayland (reference: `examples/platforms/linux_drm_gles/`, desktop preview: `examples/platforms/sdl_gles/`) | Load `GlApi` via `eglGetProcAddress` with `dlsym(RTLD_DEFAULT, ...)` core fallback, initialize `GlesRenderer` with `GlProfile::kGles300`, and replay `DisplayList` directly into the EGL framebuffer with zero per-frame `glReadPixels`. Use declarative `Canvas::BackdropBlur` rather than CPU-only `CustomPixelPass`. |
+| **DRM / KMS** (`dumb buffer` + atomic damage / page flip) | Tear-free embedded appliances and kiosks without X11/Wayland or 3D GPU (reference: `examples/platforms/linux_drm/`) | Use pure Linux DRM UAPI ioctls (`<drm/drm.h>`, `<drm/drm_mode.h>`) to avoid target `libdrm.so` sysroot lock-in. Allocate two dumb buffers, keep a persistent `OwnedSurface` to catch up previous-frame dirty rects before drawing, and prefer atomic `FB_DAMAGE_CLIPS` page flips (falling back to legacy `PAGE_FLIP` or `SETCRTC` + `DIRTYFB`). Save and restore CRTC state on exit/`SIGINT`/`SIGTERM`. |
 | **Linux fbdev** (`/dev/fb0` `mmap`) | Quick bring-up on legacy kernels or simple SPI/TFT framebuffer drivers | Prefer a shadow framebuffer (or double-buffered `FBIOPAN_DISPLAY`) over writing mid-scanout directly into `/dev/fb0`. |
 | **SDL2** (`SDL_Texture` streaming) | Desktop/Wayland/X11 bring-up, prototyping, and windowed appliances | Maintain an RGB565 (or converted RGBA/XRGB) buffer, call `SDL_UpdateTexture` on dirty rects in `Present()`, and `SDL_RenderPresent()` in `EndFrame()`. |
 

@@ -22,7 +22,7 @@ Re-laying out and rasterizing two full L3 widget trees simultaneously during a s
 
 When a large portion of the viewport moves rapidly (fast list fling, full-screen drawer pull, map/canvas pan, zoom gesture), use **explicit, reversible motion proxies** in app code:
 
-1. **Suspend expensive pixel passes while moving**: Swap `Backdrop` (`EffectsPassStackBlur`) to its solid translucent `fallback_tint` while `ScrollState::dragging || ScrollState::active || SpringState::active`, and restore live blur on settle.
+1. **Suspend expensive pixel passes while moving**: Prefer declarative `Canvas::BackdropBlur` (compatible with both software and GPU `GlesRenderer`) over callback-driven `CustomPixelPass`, and on constrained MCUs swap frosted glass to a solid translucent tint while `ScrollState::dragging || ScrollState::active || SpringState::active`, restoring live blur on settle.
 2. **Swap heavy visual detail for lightweight proxies during high-velocity travel**:
    - During rapid scrolling or zooming of complex cards (layered badges, fine vector illustrations, multi-pass overlays), render simplified card silhouettes or pre-baked low-cost sprites while velocity is above threshold.
    - **Restore on full settle, not on finger-up**: Restoring heavy rendering the instant a finger lifts while inertial scrolling is still fast creates a jarring mid-deceleration frame drop. Gate restoration on `!scroll.dragging && !scroll.active` (and `!spring.active`), verify the settled frame matches the full-quality reference pixel-for-pixel, and verify subsequent idle frames emit zero dirty rects.
