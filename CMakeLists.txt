@@ -209,11 +209,23 @@ if(MCUI_BUILD_WASM OR (PROJECT_IS_TOP_LEVEL AND MCUI_BUILD_HEADLESS))
   mcui_compile_settings(mcui_wasm)
 endif()
 
+option(MCUI_BUILD_GLES "Build the GLES DisplayList backend" OFF)
+if(MCUI_BUILD_GLES OR (PROJECT_IS_TOP_LEVEL AND MCUI_BUILD_HEADLESS))
+  add_library(mcui_gles STATIC
+    backends/gles/gl_api.cc
+    backends/gles/gles_backend.cc
+    backends/gles/gles_shaders.cc
+  )
+  target_include_directories(mcui_gles PUBLIC backends/gles)
+  target_link_libraries(mcui_gles PUBLIC mcui::render)
+  mcui_compile_settings(mcui_gles)
+endif()
+
 if(PROJECT_IS_TOP_LEVEL)
   include(CTest)
   if(BUILD_TESTING AND MCUI_BUILD_HEADLESS)
     foreach(test IN ITEMS dirty_tracker compositor ergonomics font m5gfx_backend wasm_backend
-                          raster_quality)
+                          raster_quality gles_backend)
       add_executable(test_${test} tests/unit/test_main.cc tests/unit/test_${test}.cc)
       mcui_compile_settings(test_${test})
       add_test(NAME test_${test} COMMAND test_${test})
@@ -225,6 +237,7 @@ if(PROJECT_IS_TOP_LEVEL)
     target_include_directories(test_m5gfx_backend PRIVATE backends/m5gfx)
     target_link_libraries(test_m5gfx_backend PRIVATE mcui::render)
     target_link_libraries(test_wasm_backend PRIVATE mcui_wasm)
+    target_link_libraries(test_gles_backend PRIVATE mcui_gles)
     target_link_libraries(test_raster_quality PRIVATE mcui_headless)
 
     foreach(test IN ITEMS observable input_gesture focus_hit animator_behaviors layer_transition)
