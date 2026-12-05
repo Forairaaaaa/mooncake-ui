@@ -46,3 +46,79 @@ The compositor SHALL reject any `RenderToSurface` target or `EffectsScratch` buf
 #### Scenario: Duplicate ID or empty bitmap ink rewinds arena usage
 - **WHEN** `Canvas::Text` copies a string longer than 24 bytes into `FrameArena` and then returns `false` due to duplicate ID, full `DisplayList`, or zero drawable bitmap glyphs
 - **THEN** `FrameArena::UsedBytes()` returns to its pre-call value
+
+### Requirement: Perspective-correct textured triangle mesh blitting (`kBlitMesh`)
+Under `MCUI_RENDER_EFFECTS`, `mcui::render` SHALL provide `MeshVertex`, `MeshView`, `ProjectQuad3D`, `CmdType::kBlitMesh`, `Canvas::BlitMesh`, and `Canvas::BlitQuad` for rendering perspective-correct and deformable textured triangle meshes with per-vertex color/alpha modulation and zero implicit heap allocation.
+
+#### Scenario: Perspective quad rendering without affine seam distortion
+- **WHEN** `Canvas::BlitQuad` records a 4-vertex perspective-projected quad (produced by `ProjectQuad3D` with distinct positive `w` depths) sampling a checkerboard or striped `SurfaceView`
+- **THEN** `SoftwareRasterizer` interpolates `(u/w, v/w, 1/w)` per pixel so texture straight lines remain continuous across the quad diagonal with no affine swimming artifact
+
+#### Scenario: Common depth rescaling preserves perspective
+- **WHEN** all three accepted homogeneous depths of a triangle are multiplied by a common positive factor
+- **THEN** the triangle remains visible and perspective interpolation preserves its sampling and color modulation
+
+#### Scenario: Per-vertex color and alpha modulation for reflections and depth shading
+- **WHEN** `Canvas::BlitQuad` or `Canvas::BlitMesh` specifies differing per-vertex `MeshVertex::color` values (e.g., top alpha 120 fading to bottom alpha 0, or darkened RGB on receding edges)
+- **THEN** `SoftwareRasterizer` linearly interpolates vertex RGBA (perspective-corrected when `perspective_correct == true`), modulates each sampled texel by the interpolated color and command `opacity`, and blends using `cmd.blend_mode`, `dither`, and `alpha_mask`
+
+#### Scenario: Canvas 2D transform stack applies cleanly to mesh vertices
+- **WHEN** `Canvas::BlitMesh` or `Canvas::BlitQuad` is called while a non-identity `Canvas` 2D transform is active
+- **THEN** each vertex `(x, y)` is transformed by the active `Canvas` 2D transform before computing tight screen-space `bounds`, and if a `FrameArena` is bound the transformed vertices (and indices) are copied into `FrameArena`; if no `FrameArena` is bound while a non-identity `Canvas` transform is active, recording returns `false` without mutating the `DisplayList`
+
+#### Scenario: FrameArena rollback and capacity/validation rejection under `-fno-exceptions`
+- **WHEN** `Canvas::BlitMesh` is given invalid `src`, `vertex_count < 3`, `index_count < 3`, `index_count % 3 != 0`, out-of-range vertex index, non-finite coordinates, `w <= 0` (when `perspective_correct` is enabled), exhausted `FrameArena`, or duplicate/full `DisplayList`
+- **THEN** recording returns `false`, leaves `DisplayList` unchanged, and rolls back `FrameArena::UsedBytes()` to its pre-call value
+
+#### Scenario: Content hashing detects mesh geometry and vertex-color changes for DirtyTracker
+- **WHEN** two frames emit `kBlitMesh` commands with the same ID and source surface pointer, and any vertex position, `w`, `u`, `v`, vertex `color`, or triangle index changes
+- **THEN** `DrawCmdContentEquals` returns `false` via the command's stored 64-bit `mesh_hash` and `DirtyTracker` marks the union of old and new bounds dirty
+
+#### Scenario: Offscreen and scratch alias checks cover mesh vertex, index, and source buffers
+- **WHEN** `RenderToSurface` or `Compositor` receives a `kBlitMesh` command whose `src`, `vertices`, or `indices` byte ranges overlap `target`, `secondary`, or `EffectsScratch`
+- **THEN** rendering returns `RenderStatus::kInvalidConfig` before modifying pixels, with overflow-safe byte-span math
+
+#### Scenario: Strip-mode and full-frame pixel parity for `kBlitMesh`
+- **WHEN** a `DisplayList` containing `kBlitMesh` commands is rendered via `Compositor` in `kPartialStrip` mode (e.g., 16-row strips) and compared against `RenderToSurface` full-frame output
+- **THEN** pixel output matches bit-for-bit across strip boundaries, including the axis-aligned RGB565 bilinear quad fast path
+
+### Requirement: Declarative rounded backdrop blur (`kBackdropBlur`)
+Under `MCUI_RENDER_EFFECTS`, `mcui::render` SHALL provide `BackdropBlurParams`, `CmdType::kBackdropBlur`, and `Canvas::BackdropBlur` to record self-contained frosted-glass regions directly in `DrawCmd` without requiring `FrameArena` or opaque `user_data` pointers.
+
+#### Scenario: Declarative frosted glass without FrameArena
+- **WHEN** `Canvas::BackdropBlur` is called on a `Canvas` with `arena == nullptr` and valid `BackdropBlurParams` (`radius`, `corner_radius`, `tint`, `noise_amplitude`, `noise_seed`)
+- **THEN** `Canvas::BackdropBlur` records a `CmdType::kBackdropBlur` command directly into `DisplayList` and `Compositor` / `RenderToSurface` renders the blurred, tinted, noise-dithered backdrop using `EffectsPlan` padded tiling
+
+#### Scenario: Anti-aliased rounded-corner backdrop blur
+- **WHEN** `BackdropBlurParams::corner_radius > 0`
+- **THEN** pixels strictly outside the rounded rectangle of `cmd.bounds` preserve the unblurred underlying background verbatim, pixels strictly inside receive the full blurred+tinted+noised backdrop, and corner-edge pixels blend smoothly according to analytical rounded-rect coverage
+
+#### Scenario: Exact DirtyTracker value diffing and neighbor damage propagation for `kBackdropBlur`
+- **WHEN** consecutive frames emit `kBackdropBlur` with the same ID and bounds and change `radius`, `corner_radius`, `tint`, `noise_amplitude`, or `noise_seed` (even with `content_version == 0`)
+- **THEN** `DrawCmdContentEquals` returns `false` and `DirtyTracker` invalidates the affected area
+- **WHEN** a background command changes within `params.radius` pixels outside a `kBackdropBlur` region while the `kBackdropBlur` command itself is unchanged
+- **THEN** `DirtyTracker` propagates the expanded damage into the overlapping portion of the `kBackdropBlur` region so no stale blurred pixels remain
+
+#### Scenario: Scratch validation and strip-mode parity for `kBackdropBlur`
+- **WHEN** `EffectsScratch` is missing or too small for a visible `kBackdropBlur` tile
+- **THEN** `Compositor` / `RenderToSurface` returns `RenderStatus::kScratchExhausted` before mutating pixels
+- **WHEN** sufficient `EffectsScratch` is supplied in both `kPartialStrip` and `kDirectBuffer` modes (including with a round screen mask)
+- **THEN** `Compositor` produces bit-identical output to `RenderToSurface`
+
+### Requirement: Minimal build isolation and stack-frame compliance
+Enabling `kBlitMesh` and `kBackdropBlur` under `MCUI_RENDER_EFFECTS` SHALL preserve zero impact on `MCUI_RENDER_EFFECTS=OFF` builds, zero undefined heap symbols in `libmcui_render.a`, and the per-function stack-frame budget (<= 1024 B) across all `src/render/` translation units.
+
+#### Scenario: Release gates pass for both `headless` and `headless-all` matrices
+- **WHEN** `python3 tools/check_gates.py` runs after adding `kBlitMesh` and `kBackdropBlur`
+- **THEN** all 6 gates (`CMake build and CTest`, `Undefined heap symbols`, `C++ stack frames`, `L3 link-time GC and symbol hygiene`, `Python unit tests`, `Headless pixel verification`) report `PASS`
+
+### Requirement: Cover Flow flagship headless example (`l1_cover_flow`)
+The repository SHALL include an original MIT-licensed `examples/apps/l1_cover_flow/` example for `examples/platforms/headless`. The app SHALL demonstrate a light-mode 3D album carousel built with `BlitQuad` and `ProjectQuad3D` and a reversible Y-axis flip into a tracklist.
+
+#### Scenario: The carousel shows the tracklist after its open transition
+- **WHEN** the demo opens the centered album
+- **THEN** the center cover flips 180 degrees into a tall steel-blue-header tracklist while side covers part symmetrically. The carousel uses uniform procedural blue-gradient placeholder sleeves with a centered white beamed eighth-note, a shared projection, fading floor reflections, and baked 4-bit Inter Tight when available
+
+#### Scenario: Headless Cover Flow renders with zero pixel mismatches
+- **WHEN** `examples/platforms/headless` is built with `-DMCUI_EXAMPLE_APP=l1_cover_flow -DMCUI_EXAMPLE_FETCH_ASSETS=OFF` and run with `--width 480 --height 320 --strip-rows 16 --frames 180 --verify-pixels --save-png <path> --json <path>`
+- **THEN** the executable exits 0, reports `PIXEL_VERIFY: PASS` and `RESULT: PASS` with `pixel_mismatches == 0`, and writes a valid PNG image of the flipped tracklist state
