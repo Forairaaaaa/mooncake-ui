@@ -25,9 +25,9 @@ Related documentation:
 
 The core library has no OS or bus dependencies and outputs standard pixel formats including little-endian `kArgb8888`, `kRgb565`, `kRgb565Swapped`, and `kAlpha8`.
 
-* The repository ships three built-in backends: `backends/m5gfx/` (generic [LovyanGFX](https://github.com/lovyan03/LovyanGFX) / M5GFX adapter), `backends/headless/` (zero-dependency CLI simulation), and `backends/wasm/` (browser interactive workbench).
+* The repository ships CPU display adapters for `backends/m5gfx/` (generic [LovyanGFX](https://github.com/lovyan03/LovyanGFX) / M5GFX adapter), `backends/headless/` (zero-dependency CLI simulation), and `backends/wasm/` (browser interactive workbench). The opt-in `backends/gles/` renderer consumes the same `DisplayList` directly on OpenGL ES 3.0 or desktop OpenGL 3.3 Core.
 * On MCUs, `mooncake-ui` sits on top of existing display drivers such as LovyanGFX or M5GFX, or connects to a custom `IDisplayBackend` (for example, internal-SRAM dual-strip async DMA with TE synchronization) and optional 2D hardware acceleration via `IRasterizer::FinishSurface` or `SoftwareRasterizer::SetAccelerator(IBlitFillAccelerator*)`.
-* On Embedded Linux and SBCs such as Raspberry Pi, the `linux_drm` example host connects `IDisplayBackend` to DRM/KMS and translates evdev events into `InputEvent`. Its Linux-specific integration lives alongside the other example platforms. See [Build and run the Linux DRM/KMS host](../examples/platforms/linux_drm/README.md).
+* On Embedded Linux and SBCs such as Raspberry Pi, the `linux_drm` example host connects `IDisplayBackend` to DRM/KMS and translates evdev events into `InputEvent`. The `linux_drm_gles` host uses GBM and EGL to render directly to the display. On desktop, `sdl_gles` supports interactive windows and offscreen captures. Both GPU hosts run `l1_cover_flow`, the perspective mesh carousel. See the [example hosts](../examples/README.md).
 
 ### Pragmatic layered memory model
 
@@ -83,6 +83,7 @@ Dependencies are strictly one-way: **`mcui::kit` -> `mcui::core` -> `mcui::rende
 |      - backends/m5gfx/    : C++20 concepts M5GFX / LovyanGFX adapter  |
 |      - backends/headless/ : Zero-dep CLI (PNG + dirty overlay + JSON) |
 |      - backends/wasm/     : RGBA8888 + ChannelBus + browser workbench |
+|      - backends/gles/     : OpenGL ES 3.0 / GL 3.3 DisplayList replay |
 +-----------------------------------------------------------------------+
 ```
 
@@ -100,7 +101,7 @@ Dependencies are strictly one-way: **`mcui::kit` -> `mcui::core` -> `mcui::rende
 
 * Core rendering pipeline: four-format `Surface`/`SurfaceView` (`kRgb565`, `kRgb565Swapped`, premultiplied `kArgb8888`, `kAlpha8`), fixed-capacity `DisplayList` (with optional zero-heap O(1) open-addressing ID index and `StaticDisplayList<N>`), O(N) steady-frame and per-layer monotonic `DirtyTracker` (clipping automatic damage and order-change intersections to each command's visible `bounds ∩ clip`, plus lossless incremental delta-sector dirty tracking for same-geometry `kArc` sweep updates), three scheduling modes (`kDirectBuffer` with optional `M5GfxBackend` DMA staging for narrow dirty rects, `kPartialStrip` async dual-strip, `RenderToSurface`) plus O(1) `Compositor::RenderFrameSwap` Ping-Pong history swap, `IMaskSpanProvider` circular-display row masking, `IRasterizer::FinishSurface` synchronization, and `SoftwareRasterizer::SetAccelerator(IBlitFillAccelerator*)` fine-grained 2D hardware delegation.
 * Core drawing and convenience utilities: single-precision SDF anti-aliased primitives (including conservative solid-span and straight-edge fast paths for opaque and translucent RGB565 rounded rectangles, plus scanline radial solid-span and half-plane ray-clipped fast paths for thick and partial arcs), 1/4-bit `BitmapFont` and zero-heap multi-line `TextLayout`, UTF-8 boundary-safe truncation and optional `Canvas` `FrameArena*` text ownership (`Text` / `TextTtf` / `TextTtfN`), 1/4/8-bit `AlphaMaskAsset`, an 8-level `Matrix2D` transform stack (with pure integer translations applied to core primitives and `IgnoredTransformCount()` diagnostics for unsupported affine calls), atomic `BlitNineSlice`, core general-purpose `Alpha8` masking, plus `IAllocator`, `FrameArena`, `OwnedSurface`, `DrawIdGen`, and `ReadStream`.
-* 7 default-off optional extensions: `MCUI_RENDER_VECTOR` (bounded 8x sub-scanline vector engine and SVG 1.1), `MCUI_RENDER_EFFECTS` (extended blend modes, filters, and `CustomPixelPass`), `MCUI_RENDER_TTF` (runtime TTF with lazy per-glyph outline validation, RGB565 fast blending, LRU glyph cache, `TtfFont::PixelHeightForEm`, `TtfOverflowPolicy` defaulting to `kSkipGlyph`, and `SoftwareRasterizer::LastTtfDiag()` structured failure diagnostics), and four independent image codecs (`QOI`, `PNG`, `JPEG`, `GIF`, where `PNG` and `JPEG` support single-pass `ReadStream` decoding and zero-scratch `Probe*Header`).
+* 7 default-off optional extensions: `MCUI_RENDER_VECTOR` (bounded 8x sub-scanline vector engine and SVG 1.1), `MCUI_RENDER_EFFECTS` (extended blends, perspective-correct textured meshes, rounded backdrop blur, filters, and `CustomPixelPass`), `MCUI_RENDER_TTF` (runtime TTF with lazy per-glyph outline validation, RGB565 fast blending, LRU glyph cache, `TtfFont::PixelHeightForEm`, `TtfOverflowPolicy` defaulting to `kSkipGlyph`, and `SoftwareRasterizer::LastTtfDiag()` structured failure diagnostics), and four independent image codecs (`QOI`, `PNG`, `JPEG`, `GIF`, where `PNG` and `JPEG` support single-pass `ReadStream` decoding and zero-scratch `Probe*Header`).
 
 See [`docs/L1_ARCHITECTURE.md`](L1_ARCHITECTURE.md) for the full 6D pipeline, transform scope matrix, ABI sizes, and hardware benchmarks.
 
@@ -145,7 +146,7 @@ mooncake-ui/
 ├── include/mooncake_ui/          # Public headers: render/, core/, kit/
 ├── src/                          # Core implementations: render/, core/, kit/
 ├── third_party/                  # Permissive third-party kernels (stb/pngdec/jpegdec/animatedgif)
-├── backends/                     # Display & simulation backends: m5gfx/, headless/, wasm/
+├── backends/                     # Display & simulation backends: m5gfx/, headless/, wasm/, gles/
 ├── docker/                       # Unified ESP-IDF + PlatformIO Docker environment
 ├── tools/                        # check_gates / emsdk / dev_shell / flash_host / pio_build / asset_baker
 ├── examples/                     # Decoupled apps/ x platforms/ examples (common/ contract; desktop, web & board hosts)

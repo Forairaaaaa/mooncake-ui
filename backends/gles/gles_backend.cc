@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "gles_shaders.h"
+#include "mooncake_ui/render/font.h"
 #include "mooncake_ui/render/software_rasterizer.h"
 
 namespace mcui::backend {
@@ -50,13 +51,14 @@ struct SurfaceEntry {
   Texture texture;
   SurfaceView view{};
   uint32_t version = 0;
+  uint64_t content_hash = 0;
   uint64_t used = 0;
 };
 
 struct FallbackEntry {
   Texture texture;
   Texture coverage;
-  uint64_t key = 0;
+  std::vector<std::byte> key;
   uint64_t used = 0;
   bool has_coverage = false;
 };
@@ -66,6 +68,7 @@ struct Frame {
   Rect viewport{0, 0, target.width, target.height};
   GlesFrameStats stats{};
   GlUint program = 0;
+  bool multiply = false;
 };
 
 template <typename Cache>
@@ -111,21 +114,56 @@ class Fingerprint {
  public:
   template <typename T>
   void Add(T value) {
-    for (const std::byte byte : std::as_bytes(std::span{&value, 1})) {
-      hash_ = (hash_ ^ std::to_integer<uint8_t>(byte)) * 1099511628211ull;
+    AddBytes(&value, sizeof(value));
+  }
+
+  void AddBytes(const void* data, std::size_t size) {
+    for (auto byte : std::span(static_cast<const uint8_t*>(data), size)) {
+      hash_ = (hash_ ^ byte) * 1099511628211ull;
     }
   }
 
+  uint64_t value() const { return hash_; }
+
+ private:
+  uint64_t hash_ = 14695981039346656037ull;
+};
+
+uint64_t SurfaceContentHash(SurfaceView view) {
+  Fingerprint hash;
+  const auto* row = static_cast<const uint8_t*>(view.data);
+  const auto row_bytes = static_cast<std::size_t>(view.width) * BytesPerPixel(view.format);
+  for (int y = 0; y < view.height; ++y) {
+    hash.AddBytes(row + static_cast<std::size_t>(y) * view.stride_bytes, row_bytes);
+  }
+  return hash.value();
+}
+
+class RasterKey {
+ public:
+  explicit RasterKey(std::vector<std::byte>& bytes) : bytes_(bytes) { bytes_.clear(); }
+
+  template <typename T>
+  void Add(T value) {
+    AddBytes(std::as_bytes(std::span{&value, 1}));
+  }
+
+  void AddBytes(std::span<const std::byte> data) {
+    if (data.empty()) return;
+    const auto offset = bytes_.size();
+    bytes_.resize(offset + data.size());
+    std::memcpy(bytes_.data() + offset, data.data(), data.size());
+  }
+
   void AddRect(Rect rect) {
-    Add(rect.x);
-    Add(rect.y);
+    AddPoint({rect.x, rect.y});
     Add(rect.width);
     Add(rect.height);
   }
 
-  void AddPoint(Point p) {
-    Add(p.x);
-    Add(p.y);
+  void AddPoint(Point point) {
+    Add(point.x);
+    Add(point.y);
   }
 
   void AddColor(Color color) {
@@ -135,11 +173,55 @@ class Fingerprint {
     Add(color.a);
   }
 
-  uint64_t value() const { return hash_; }
-
  private:
-  uint64_t hash_ = 14695981039346656037ull;
+  std::vector<std::byte>& bytes_;
 };
+
+void AddBitmapFontForText(RasterKey& key, const BitmapFont* font, const char* text,
+                          std::size_t length) {
+  key.Add(font);
+  if (font == nullptr) return;
+
+  key.Add(font->line_height);
+  key.Add(font->baseline);
+  key.Add(font->bpp);
+  key.Add(font->glyphs);
+  key.Add(font->glyph_count);
+  key.Add(font->bitmap_data);
+  key.Add(font->bitmap_size);
+  Fingerprint glyphs;
+  Fingerprint bitmap;
+  if (text != nullptr && font->glyphs != nullptr && font->glyph_count > 0) {
+    const bool valid_bpp = font->bpp == FontBpp::k1Bit || font->bpp == FontBpp::k4Bit;
+    for (std::size_t cursor = 0; cursor < length && text[cursor] != '\0';) {
+      const uint32_t cp = DecodeUtf8Next(text, length, cursor);
+      const Glyph* glyph = font->FindGlyph(cp);
+      if (glyph == nullptr && cp != '?') {
+        glyph = font->FindGlyph('?');
+      }
+      glyphs.Add(glyph != nullptr);
+      if (glyph == nullptr) continue;
+      glyphs.Add(glyph->codepoint);
+      glyphs.Add(glyph->width);
+      glyphs.Add(glyph->height);
+      glyphs.Add(glyph->x_offset);
+      glyphs.Add(glyph->y_offset);
+      glyphs.Add(glyph->x_advance);
+      glyphs.Add(glyph->bitmap_offset);
+      if (valid_bpp && font->bitmap_data != nullptr && glyph->width > 0 && glyph->height > 0 &&
+          glyph->bitmap_offset <= font->bitmap_size) {
+        const std::size_t row_bytes =
+            font->bpp == FontBpp::k1Bit ? (glyph->width + 7) / 8 : (glyph->width + 1) / 2;
+        const std::size_t bytes = row_bytes * glyph->height;
+        if (bytes <= font->bitmap_size - glyph->bitmap_offset) {
+          bitmap.AddBytes(font->bitmap_data + glyph->bitmap_offset, bytes);
+        }
+      }
+    }
+  }
+  key.Add(glyphs.value());
+  key.Add(bitmap.value());
+}
 
 using PackedMask = decltype(DrawCmd::payload.alpha_mask);
 
@@ -201,8 +283,8 @@ bool ValidPaint(const Paint& paint) {
 }
 #endif
 
-uint64_t FallbackKey(const DrawCmd& cmd, Rect clip) {
-  Fingerprint key;
+void BuildFallbackKey(const DrawCmd& cmd, Rect clip, std::vector<std::byte>& bytes) {
+  RasterKey key(bytes);
   key.Add(cmd.type);
   key.Add(cmd.content_version);
   key.Add(cmd.blend_mode);
@@ -210,6 +292,7 @@ uint64_t FallbackKey(const DrawCmd& cmd, Rect clip) {
   key.AddRect(cmd.bounds);
   key.AddRect(clip);
   key.Add(cmd.alpha_mask_hash);
+  key.Add(cmd.alpha_mask != nullptr);
   if (cmd.alpha_mask != nullptr) {
     const auto& mask = *cmd.alpha_mask;
     key.Add(mask.mask.data);
@@ -218,24 +301,23 @@ uint64_t FallbackKey(const DrawCmd& cmd, Rect clip) {
     key.Add(mask.mask.stride_bytes);
     key.Add(mask.mask.format);
     key.Add(mask.version);
+    if (mask.version == 0) key.Add(SurfaceContentHash(mask.mask));
     key.AddPoint(mask.origin);
   }
   switch (cmd.type) {
     case CmdType::kText: {
       const auto& text = cmd.payload.text;
       key.AddPoint(text.origin);
-      key.Add(text.font);
+      const char* data = text.is_external ? text.external.ptr : text.text;
+      const std::size_t length =
+          text.is_external ? text.external.len
+                           : std::min<std::size_t>(text.text_len, sizeof(text.text));
+      AddBitmapFontForText(key, text.font, data, length);
       key.Add(text.scale);
       key.Add(text.is_external);
-      if (text.is_external) {
-        key.Add(text.external.len);
-        key.Add(text.external.hash_lo);
-        key.Add(text.external.hash_hi);
-      } else {
-        key.Add(text.text_len);
-        for (std::size_t i = 0; i < std::min<std::size_t>(text.text_len, sizeof(text.text)); ++i) {
-          key.Add(text.text[i]);
-        }
+      key.Add(length);
+      if (data != nullptr) {
+        key.AddBytes(std::as_bytes(std::span(data, length)));
       }
       break;
     }
@@ -248,15 +330,39 @@ uint64_t FallbackKey(const DrawCmd& cmd, Rect clip) {
       key.AddPoint(mask.dst);
       key.Add(mask.bpp);
       const int row_bytes = PackedMaskRowBytes(mask);
-      const int trailing_bits = (mask.src_w * mask.bpp) % 8;
-      const auto last_byte_mask = static_cast<uint8_t>(0xffu << ((8 - trailing_bits) % 8));
-      for (int y = 0; y < mask.src_h; ++y) {
-        const auto* row = mask.mask_data + static_cast<std::size_t>(y) * mask.src_stride_bytes;
-        for (int x = 0; x < row_bytes - 1; ++x) {
-          key.Add(row[x]);
+      Fingerprint visible_mask;
+      if (row_bytes > 0) {
+        const Rect mask_rect{mask.dst.x, mask.dst.y, mask.src_w, mask.src_h};
+        const Rect visible = mask_rect.Intersect(clip);
+        if (!visible.Empty()) {
+          const int x0 = visible.x - mask.dst.x;
+          const int x1 = x0 + visible.width;
+          const int y0 = visible.y - mask.dst.y;
+          const int y1 = y0 + visible.height;
+          const int first_bit = x0 * mask.bpp;
+          const int last_bit = x1 * mask.bpp;
+          const int first_byte = first_bit / 8;
+          const int last_byte = (last_bit - 1) / 8;
+          const auto head_mask = static_cast<uint8_t>(0xffu >> (first_bit % 8));
+          const int tail_bits = last_bit % 8;
+          const auto tail_mask = static_cast<uint8_t>(0xffu << ((8 - tail_bits) % 8));
+          for (int y = y0; y < y1; ++y) {
+            const auto* row =
+                mask.mask_data + static_cast<std::size_t>(y) * mask.src_stride_bytes;
+            if (first_byte == last_byte) {
+              visible_mask.Add(static_cast<uint8_t>(row[first_byte] & head_mask & tail_mask));
+            } else {
+              visible_mask.Add(static_cast<uint8_t>(row[first_byte] & head_mask));
+              if (last_byte > first_byte + 1) {
+                visible_mask.AddBytes(row + first_byte + 1,
+                                      static_cast<std::size_t>(last_byte - first_byte - 1));
+              }
+              visible_mask.Add(static_cast<uint8_t>(row[last_byte] & tail_mask));
+            }
+          }
         }
-        key.Add(static_cast<uint8_t>(row[row_bytes - 1] & last_byte_mask));
       }
+      key.Add(visible_mask.value());
       break;
     }
 #if MCUI_RENDER_TTF
@@ -310,7 +416,6 @@ uint64_t FallbackKey(const DrawCmd& cmd, Rect clip) {
     default:
       break;
   }
-  return key.value();
 }
 
 void UnpackRgba(SurfaceView source, std::vector<uint8_t>& output) {
@@ -367,6 +472,7 @@ struct GlesRenderer::State {
   uint64_t use_counter = 0;
   std::deque<SurfaceEntry> surface_cache;
   std::vector<FallbackEntry> fallback_cache;
+  std::vector<std::byte> fallback_key;
   SurfaceEntry transient_source;
   SurfaceEntry transient_mask;
   FallbackEntry transient_fallback;
@@ -535,11 +641,12 @@ struct GlesRenderer::State {
     if (!FitsTexture(view.width, view.height)) {
       return nullptr;
     }
+    const uint64_t content_hash = version == 0 ? SurfaceContentHash(view) : 0;
     SurfaceEntry* entry = nullptr;
     for (auto& candidate : surface_cache) {
       if (candidate.texture.id != 0 && EqualSurface(candidate.view, view)) {
         entry = &candidate;
-        if (entry->version == version) {
+        if (entry->version == version && entry->content_hash == content_hash) {
           ++frame.stats.texture_cache_hits;
           entry->used = ++use_counter;
           return &entry->texture;
@@ -569,6 +676,7 @@ struct GlesRenderer::State {
     }
     entry->view = view;
     entry->version = version;
+    entry->content_hash = content_hash;
     entry->used = ++use_counter;
     ++frame.stats.texture_uploads;
     return &entry->texture;
@@ -617,6 +725,17 @@ struct GlesRenderer::State {
     return true;
   }
 
+  void MultiplyUniforms(const Program& program, Frame& frame) {
+    const auto& u = program.uniforms;
+    gl.Uniform1i(u[kMultiplyBlend], frame.multiply);
+    gl.Uniform1i(u[kDestinationTex], 3);
+#if MCUI_RENDER_EFFECTS
+    BindTexture(frame.multiply ? next_scene.texture : empty_texture, kTexture0 + 3, kNearest);
+#else
+    BindTexture(empty_texture, kTexture0 + 3, kNearest);
+#endif
+  }
+
   void Blend(BlendMode mode) {
     GlEnum source = kOne;
     GlEnum dest = kOneMinusSrcAlpha;
@@ -636,8 +755,8 @@ struct GlesRenderer::State {
         dest = kOneMinusSrcColor;
         break;
       case BlendMode::kMultiply:
-        source = kDstColor;
-        break;
+        gl.Disable(kBlend);
+        return;
       case BlendMode::kDstIn:
         source = alpha_source = kZero;
         dest = alpha_dest = kSrcAlpha;
@@ -676,6 +795,7 @@ struct GlesRenderer::State {
     gl.Uniform1i(u[kClearZeroMask],
                  cmd.alpha_mask != nullptr &&
                      (cmd.blend_mode == BlendMode::kSrc || KeepsZeroSource(cmd.blend_mode)));
+    MultiplyUniforms(program, frame);
     ColorUniform(u[kColor], cmd.color);
     switch (cmd.type) {
       case CmdType::kFillRect:
@@ -738,6 +858,7 @@ struct GlesRenderer::State {
     gl.Uniform1f(u[kOpacity], opacity * kByteScale);
     gl.Uniform1i(u[kEdgeMode], edge == EdgeMode::kClamp ? 0 : (linear ? 2 : 1));
     gl.Uniform1i(u[kKeepZero], keep_zero);
+    MultiplyUniforms(program, frame);
     gl.Uniform2f(u[kTexelSize], 1.0f / texture.width, 1.0f / texture.height);
     Draw(geometry, indices);
   }
@@ -770,15 +891,19 @@ struct GlesRenderer::State {
       return true;
     }
     const bool keep_zero = KeepsZeroSource(cmd.blend_mode) && edge == EdgeMode::kTransparent;
+    const bool clear_mask = cmd.alpha_mask != nullptr &&
+                            (cmd.blend_mode == BlendMode::kSrc || KeepsZeroSource(cmd.blend_mode));
+    const bool draw_bounds = keep_zero || clear_mask;
     const bool expanded = sample == SampleMode::kBilinear && edge == EdgeMode::kTransparent;
     const float pad = expanded ? 0.5f : 0.0f;
-    auto quad = keep_zero ? Quad(clip) : Quad(-pad, -pad, source.width + pad, source.height + pad);
+    auto quad = draw_bounds ? Quad(clip)
+                            : Quad(-pad, -pad, source.width + pad, source.height + pad);
     for (auto& v : quad) {
       if (source.format == PixelFormat::kAlpha8) v.color = cmd.color;
-      const PointF uv = keep_zero ? inverse.TransformPoint({v.x, v.y}) : PointF{v.x, v.y};
+      const PointF uv = draw_bounds ? inverse.TransformPoint({v.x, v.y}) : PointF{v.x, v.y};
       v.u = uv.x / source.width;
       v.v = uv.y / source.height;
-      if (!keep_zero) {
+      if (!draw_bounds) {
         const PointF screen = transform.TransformPoint({v.x, v.y});
         v.x = screen.x;
         v.y = screen.y;
@@ -788,6 +913,9 @@ struct GlesRenderer::State {
     if (texture == nullptr || !BindBlitMask(frame, cmd, *texture)) {
       return false;
     }
+    const auto& u = programs[kBlit].uniforms;
+    gl.Uniform1i(u[kClearZeroMask], clear_mask);
+    gl.Uniform1i(u[kTestClampBounds], draw_bounds && edge == EdgeMode::kClamp);
     Blit(frame, *texture, sample, edge, opacity, keep_zero, quad);
     ++frame.stats.native_draw_calls;
     return true;
@@ -806,20 +934,50 @@ struct GlesRenderer::State {
       return true;
     }
 
+    float w_scale = 1.0f;
+    if (mesh.perspective_correct) {
+      w_scale = 0.0f;
+      for (uint16_t index : indices) {
+        const float w = mesh.vertices[index].w;
+        if (!std::isfinite(w) || w <= 1e-6f) {
+          return true;
+        }
+        w_scale = std::max(w_scale, w);
+      }
+    }
+
     vertices.clear();
     vertices.reserve(mesh.vertex_count);
     for (const auto& v : std::span(mesh.vertices, mesh.vertex_count)) {
-      // DisplayList mesh UVs are in texels; the sampler uses normalized coordinates.
-      vertices.push_back({v.x, v.y, mesh.perspective_correct ? v.w : 1.0f, v.u / mesh.src.width,
-                          v.v / mesh.src.height, v.color});
+      // DisplayList mesh UVs are in texels; normalize positive w to keep clip coordinates finite.
+      const float w = mesh.perspective_correct ? (v.w / w_scale) : 1.0f;
+      vertices.push_back({v.x, v.y, w, v.u / mesh.src.width, v.v / mesh.src.height, v.color});
     }
     Texture* texture = Source(frame, mesh.src, cmd.content_version);
     if (texture == nullptr || !BindBlitMask(frame, cmd, *texture)) {
       return false;
     }
-    Blit(frame, *texture, mesh.sample_mode, mesh.edge_mode, mesh.opacity,
-         KeepsZeroSource(cmd.blend_mode), vertices, indices);
-    ++frame.stats.native_draw_calls;
+    const auto& u = programs[kBlit].uniforms;
+    gl.Uniform1i(u[kClearZeroMask],
+                 cmd.alpha_mask != nullptr &&
+                     (cmd.blend_mode == BlendMode::kSrc || KeepsZeroSource(cmd.blend_mode)));
+    gl.Uniform1i(u[kTestClampBounds], false);
+    const bool keep_zero = KeepsZeroSource(cmd.blend_mode);
+    if (frame.multiply) {
+      for (std::size_t i = 0; i < indices.size(); i += 3) {
+        if (i != 0 && !SnapshotDestination(frame)) return false;
+        const std::array triangle{vertices[indices[i]], vertices[indices[i + 1]],
+                                  vertices[indices[i + 2]]};
+        const std::array<uint16_t, 3> order{0, 1, 2};
+        Blit(frame, *texture, mesh.sample_mode, mesh.edge_mode, mesh.opacity,
+             keep_zero, triangle, order);
+        ++frame.stats.native_draw_calls;
+      }
+    } else {
+      Blit(frame, *texture, mesh.sample_mode, mesh.edge_mode, mesh.opacity,
+           keep_zero, vertices, indices);
+      ++frame.stats.native_draw_calls;
+    }
     return true;
   }
 #endif
@@ -975,9 +1133,9 @@ struct GlesRenderer::State {
     if (!FitsTexture(clip.width, clip.height)) {
       return false;
     }
-    const auto key = FallbackKey(cmd, clip);
+    BuildFallbackKey(cmd, clip, fallback_key);
     auto it = std::find_if(fallback_cache.begin(), fallback_cache.end(), [&](const auto& entry) {
-      return entry.texture.id != 0 && entry.key == key;
+      return entry.texture.id != 0 && entry.key == fallback_key;
     });
     FallbackEntry* entry = nullptr;
     if (it != fallback_cache.end()) {
@@ -998,10 +1156,13 @@ struct GlesRenderer::State {
         DestroyFallback(*entry);
         return false;
       }
-      entry->key = key;
+      entry->key = fallback_key;
     }
     entry->used = ++use_counter;
-    Mask(frame, Use(frame, kBlit), nullptr);
+    const auto& program = Use(frame, kBlit);
+    Mask(frame, program, nullptr);
+    gl.Uniform1i(program.uniforms[kClearZeroMask], false);
+    gl.Uniform1i(program.uniforms[kTestClampBounds], false);
     Blit(frame, entry->texture, SampleMode::kNearest, EdgeMode::kClamp, 255, false, Quad(clip), {},
          entry->has_coverage ? &entry->coverage : nullptr);
     ++frame.stats.fallback_draw_calls;
@@ -1049,11 +1210,22 @@ struct GlesRenderer::State {
     gl.BlitFramebuffer(0, 0, width, height, 0, 0, width, height, kColorBufferBit, kNearest);
   }
 
+  bool SnapshotDestination(Frame& frame) {
+    if (!EnsureBuffer(next_scene, frame.target.width, frame.target.height)) return false;
+    gl.Disable(kScissorTest);
+    CopyFramebuffer(scene.framebuffer, next_scene.framebuffer, frame.target.width,
+                    frame.target.height);
+    gl.BindFramebuffer(kFramebuffer, scene.framebuffer);
+    gl.Enable(kScissorTest);
+    return true;
+  }
+
   std::size_t BlurLevelCount(const Frame& frame, uint16_t radius) const {
     const auto max_axis = static_cast<unsigned>(std::max(frame.target.width, frame.target.height));
+    const int radius_bits = static_cast<int>(std::bit_width(static_cast<unsigned>(radius)));
+    const int axis_bits = static_cast<int>(std::bit_width(max_axis - 1));
     return static_cast<std::size_t>(std::min(
-        {std::max(1, std::bit_width(static_cast<unsigned>(radius)) - 2),
-         std::max(1, std::bit_width(max_axis - 1)), static_cast<int>(config.max_blur_levels)}));
+        {std::max(1, radius_bits - 2), std::max(1, axis_bits), int{config.max_blur_levels}}));
   }
 
   void BlurPass(Frame& frame, ProgramKind kind, Texture& input, RenderBuffer& output,
@@ -1124,7 +1296,7 @@ struct GlesRenderer::State {
     ColorUniform(u[kColor], params.tint);
     const float radius = std::clamp(params.corner_radius * 1.0f, 0.0f,
                                     std::min(cmd.bounds.width, cmd.bounds.height) * 0.5f);
-    gl.Uniform4f(u[kParams], radius, params.noise_amplitude * kByteScale, 0, 0);
+    gl.Uniform4f(u[kParams], radius, params.noise_amplitude, 0, 0);
     gl.Uniform1i(u[kSeed], std::bit_cast<int32_t>(params.noise_seed));
     Draw(Quad(clip));
     std::swap(scene, next_scene);
@@ -1134,6 +1306,10 @@ struct GlesRenderer::State {
 #endif
 
   bool Replay(Frame& frame, const DrawCmd& cmd, Rect clip) {
+#if MCUI_RENDER_EFFECTS
+    frame.multiply = cmd.blend_mode == BlendMode::kMultiply && cmd.type != CmdType::kBackdropBlur;
+    if (frame.multiply && !SnapshotDestination(frame)) return false;
+#endif
     Scissor(frame, clip);
     Blend(cmd.blend_mode);
     switch (cmd.type) {
@@ -1169,7 +1345,7 @@ struct GlesRenderer::State {
 
   void StartFrame() {
     DrainErrors();
-    for (GlUint unit = 0; unit < 3; ++unit) {
+    for (GlUint unit = 0; unit < 4; ++unit) {
       gl.BindSampler(unit, 0);
     }
     gl.Disable(kScissorTest);
@@ -1178,8 +1354,14 @@ struct GlesRenderer::State {
     gl.Disable(kCullFace);
     gl.Disable(kDither);
     gl.Disable(kRasterizerDiscard);
+    gl.Disable(kSampleAlphaToCoverage);
+    gl.Disable(kSampleCoverage);
     if (config.profile == GlProfile::kGl330Core) {
       gl.Disable(kFramebufferSrgb);
+      gl.Disable(kColorLogicOp);
+      gl.Disable(kSampleMask);
+      gl.Disable(kPrimitiveRestart);
+      gl.PolygonMode(kFrontAndBack, kPolygonFill);
     }
     gl.ColorMask(1, 1, 1, 1);
     gl.BlendEquationSeparate(kFuncAdd, kFuncAdd);
@@ -1205,8 +1387,14 @@ struct GlesRenderer::State {
         std::snprintf(error, capacity, "kCustomPass is unsupported without GPU readback");
         return {.status = RenderStatus::kInvalidConfig};
       }
-      uses_scene |= cmd.type == CmdType::kBackdropBlur &&
-                    !frame.viewport.Intersect(cmd.bounds).Intersect(cmd.clip).Empty();
+#endif
+      layers[cmd.z_layer] = true;
+      if (cmd.alpha_mask != nullptr && !cmd.alpha_mask->Valid()) continue;
+#if MCUI_RENDER_EFFECTS
+      const bool needs_scene =
+          cmd.type == CmdType::kBackdropBlur || cmd.blend_mode == BlendMode::kMultiply;
+      const Rect clip = frame.viewport.Intersect(cmd.bounds).Intersect(cmd.clip);
+      uses_scene |= needs_scene && !clip.Empty();
 #endif
 #if MCUI_RENDER_VECTOR
       if (cmd.type == CmdType::kFillPath || cmd.type == CmdType::kStrokePath) {
@@ -1221,15 +1409,11 @@ struct GlesRenderer::State {
         std::snprintf(error, capacity, "Invalid GLES packed alpha mask for command %u", cmd.id);
         return {.status = RenderStatus::kInvalidConfig};
       }
-      layers[cmd.z_layer] = true;
     }
 
-    StartFrame();
     if (empty_texture.id == 0) {
       constexpr std::array<uint8_t, 4> kZeroPixel{};
       if (!StoreTexture(empty_texture, 1, 1, kZeroPixel.data())) {
-        gl.BindVertexArray(0);
-        gl.BindBuffer(kArrayBuffer, 0);
         std::snprintf(error, capacity, "Could not allocate GLES placeholder texture");
         return {.status = RenderStatus::kInvalidConfig};
       }
@@ -1239,8 +1423,6 @@ struct GlesRenderer::State {
     if (uses_scene) {
       if (!EnsureBuffer(scene, target.width, target.height)) {
         std::snprintf(error, capacity, "Could not allocate GLES scene framebuffer");
-        gl.BindFramebuffer(kFramebuffer, target.framebuffer);
-        gl.BindVertexArray(0);
         return {.status = RenderStatus::kInvalidConfig};
       }
       if (!target.clear) {
@@ -1271,7 +1453,8 @@ struct GlesRenderer::State {
         }
         ++frame.stats.commands_processed;
         const Rect clip = frame.viewport.Intersect(cmd.bounds).Intersect(cmd.clip);
-        if (!clip.Empty() && !Replay(frame, cmd, clip)) {
+        if (clip.Empty() || (cmd.alpha_mask != nullptr && !cmd.alpha_mask->Valid())) continue;
+        if (!Replay(frame, cmd, clip)) {
           if (frame.stats.status == RenderStatus::kOk) {
             frame.stats.status = RenderStatus::kInvalidConfig;
           }
@@ -1283,27 +1466,32 @@ struct GlesRenderer::State {
       }
     }
 
-    gl.Disable(kScissorTest);
-    gl.Disable(kBlend);
-    gl.BindFramebuffer(kFramebuffer, target.framebuffer);
 #if MCUI_RENDER_EFFECTS
     if (uses_scene && frame.stats.status == RenderStatus::kOk) {
+      gl.Disable(kScissorTest);
+      gl.Disable(kBlend);
+      gl.BindFramebuffer(kFramebuffer, target.framebuffer);
       gl.Viewport(0, 0, target.width, target.height);
       BindTexture(scene.texture, kTexture0, kNearest);
       gl.Uniform1i(Use(frame, kCopy).uniforms[kTex], 0);
       gl.DrawArrays(kTriangles, 0, 3);
     }
 #endif
+    return frame.stats;
+  }
+
+  void EndFrame(const GlesFrameTarget& target) {
+    gl.Disable(kScissorTest);
+    gl.Disable(kBlend);
+    gl.BindFramebuffer(kFramebuffer, target.framebuffer);
+    gl.Viewport(0, 0, target.width, target.height);
     gl.BindVertexArray(0);
     gl.BindBuffer(kArrayBuffer, 0);
     gl.UseProgram(0);
-    gl.ActiveTexture(kTexture0);
-    const GlEnum gl_error = DrainErrors();
-    if (gl_error != kNoError && frame.stats.status == RenderStatus::kOk) {
-      std::snprintf(error, capacity, "GLES frame failed with GL error 0x%x", gl_error);
-      frame.stats.status = RenderStatus::kInvalidConfig;
+    for (GlEnum unit = kTexture0 + 4; unit > kTexture0;) {
+      gl.ActiveTexture(--unit);
+      gl.BindTexture(kTexture2D, 0);
     }
-    return frame.stats;
   }
 };
 
@@ -1315,6 +1503,7 @@ RenderStatus GlesRenderer::Init(const GlApi& api, const GlesConfig& config) {
   Shutdown();
   if (!api.Complete() ||
       (config.profile != GlProfile::kGles300 && config.profile != GlProfile::kGl330Core) ||
+      (config.profile == GlProfile::kGl330Core && api.PolygonMode == nullptr) ||
       config.max_blur_levels == 0) {
     std::snprintf(error_, sizeof(error_), "Incomplete GL API or invalid GLES configuration");
     return RenderStatus::kInvalidConfig;
@@ -1347,7 +1536,15 @@ GlesFrameStats GlesRenderer::RenderDisplayList(const DisplayList& list,
     std::snprintf(error_, sizeof(error_), "GLES is uninitialized or the target size is invalid");
     return {.status = RenderStatus::kInvalidConfig};
   }
-  return state_->Render(list, target, error_, sizeof(error_));
+  state_->StartFrame();
+  auto stats = state_->Render(list, target, error_, sizeof(error_));
+  state_->EndFrame(target);
+  const GlEnum gl_error = state_->DrainErrors();
+  if (gl_error != kNoError && stats.status == RenderStatus::kOk) {
+    std::snprintf(error_, sizeof(error_), "GLES frame failed with GL error 0x%x", gl_error);
+    stats.status = RenderStatus::kInvalidConfig;
+  }
+  return stats;
 }
 
 const char* GlesRenderer::LastError() const { return error_; }

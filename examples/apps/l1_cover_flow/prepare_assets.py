@@ -90,13 +90,17 @@ def font_sources(args):
         try:
             download(f"{FONT_SOURCE}/fonts/ttf/{bold.name}", bold, timeout=5)
             download(f"{FONT_SOURCE}/fonts/ttf/{medium.name}", medium, timeout=5)
-            download(f"{FONT_SOURCE}/OFL.txt", license_file, timeout=5)
         except (HTTPException, OSError):
             print("Cover Flow font download unavailable, checking local fonts")
 
-    if bold.is_file() and medium.is_file():
-        license_text = license_file.read_text(encoding="utf-8") if license_file.is_file() else ""
-        yield ((bold, 0), (medium, 0)), license_text
+    if not args.offline and (bold.is_file() or medium.is_file()) and not license_file.is_file():
+        try:
+            download(f"{FONT_SOURCE}/OFL.txt", license_file, timeout=5)
+        except (HTTPException, OSError):
+            print("Cover Flow font license download unavailable")
+
+    if bold.is_file() and medium.is_file() and license_file.is_file():
+        yield ((bold, 0), (medium, 0)), license_file.read_text(encoding="utf-8")
 
     for sys_bold, index, normal in SYSTEM_FAMILIES:
         regular = Path(normal)
@@ -104,10 +108,9 @@ def font_sources(args):
             title = (Path(sys_bold), index) if Path(sys_bold).is_file() else (regular, 0)
             yield (title, (regular, 0)), ""
 
-    if bold.is_file() or medium.is_file():
+    if (bold.is_file() or medium.is_file()) and license_file.is_file():
         font = bold if bold.is_file() else medium
-        license_text = license_file.read_text(encoding="utf-8") if license_file.is_file() else ""
-        yield ((font, 0), (font, 0)), license_text
+        yield ((font, 0), (font, 0)), license_file.read_text(encoding="utf-8")
 
 
 def bake_fonts(args):

@@ -87,6 +87,7 @@ bool LoadGlApi(GlProcLoader loader, void* user_data, GlApi& out_api) {
     return false;
   }
   api.ReadPixels = reinterpret_cast<decltype(api.ReadPixels)>(loader("glReadPixels", user_data));
+  api.PolygonMode = reinterpret_cast<decltype(api.PolygonMode)>(loader("glPolygonMode", user_data));
   out_api = api;
   return true;
 }

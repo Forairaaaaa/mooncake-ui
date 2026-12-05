@@ -9,6 +9,7 @@
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <dlfcn.h>
 #include <drm_fourcc.h>
 #include <fcntl.h>
 #include <gbm.h>
@@ -338,7 +339,10 @@ int16_t DrmEglDisplay::width() const { return state_ ? state_->mode.hdisplay : 0
 int16_t DrmEglDisplay::height() const { return state_ ? state_->mode.vdisplay : 0; }
 
 void* DrmEglDisplay::LoadProc(const char* name, void*) {
-  return reinterpret_cast<void*>(eglGetProcAddress(name));
+  if (const auto proc = eglGetProcAddress(name)) {
+    return reinterpret_cast<void*>(proc);
+  }
+  return dlsym(RTLD_DEFAULT, name);
 }
 
 }

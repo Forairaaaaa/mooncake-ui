@@ -1315,6 +1315,63 @@ bool Rgb565BilinearQuadMatchesBlitTransform() {
   return true;
 }
 
+bool Rgb565QuadKeepsSamplingAnchorAcrossStrips() {
+  constexpr Rect kScreen{0, 0, 1, 35};
+  constexpr int16_t kStripRows = 16;
+  uint16_t texels[17]{};
+  for (std::size_t i = 1; i < std::size(texels); i += 2) texels[i] = 0x07e0;
+  constexpr MeshVertex kQuad[] = {{0, 0}, {1, 0, 1, 1},
+                                  {1, 35, 1, 1, 17}, {0, 35, 1, 0, 17}};
+  DrawCmd command, history;
+  DisplayList list(&command, 1);
+  Canvas canvas(list, kScreen);
+  CHECK(canvas.BlitQuad(1, SurfaceView::FromRgb565(texels, 1, 17, 1), kQuad));
+
+  SoftwareRasterizer rasterizer;
+  uint16_t reference[kScreen.height]{};
+  CHECK(RenderToSurface(rasterizer, {reference, 1, kScreen.height, 1}, list) ==
+        RenderStatus::kOk);
+  CHECK(reference[3] != reference[0]);
+  mcui::backend::HeadlessBackend backend({.width = 1, .height = kScreen.height});
+  uint16_t strips[2][kStripRows]{};
+  Compositor compositor(backend, rasterizer,
+                        {.mode = RenderMode::kPartialStrip,
+                         .primary_surface = {strips[0], 1, kStripRows, 1},
+                         .secondary_surface = {strips[1], 1, kStripRows, 1},
+                         .prev_cmd_storage = &history, .prev_cmd_capacity = 1});
+  CHECK(compositor.RenderFrame(list).status == RenderStatus::kOk);
+  CHECK(std::equal(std::begin(reference), std::end(reference), backend.Framebuffer()));
+  return true;
+}
+
+bool MeshIsInvariantUnderHomogeneousRescaling() {
+  constexpr Rect kScreen{0, 0, 5, 5};
+  constexpr uint32_t kTexels[] = {0xffff0000, 0xff0000ff};
+  constexpr uint16_t kIndices[] = {0, 1, 2};
+  MeshVertex vertices[] = {{0, 0}, {5, 0, 1, 2}, {0, 5}};
+  const auto source = SurfaceView::FromArgb8888(kTexels, 2, 1, 2);
+  DrawCmd command;
+  DisplayList list(&command, 1);
+  Canvas canvas(list, kScreen);
+  SoftwareRasterizer rasterizer;
+  uint32_t reference[kScreen.Area()]{}, scaled[kScreen.Area()]{};
+  const auto render = [&](uint32_t* pixels) {
+    list.Clear();
+    return canvas.BlitMesh(1, source, {vertices, kIndices, 3, 3}) &&
+           RenderToSurface(rasterizer, Surface::FromArgb8888(pixels, 5, 5, 5), list) ==
+               RenderStatus::kOk;
+  };
+  for (const float depth : {1.0f, 2.0f}) {
+    vertices[0].w = vertices[2].w = 1;
+    vertices[1].w = depth;
+    CHECK(render(reference) && reference[0] != 0 && reference[0] != reference[3]);
+    for (auto& vertex : vertices) vertex.w *= 2e8f;
+    CHECK(render(scaled));
+    CHECK(std::equal(std::begin(reference), std::end(reference), scaled));
+  }
+  return true;
+}
+
 bool MeshSamplingHonorsEdgesAndAlphaMask() {
   constexpr Rect kScreen{0, 0, 4, 4};
   constexpr MeshVertex kTriangle[] = {{.u = -0.25f, .v = 0.5f},
@@ -1666,6 +1723,28 @@ bool MeshAndBackdropMatchAcrossStripsAndNeighborDamage() {
   return true;
 }
 
+bool PerspectiveMeshKeepsConstantNearestUv() {
+  constexpr uint32_t kTexels[] = {0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffffff};
+  const SurfaceView src = SurfaceView::FromArgb8888(kTexels, 4, 1, 4);
+  const MeshVertex vertices[] = {
+      {.x = 0, .y = 0, .w = 2.0f, .u = 3.0f, .v = 0.0f},
+      {.x = 2, .y = 0, .w = 5.0f, .u = 3.0f, .v = 0.0f},
+      {.x = 0, .y = 2, .w = 9.0f, .u = 3.0f, .v = 0.0f},
+  };
+  constexpr uint16_t kIndices[] = {0, 1, 2};
+  DrawCmd storage[2]{};
+  DisplayList list(storage, std::size(storage));
+  Canvas canvas(list, {0, 0, 4, 4});
+  CHECK(canvas.Clear(1, Color::FromHex(0x000000)));
+  CHECK(canvas.BlitMesh(2, src, {vertices, kIndices, 3, 3}, SampleMode::kNearest));
+  uint32_t pixels[16]{};
+  SoftwareRasterizer rasterizer;
+  CHECK(RenderToSurface(rasterizer, Surface::FromArgb8888(pixels, 4, 4, 4), list) ==
+        RenderStatus::kOk);
+  CHECK(pixels[0] == 0xffffffff);
+  return true;
+}
+
 #if MCUI_RENDER_VECTOR
 bool VectorUsesExtensions() {
   const PathVerb verbs[] = {PathVerb::kMoveTo, PathVerb::kLineTo, PathVerb::kLineTo,
@@ -1717,12 +1796,15 @@ bool RunTests() {
                     DeformedMeshModulatesWithoutSharedEdgeOverdraw() &&
                     AffineMeshKeepsConstantNearestUv() &&
                     Rgb565BilinearQuadMatchesBlitTransform() &&
+                    Rgb565QuadKeepsSamplingAnchorAcrossStrips() &&
+                    MeshIsInvariantUnderHomogeneousRescaling() &&
                     MeshSamplingHonorsEdgesAndAlphaMask() &&
                     MeshRecordingIsTransactionalAndHashesContent() &&
                     MeshRejectsAliasedSurfacesAndScratch() &&
                     BackdropBlurValidatesAndBlendsRoundedCoverage() &&
                     BackdropCornerCoverageMatchesPackedFormats() &&
-                    MeshAndBackdropMatchAcrossStripsAndNeighborDamage();
+                    MeshAndBackdropMatchAcrossStripsAndNeighborDamage() &&
+                    PerspectiveMeshKeepsConstantNearestUv();
 #if MCUI_RENDER_VECTOR
   return core && VectorUsesExtensions();
 #else

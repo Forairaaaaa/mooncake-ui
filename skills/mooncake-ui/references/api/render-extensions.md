@@ -173,6 +173,40 @@ canvas.StrokePath(id, path, paint, stroke, local_transform, content_version, ble
 
 Enables `BlendMode::kAdd`, `kMultiply`, `kScreen`, `kDstIn`, and `kSrcIn`.
 
+### Perspective meshes and rounded backdrop blur
+
+`MeshVertex` holds screen-space `x`, `y`, positive homogeneous depth `w`, texel-space
+`u`, `v`, and a straight RGBA modulation `color`. `MeshView` supplies vertex and
+`uint16_t` index arrays with their counts. `ProjectQuad3D(const Quad3DParams&, MeshVertex[4])`
+projects a centered rectangle with yaw, pitch, roll, and translation. It returns its vertices
+in top-left, top-right, bottom-right, bottom-left order and returns false for invalid geometry
+or corners on or behind the camera plane.
+
+`Canvas::BlitMesh` and `Canvas::BlitQuad` record `CmdType::kBlitMesh`. Both support
+nearest or bilinear sampling, clamp or transparent edges, vertex modulation, opacity, blending,
+and perspective-correct or affine interpolation. A bound `FrameArena` copies vertices and
+indices and applies the active 2D transform to the copy. For identity transforms without an
+arena, keep borrowed source and geometry storage alive through replay.
+
+`Canvas::BackdropBlur` records `CmdType::kBackdropBlur`. `BackdropBlurParams` supplies
+`radius`, `corner_radius`, `tint`, `noise_amplitude`, and `noise_seed`. Parameters are
+copied into the command. The CPU path needs `EffectsScratch` and uses Stack Blur. The GLES
+path uses a scene framebuffer and Dual-Kawase blur. Radius zero can still apply tint or noise
+with rounded coverage.
+
+```cpp
+MeshVertex quad[4];
+if (ProjectQuad3D(projection, quad)) {
+  canvas.BlitQuad(cover_id, cover_surface, quad);
+}
+canvas.BackdropBlur(blur_id, panel, {.radius = 8, .corner_radius = 6});
+```
+
+Bind a `FrameArena` for the stack-allocated quad in this example, or complete replay while
+the local vertices are alive.
+
+### Software filters and custom passes
+
 ```cpp
 struct EffectsScratch { void* data = nullptr; std::size_t size_bytes = 0; constexpr bool Valid() const; };
 

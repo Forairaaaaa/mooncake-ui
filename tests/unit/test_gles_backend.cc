@@ -12,6 +12,7 @@
 
 #include "gles_backend.h"
 #include "mooncake_ui/render/canvas.h"
+#include "mooncake_ui/render/font.h"
 
 namespace {
 
@@ -34,9 +35,9 @@ struct DrawCall {
   Factors blend;
   bool scissor_enabled;
   bool blend_enabled;
-  std::array<GlUint, 3> samplers;
+  std::array<GlUint, 4> samplers;
   GlUint attachment;
-  std::array<GlUint, 3> textures;
+  std::array<GlUint, 4> textures;
   bool clear_zero_mask;
   std::array<GlFloat, 4> params;
 };
@@ -65,12 +66,16 @@ struct Mock {
   bool blend_enabled = false;
   bool clear_zero_mask = false;
   std::array<GlFloat, 4> params{};
-  std::array<GlUint, 3> samplers{};
+  std::array<GlUint, 4> samplers{};
   GlInt max_texture_size = 4096;
   GlEnum error = kNoError;
   bool fail_image = false;
   bool fail_subimage = false;
   Box scissor{};
+  GlUint vao = 0;
+  GlUint array_buffer = 0;
+  GlUint program = 0;
+  bool polygon_fill = false;
   GlUint read_framebuffer = 0;
   GlUint draw_framebuffer = 0;
   unsigned shader_checks = 0;
@@ -84,7 +89,7 @@ struct Mock {
   std::array<float, 5> mesh_vertex{};
   const void* vertex_data = nullptr;
   GlEnum active_unit = kTexture0;
-  std::array<GlUint, 3> bound_textures{};
+  std::array<GlUint, 4> bound_textures{};
   std::array<uint8_t, 4> last_pixel{};
 
   GlUint Make() {
@@ -161,6 +166,14 @@ void Disable(GlEnum cap) {
 }
 void BlendFactors(GlEnum src_rgb, GlEnum dst_rgb, GlEnum src_alpha, GlEnum dst_alpha) {
   mock->blend = {src_rgb, dst_rgb, src_alpha, dst_alpha};
+}
+void BindVertexArray(GlUint vao) { mock->vao = vao; }
+void UseProgram(GlUint program) { mock->program = program; }
+void BindBuffer(GlEnum target, GlUint buffer) {
+  if (target == kArrayBuffer) mock->array_buffer = buffer;
+}
+void PolygonMode(GlEnum face, GlEnum mode) {
+  mock->polygon_fill = face == kFrontAndBack && mode == kPolygonFill;
 }
 void BindSampler(GlUint unit, GlUint sampler) { mock->samplers[unit] = sampler; }
 void AttachTexture(GlEnum, GlEnum, GlEnum, GlUint texture, GlInt) {
@@ -251,7 +264,7 @@ void* Load(const char* name, void* context) {
   MOCK_PROC(GetProgramiv, ProgramStatus);
   MOCK_PROC(GetProgramInfoLog, InfoLog);
   MOCK_PROC(DeleteProgram, Remove);
-  MOCK_NOOP(UseProgram);
+  MOCK_PROC(UseProgram, UseProgram);
   MOCK_PROC(GetUniformLocation, UniformLocation);
   MOCK_PROC(Uniform1i, Uniform1i);
   MOCK_NOOP(Uniform1f);
@@ -259,10 +272,10 @@ void* Load(const char* name, void* context) {
   MOCK_PROC(Uniform4f, Uniform4f);
   MOCK_PROC(GenVertexArrays, Generate);
   MOCK_PROC(DeleteVertexArrays, RemoveMany);
-  MOCK_NOOP(BindVertexArray);
+  MOCK_PROC(BindVertexArray, BindVertexArray);
   MOCK_PROC(GenBuffers, Generate);
   MOCK_PROC(DeleteBuffers, RemoveMany);
-  MOCK_NOOP(BindBuffer);
+  MOCK_PROC(BindBuffer, BindBuffer);
   MOCK_PROC(BufferData, BufferData);
   MOCK_NOOP(EnableVertexAttribArray);
   MOCK_NOOP(VertexAttribPointer);
@@ -295,6 +308,7 @@ void* Load(const char* name, void* context) {
   MOCK_PROC(Clear, Clear);
   MOCK_NOOP(ColorMask);
   MOCK_PROC(ReadPixels, ReadPixels);
+  MOCK_PROC(PolygonMode, PolygonMode);
 #undef MOCK_NOOP
 #undef MOCK_PROC
   return nullptr;
@@ -386,7 +400,7 @@ bool ReplaysNativeCommandsInOrder() {
   CHECK(gl.scissors[4][0] == cmds[2].bounds.x);
   CHECK(gl.scissors[5] == Box{2, 22, 10, 8});
   for (const auto& draw : gl.draws) {
-    CHECK(draw.samplers == std::array<GlUint, 3>{} && draw.scissor_enabled);
+    CHECK(draw.samplers == std::array<GlUint, 4>{} && draw.scissor_enabled);
     CHECK(draw.blend_enabled &&
           draw.blend == Factors{kOne, kOneMinusSrcAlpha, kOne, kOneMinusSrcAlpha});
   }
@@ -436,6 +450,103 @@ bool TextureLruAndVersion() {
   CHECK(blit(a, 1).texture_uploads == 1);
   renderer.Shutdown();
   CHECK(gl.handles.empty() && gl.readbacks == 0);
+  return true;
+}
+
+bool UnversionedCanvasBlitDetectsChangedTexels() {
+  Mock gl;
+  mock = &gl;
+  GlApi api;
+  CHECK(LoadGlApi(Load, nullptr, api));
+  GlesRenderer renderer;
+  CHECK(renderer.Init(api) == RenderStatus::kOk);
+
+  uint16_t pixels[] = {0xf800, 0, 0x07e0, 0};
+  StaticDisplayList<1> list;
+  Canvas canvas(list.List(), {0, 0, 8, 8});
+  CHECK(canvas.Blit(1, {0, 0}, pixels, 1, 2, 2));
+  const auto render = [&] { return renderer.RenderDisplayList(list.List(),
+                                                              {.width = 8, .height = 8}); };
+  CHECK(render().texture_uploads == 1);
+  pixels[1] = 0xffff;
+  const auto unchanged = render();
+  CHECK(unchanged.texture_uploads == 0 && unchanged.texture_cache_hits == 1);
+  pixels[0] = 0x001f;
+  const auto changed = render();
+  CHECK(changed.status == RenderStatus::kOk && changed.texture_uploads == 1 &&
+        changed.texture_cache_hits == 0);
+  CHECK(gl.last_pixel == std::array<uint8_t, 4>{0, 0, 255, 255});
+  CHECK(render().texture_cache_hits == 1);
+  return true;
+}
+
+bool BitmapFallbackDetectsSameAddressFontReplacement() {
+  Mock gl;
+  mock = &gl;
+  GlApi api;
+  CHECK(LoadGlApi(Load, nullptr, api));
+  GlesRenderer renderer;
+  CHECK(renderer.Init(api) == RenderStatus::kOk);
+
+  const Glyph glyph{.codepoint = 'A', .width = 2, .height = 1, .x_advance = 2};
+  uint8_t bitmap = 0xf0;
+  BitmapFont font{.line_height = 1, .glyphs = &glyph, .glyph_count = 1,
+                  .bitmap_data = &bitmap, .bitmap_size = 1};
+  StaticDisplayList<1> list;
+  Canvas canvas(list.List(), {0, 0, 4, 4});
+  const auto record = [&] {
+    list.List().Clear();
+    return canvas.Text(1, {0, 0}, "A", font, Color::FromHex(0xffffff));
+  };
+  const auto render = [&] { return renderer.RenderDisplayList(list.List(),
+                                                              {.width = 4, .height = 4}); };
+  CHECK(record());
+  CHECK(render().texture_uploads == 1 && gl.last_pixel[3] == 255);
+  CHECK(render().texture_cache_hits == 1);
+
+  font = {.line_height = 1, .glyphs = &glyph, .glyph_count = 1,
+          .bitmap_data = &bitmap, .bitmap_size = 1};
+  bitmap = 0x0f;
+  CHECK(record());
+  const auto changed = render();
+  CHECK(changed.status == RenderStatus::kOk && changed.texture_uploads == 1 &&
+        changed.texture_cache_hits == 0 && gl.last_pixel[3] == 0);
+  CHECK(render().texture_cache_hits == 1);
+  return true;
+}
+
+bool RejectsInvalidCommandMaskAndCleansFrameBindings() {
+  Mock gl;
+  mock = &gl;
+  GlApi api;
+  CHECK(LoadGlApi(Load, nullptr, api));
+  GlesRenderer renderer;
+  constexpr GlesFrameTarget kTarget{.framebuffer = 970, .width = 8, .height = 8};
+  const auto clean = [&] {
+    return gl.draw_framebuffer == kTarget.framebuffer &&
+           gl.read_framebuffer == kTarget.framebuffer && gl.vao == 0 &&
+           gl.array_buffer == 0 && gl.program == 0 &&
+           gl.active_unit == kTexture0 && gl.bound_textures == std::array<GlUint, 4>{} &&
+           !gl.blend_enabled && !gl.scissor_enabled;
+  };
+  StaticDisplayList<1> list;
+  Canvas canvas(list.List(), {0, 0, 8, 8});
+  CHECK(canvas.FillRect(1, {0, 0, 8, 8}, Color::FromHex(0xffffff)));
+  const AlphaMaskDesc invalid;
+  list.List().MutableData()[0].alpha_mask = &invalid;
+
+  for (const auto profile : {GlProfile::kGles300, GlProfile::kGl330Core}) {
+    CHECK(renderer.Init(api, {.profile = profile}) == RenderStatus::kOk);
+    gl.fail_image = true;
+    gl.blend_enabled = gl.scissor_enabled = true;
+    gl.program = 555;
+    gl.active_unit = kTexture0 + 3;
+    CHECK(renderer.RenderDisplayList(list.List(), kTarget).status == RenderStatus::kInvalidConfig);
+    CHECK(clean());
+    const auto skipped = renderer.RenderDisplayList(list.List(), kTarget);
+    CHECK(skipped.status == RenderStatus::kOk && skipped.native_draw_calls == 0 && clean());
+    CHECK(gl.polygon_fill == (profile == GlProfile::kGl330Core));
+  }
   return true;
 }
 
@@ -618,6 +729,35 @@ bool RejectsInvalidPathOrPaintBeforeHashing() {
 #if MCUI_RENDER_EFFECTS
 RenderStatus CustomPass(const PixelPassContext&) { return RenderStatus::kOk; }
 
+bool MultiplySamplesTheCurrentScene() {
+  Mock gl;
+  mock = &gl;
+  GlApi api;
+  CHECK(LoadGlApi(Load, nullptr, api));
+  GlesRenderer renderer;
+  CHECK(renderer.Init(api) == RenderStatus::kOk);
+  CHECK(gl.sources.find("src.rgb * (1.0 - dst.a)") != std::string::npos);
+  CHECK(gl.sources.find("src.a + dst.a - src.a * dst.a") != std::string::npos);
+
+  StaticDisplayList<2> list;
+  constexpr Rect kViewport{0, 0, 8, 8};
+  constexpr auto kRed = Color::FromHex(0xff0000);
+  Canvas canvas(list.List(), kViewport);
+  CHECK(canvas.FillRect(1, kViewport, kRed));
+  CHECK(canvas.FillRect(2, kViewport, kRed));
+  list.List().MutableData()[1].blend_mode = BlendMode::kMultiply;
+  constexpr GlesFrameTarget kTarget{.framebuffer = 987, .width = 8, .height = 8};
+  const auto stats = renderer.RenderDisplayList(list.List(), kTarget);
+  CHECK(stats.status == RenderStatus::kOk && stats.native_draw_calls == 2);
+  CHECK(gl.draws.size() == 3 && gl.copies.size() == 1 && gl.readbacks == 0);
+  CHECK(gl.copies[0].from != kTarget.framebuffer && gl.copies[0].from != gl.copies[0].to);
+  CHECK(!gl.draws[1].blend_enabled && gl.draws[1].attachment == gl.draws[0].attachment);
+  CHECK(gl.draws[1].textures[3] == gl.attachments[gl.copies[0].to]);
+  CHECK(gl.draws[1].textures[3] != gl.draws[1].attachment);
+  CHECK(gl.draw_framebuffer == kTarget.framebuffer);
+  return true;
+}
+
 bool BackdropCompositesPremultipliedRgbaOnSeparateAttachment() {
   Mock gl;
   mock = &gl;
@@ -626,8 +766,11 @@ bool BackdropCompositesPremultipliedRgbaOnSeparateAttachment() {
   GlesRenderer renderer;
   CHECK(renderer.Init(api) == RenderStatus::kOk);
   CHECK(gl.sources.find("vec4 original = texture(u_scene_tex, uv)") != std::string::npos);
-  CHECK(gl.sources.find("vec4 filtered = u_color + texture(u_blur_tex, uv)") != std::string::npos);
-  CHECK(gl.sources.find("mix(original, filtered, amount * mask_coverage(p))") != std::string::npos);
+  CHECK(gl.sources.find("vec4 filtered = quantize_rgba(texture(u_blur_tex, uv))") !=
+        std::string::npos);
+  CHECK(gl.sources.find("mix(straight_rgba(original), straight_rgba(filtered), weight)") !=
+        std::string::npos);
+  CHECK(gl.sources.find("frag_color = premultiply(quantize_rgba(straight))") != std::string::npos);
 
   constexpr Rect kViewport{0, 0, 12, 12};
   StaticDisplayList<3> list;
@@ -679,7 +822,7 @@ bool BlurCopiesTargetAndRejectsCustomPassUpfront() {
   const auto stats = renderer.RenderDisplayList(list.List(), kTarget);
   CHECK(stats.status == RenderStatus::kOk && stats.native_draw_calls == 3);
   CHECK(stats.gpu_blur_passes >= 2 && gl.indexed == 1 && gl.readbacks == 0);
-  CHECK(gl.mesh_vertex == std::array<float, 5>{2, 2, 0.5f, 0.5f, 0});
+  CHECK(gl.mesh_vertex == std::array<float, 5>{2, 2, 0.5f / 1.5f, 0.5f, 0});
   CHECK(gl.copies.size() == 2 && gl.copies[0].from == kTarget.framebuffer &&
         gl.copies[0].to != kTarget.framebuffer && gl.copies[1].from == gl.copies[0].to);
   for (const auto& copy : gl.copies) {
@@ -716,13 +859,17 @@ bool BlurCopiesTargetAndRejectsCustomPassUpfront() {
 
 bool RunTests() {
   return LoaderProfilesAndCleanup() && ReplaysNativeCommandsInOrder() && TextureLruAndVersion() &&
+         UnversionedCanvasBlitDetectsChangedTexels() &&
+         BitmapFallbackDetectsSameAddressFontReplacement() &&
+         RejectsInvalidCommandMaskAndCleansFrameBindings() &&
          FallbackCacheAndInstanceIsolation() && UploadFailuresInvalidateCache() &&
          PackedMasksUseContentIdentity() && ShapesClearZeroMaskBeforeSdfAndDrawZeroRadiusArc()
 #if MCUI_RENDER_VECTOR
          && RejectsInvalidPathOrPaintBeforeHashing()
 #endif
 #if MCUI_RENDER_EFFECTS
-         && BackdropCompositesPremultipliedRgbaOnSeparateAttachment() &&
+         && MultiplySamplesTheCurrentScene() &&
+         BackdropCompositesPremultipliedRgbaOnSeparateAttachment() &&
          BlurCopiesTargetAndRejectsCustomPassUpfront()
 #endif
       ;

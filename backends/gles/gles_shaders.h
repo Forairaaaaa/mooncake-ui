@@ -40,6 +40,9 @@ enum Uniform : std::size_t {
   kHasCoverage,
   kOffset,
   kSeed,
+  kMultiplyBlend,
+  kDestinationTex,
+  kTestClampBounds,
   kUniformCount
 };
 

@@ -22,6 +22,7 @@ add_custom_command(
           --downloads "${CMAKE_CURRENT_BINARY_DIR}/downloads" --output "${asset_output}"
           --bakers "${asset_bakers}" ${asset_mode}
   DEPENDS "${asset_script}" "${asset_config}" "${asset_bakers}/bake_font.py"
+          "${asset_bakers}/bake_image.py"
   VERBATIM)
 
 add_library(mcui_example_l1_cover_flow STATIC app.cc "${asset_header}")

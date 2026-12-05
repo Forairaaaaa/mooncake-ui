@@ -1,6 +1,6 @@
 # Display & Simulation Backends API (`mcui::backend`)
 
-> Namespace: `mcui::backend` · All backends implement `mcui::render::IDisplayBackend`. Board-specific MCU display/bus drivers are kept outside this repository; high-throughput targets should implement a dedicated `IDisplayBackend` in the host project.
+> Namespace: `mcui::backend` · The CPU display adapters implement `mcui::render::IDisplayBackend`. GLES replays a `DisplayList` directly. Board-specific MCU display/bus drivers are kept outside this repository; high-throughput targets should implement a dedicated `IDisplayBackend` in the host project.
 
 ---
 
@@ -131,3 +131,29 @@ class WasmBackend : public render::IDisplayBackend {
 
 `ExportStatsJson()` emits `"ignored_transform_cmds"` after `"full_frame"` and before
 `"dirty_rects"`, matching the Headless backend. The count defaults to zero.
+
+---
+
+## OpenGL ES / desktop OpenGL DisplayList renderer
+
+Enable `MCUI_BUILD_GLES` and link `mcui_gles`. Include `gles_backend.h` and `gl_api.h` from
+the target's public include path. Supply a current OpenGL ES 3.0 or OpenGL 3.3 Core context
+and a platform procedure callback to `LoadGlApi(loader, user_data, api)`. Initialize
+`GlesRenderer` with the matching profile and pass a recorded list and `GlesFrameTarget` to
+`RenderDisplayList`. The target supplies framebuffer, dimensions, clear options, and optional
+round-screen clipping. Keep the context current through invalidation and teardown.
+
+The renderer uses premultiplied RGBA8 textures and replays commands in layer and submission
+order. It shades primitives, transformed blits, and Effects meshes and backdrop blur. Text,
+packed masks, and optional vector draws use cached software rasterization. A nonzero surface
+version tracks cache invalidation directly. For version zero, including `Canvas::Blit`, the
+cache hashes the visible pixels of each row. `kCustomPass` causes preflight rejection.
+`RenderDisplayList` performs no CPU readback.
+
+Replay owns the raster and unpack state. It leaves the draw and read framebuffer bound to
+the target with its viewport. It unbinds program, VAO, array buffer, and texture and sampler
+bindings on units 0–3, selects texture unit 0, and disables scissor and blending. Re-establish
+any GL state needed by subsequent host rendering.
+
+The `sdl_gles` example host can capture a final offscreen frame and run the Effects pixel
+self-test. The Linux `linux_drm_gles` example host uses DRM/KMS, GBM, EGL, and evdev.

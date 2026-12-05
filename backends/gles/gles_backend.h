@@ -49,6 +49,10 @@ class GlesRenderer {
   bool Initialized() const;
 
   void InvalidateTextureCache();
+  // With the owning context current, a valid target size, and desktop user clip distances
+  // disabled, replay owns raster and unpack state. On all exits it binds the target FBO and
+  // viewport, unbinds program, VAO, array buffer and textures/samplers on units 0–3, selects
+  // unit 0, and disables scissor and blending.
   GlesFrameStats RenderDisplayList(const render::DisplayList& list, const GlesFrameTarget& target);
 
   const char* LastError() const;

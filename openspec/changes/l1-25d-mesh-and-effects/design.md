@@ -146,15 +146,17 @@ Add to `DrawCmd::payload` union under `#if MCUI_RENDER_EFFECTS`:
   - Compute triangle screen AABB intersected with `clip` (`[x0, x1) x [y0, y1)`). Skip if empty.
   - Use pixel centers `(px + 0.5f, py + 0.5f)` with top-left fill convention so shared edges between adjacent triangles (e.g., the quad diagonal `0-2`) have **zero cracks and zero double-blending**.
   - Perspective-correct mode (`perspective_correct == true`):
-    - Precompute `inv_w[i] = 1.0f / v[i].w`, `u_w[i] = v[i].u * inv_w[i]`, `v_w[i] = v[i].v * inv_w[i]`, and `c_w[i] = channel * inv_w[i]`.
+    - Precompute `w_scale = max(v[0].w, v[1].w, v[2].w)` as a common depth scale and use `inv_w[i] = w_scale / v[i].w`, `u_w[i] = v[i].u * inv_w[i]`, `v_w[i] = v[i].v * inv_w[i]`, and `c_w[i] = channel * inv_w[i]`.
     - For each covered pixel with barycentric weights `(b0, b1, b2)`:
-      - `inv_w = b0 * inv_w0 + b1 * inv_w1 + b2 * inv_w2`; skip if `inv_w <= 1e-8f`.
+      - `inv_w = b0 * inv_w0 + b1 * inv_w1 + b2 * inv_w2`; a common positive rescaling of the three depths cancels out of each interpolation.
       - `w = 1.0f / inv_w`; `u = (b0 * u_w0 + b1 * u_w1 + b2 * u_w2) * w`; `v = ... * w`.
       - Interpolate vertex `r, g, b, a` similarly and clamp to `[0, 255]`.
   - Affine mode (`perspective_correct == false`): interpolate `u, v, r, g, b, a` directly via barycentric weights.
   - Sample texel from `src` using the same nearest / bilinear / edge-mode (`kClamp` / `kTransparent`) sampling semantics as `BlitSurface` (reusing `ReadTexel` / bilinear helpers in `software_rasterizer.cc`).
   - Modulate sampled premultiplied texel by interpolated vertex color `(vr, vg, vb, va)` and `cmd.payload.blit_mesh.opacity`, then emit via `area.PutPremul(...)` (honoring `blend_mode`, `dither`, `alpha_mask`, and `IMaskSpanProvider`).
   - Hardware accelerator sync: `SoftwareRasterizer::Draw` already calls `accelerator_->FinishSurface(target)` before falling back to software when `TryDrawAccelerated` returns `false`.
+
+- For the axis-aligned RGB565 bilinear quad fast path, derive fixed-point sampling eligibility and anchors from the stable command bounds. Intersect the quad's pixel-center coverage with the current tile only for writes, so strips and full-frame replay use the same sampling lattice.
 
 ### 2. Compositor Integration (`src/render/compositor.cc`)
 - **Alias checking (`SourceOverlaps` / `ScratchOverlapsSources`)**:
@@ -186,7 +188,7 @@ Add to `DrawCmd::payload` union under `#if MCUI_RENDER_EFFECTS`:
 
 ### Added / Updated Example Files
 - `examples/apps/l1_cover_flow/CMakeLists.txt`
-- `examples/apps/l1_cover_flow/app.cc`: Procedural album cover artwork (gradients, vinyl/geometric motifs, specular highlights), 5-card 3D Cover Flow carousel with smooth spring animation, perspective reflections with vertical alpha fade, depth shading, and a live rounded frosted-glass bottom HUD pill using `Canvas::BackdropBlur`.
+- `examples/apps/l1_cover_flow/app.cc`: Procedural placeholder sleeves, a 3D Cover Flow carousel with spring animation and fading floor reflections, and a reversible Y-axis flip to the tracklist. The projected sleeve array belongs to the app instance.
 - `examples/platforms/headless/CMakeLists.txt`: Add `l1_cover_flow` to `MCUI_HEADLESS_SUPPORTED_APPS` and enable `MCUI_RENDER_EFFECTS` / `MCUI_RENDER_VECTOR` when `MCUI_EXAMPLE_APP STREQUAL "l1_cover_flow"`.
 - `examples/platforms/headless/main.cc`: Conditionally allocate `EffectsScratch` (when `MCUI_RENDER_EFFECTS`), `VectorScratch` (when `MCUI_RENDER_VECTOR`), and a `FrameArena` passed to `Canvas`, forwarding `effects_scratch` to both `Compositor` and `RenderToSurface` (for `--verify-pixels` parity!).
 

@@ -156,11 +156,11 @@ jobs:
       - name: Install platform host dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libdrm-dev libsdl2-dev
+          sudo apt-get install -y --no-install-recommends libdrm-dev libsdl2-dev python3-pil fonts-dejavu-core xvfb libgl1-mesa-dri
 
       - name: Build and smoke-test remaining headless examples
         run: |
-          for app in l1_confetti l1_thinking_orb l3_settings; do
+          for app in l1_confetti l1_cover_flow l1_thinking_orb l3_settings; do
             echo "=== Headless example: $app ==="
             build_dir="build/examples/headless-$app"
             cmake -S examples/platforms/headless -B "$build_dir" \
@@ -168,8 +168,16 @@ jobs:
               "-DMCUI_EXAMPLE_APP=$app" \
               -DMCUI_EXAMPLE_FETCH_ASSETS=OFF
             cmake --build "$build_dir" --parallel
+            width=320
+            height=240
+            frames=10
+            if [ "$app" = l1_cover_flow ]; then
+              width=480
+              height=320
+              frames=180
+            fi
             "$build_dir/mcui_example_headless" \
-              --width 320 --height 240 --strip-rows 16 --frames 10 --verify-pixels
+              --width "$width" --height "$height" --strip-rows 16 --frames "$frames" --verify-pixels
             rm -rf "$build_dir"
           done
 
@@ -200,6 +208,21 @@ jobs:
             cmake --build "build/examples/wasm-$app" --parallel
             "build/examples/wasm-$app/mcui_wasm_smoke"
             rm -rf "build/examples/wasm-$app"
+          done
+
+      - name: Build and self-test SDL GLES examples
+        run: |
+          for app in l1_cover_flow l1_benchmark; do
+            build_dir="build/examples/sdl-gles-$app"
+            cmake -S examples/platforms/sdl_gles -B "$build_dir" \
+              --no-warn-unused-cli \
+              "-DMCUI_EXAMPLE_APP=$app" \
+              -DMCUI_EXAMPLE_FETCH_ASSETS=OFF
+            cmake --build "$build_dir" --parallel
+            if [ "$app" = l1_cover_flow ]; then
+              xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 "$build_dir/mcui_example_sdl_gles" --self-test
+            fi
+            rm -rf "$build_dir"
           done
 
       - name: Verify each optional L1 render module builds and passes tests in isolation

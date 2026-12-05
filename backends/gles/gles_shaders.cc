@@ -65,6 +65,19 @@ float mask_coverage(vec2 p) {
 }
 )glsl";
 
+constexpr const char* kMultiply = R"glsl(
+uniform bool u_multiply_blend;
+uniform sampler2D u_destination_tex;
+
+vec4 composite_source(vec4 src) {
+  if (!u_multiply_blend) return src;
+  src = floor(src * 255.0 + 0.5) / 255.0;
+  vec4 dst = texelFetch(u_destination_tex, ivec2(gl_FragCoord.xy), 0);
+  return vec4(src.rgb * dst.rgb + src.rgb * (1.0 - dst.a) + dst.rgb * (1.0 - src.a),
+              src.a + dst.a - src.a * dst.a);
+}
+)glsl";
+
 constexpr const char* kRoundedBox = R"glsl(
 float box_distance(vec2 p, vec2 half_size, float radius) {
   vec2 q = abs(p) - half_size + radius;
@@ -133,7 +146,7 @@ void main() {
     if (amount <= 0.0) discard;
     color = u_color * amount;
   }
-  frag_color = color * mask;
+  frag_color = composite_source(color * mask);
 }
 )glsl";
 
@@ -145,14 +158,22 @@ uniform sampler2D u_coverage_tex;
 uniform bool u_has_coverage;
 uniform int u_edge_mode;
 uniform bool u_keep_zero;
+uniform bool u_clear_zero_mask;
+uniform bool u_test_clamp_bounds;
 uniform vec2 u_texel_size;
 uniform float u_opacity;
 
 void main() {
   clip_screen();
   if (u_has_coverage && texture(u_coverage_tex, v_uv).a == 0.0) discard;
+  float mask = mask_coverage(screen_point());
+  if (u_clear_zero_mask && mask == 0.0) {
+    frag_color = vec4(0.0);
+    return;
+  }
+
   vec4 pixel = texture(u_tex, v_uv);
-  if (u_edge_mode == 1) {
+  if (u_edge_mode == 1 || u_test_clamp_bounds) {
     if (any(lessThan(v_uv, vec2(0.0))) || any(greaterThanEqual(v_uv, vec2(1.0)))) {
       if (!u_keep_zero) discard;
       pixel = vec4(0.0);
@@ -163,8 +184,8 @@ void main() {
     if (!u_keep_zero && (weight.x <= 0.0 || weight.y <= 0.0)) discard;
     pixel *= weight.x * weight.y;
   }
-  frag_color = pixel * vec4(v_color.rgb, 1.0) *
-               (v_color.a * u_opacity * mask_coverage(screen_point()));
+  frag_color = composite_source(pixel * vec4(v_color.rgb, 1.0) *
+                                (v_color.a * u_opacity * mask));
 }
 )glsl";
 
@@ -206,14 +227,24 @@ uniform vec4 u_color;
 uniform vec4 u_params;
 uniform int u_seed;
 
-float noise(ivec2 p) {
-  uint h = uint(p.x) * 0x8da6b343u ^ uint(p.y) * 0xd8163841u ^ uint(u_seed);
-  h ^= h >> 16u;
-  h *= 0x7feb352du;
-  h ^= h >> 15u;
-  h *= 0x846ca68bu;
-  h ^= h >> 16u;
-  return float(h & 0xffffu) * (2.0 / 65535.0) - 1.0;
+uint noise_hash(ivec2 p) {
+  uint h = uint(p.x) * 0x9e3779b9u ^ uint(p.y) * 0x85ebca6bu ^ uint(u_seed);
+  h = (h ^ (h >> 16u)) * 0x85ebca6bu;
+  h = (h ^ (h >> 13u)) * 0xc2b2ae35u;
+  return h ^ (h >> 16u);
+}
+
+vec4 quantize_rgba(vec4 color) {
+  return floor(color * 255.0 + 0.5) / 255.0;
+}
+
+vec4 straight_rgba(vec4 color) {
+  return color.a > 0.0 ? quantize_rgba(vec4(min(color.rgb / color.a, 1.0), color.a))
+                       : vec4(0.0);
+}
+
+vec4 premultiply(vec4 color) {
+  return vec4(color.rgb * color.a, color.a);
 }
 
 void main() {
@@ -223,10 +254,24 @@ void main() {
   float amount = coverage(box_distance(p - u_rect.xy - half_size, half_size, u_params.x));
   vec2 uv = gl_FragCoord.xy / u_viewport;
   vec4 original = texture(u_scene_tex, uv);
-  vec4 filtered = u_color + texture(u_blur_tex, uv) * (1.0 - u_color.a);
-  float delta = noise(ivec2(p)) * u_params.y * filtered.a;
-  filtered.rgb = clamp(filtered.rgb + delta, vec3(0.0), vec3(filtered.a));
-  frag_color = mix(original, filtered, amount * mask_coverage(p));
+  vec4 filtered = quantize_rgba(texture(u_blur_tex, uv));
+  filtered = quantize_rgba(u_color) + quantize_rgba(filtered * (1.0 - u_color.a));
+  int amplitude = int(u_params.y);
+  if (amplitude > 0) {
+    int offset = int(noise_hash(ivec2(p)) % uint(2 * amplitude + 1)) - amplitude;
+    int delta = offset * int(filtered.a * 255.0 + 0.5) / 255;
+    filtered.rgb = clamp(filtered.rgb + float(delta) / 255.0, 0.0, filtered.a);
+  }
+
+  float weight = floor(amount * mask_coverage(p) * 255.0 + 0.5) / 255.0;
+  if (weight <= 0.0) {
+    frag_color = original;
+  } else if (weight >= 1.0) {
+    frag_color = filtered;
+  } else {
+    vec4 straight = mix(straight_rgba(original), straight_rgba(filtered), weight);
+    frag_color = premultiply(quantize_rgba(straight));
+  }
 }
 )glsl";
 
@@ -247,7 +292,8 @@ constexpr std::array<const char*, kUniformCount> kUniformNames{
     "u_mask_rect", "u_shape_kind", "u_rect",      "u_params",          "u_color",
     "u_border",    "u_tex",        "u_scene_tex", "u_blur_tex",        "u_opacity",
     "u_edge_mode", "u_texel_size", "u_keep_zero", "u_coverage_tex",    "u_has_coverage",
-    "u_offset",    "u_seed"};
+    "u_offset",    "u_seed",       "u_multiply_blend", "u_destination_tex",
+    "u_test_clamp_bounds"};
 
 GlUint Compile(const GlApi& gl, GlEnum type, const char* const* parts, GlSizei count, char* error,
                GlSizei capacity) {
@@ -279,6 +325,7 @@ bool CreateProgram(const GlApi& gl, GlProfile profile, ProgramKind kind, Program
                    char* error, GlSizei capacity) {
   const char* preamble = profile == GlProfile::kGles300
                              ? "#version 300 es\nprecision highp float;\nprecision highp int;\n"
+                               "precision highp sampler2D;\n"
                              : "#version 330 core\n";
   const bool draw_geometry = kind == kShape || kind == kBlit || kind == kBackdrop;
   const char* vertex_parts[] = {preamble, draw_geometry ? kVertex : kFullscreen};
@@ -292,8 +339,9 @@ bool CreateProgram(const GlApi& gl, GlProfile profile, ProgramKind kind, Program
                                   draw_geometry ? kScreen : "",
                                   draw_geometry ? kMask : "",
                                   (kind == kShape || kind == kBackdrop) ? kRoundedBox : "",
+                                  (kind == kShape || kind == kBlit) ? kMultiply : "",
                                   kBodies[kind]};
-  const GlUint fragment = Compile(gl, kFragmentShader, fragment_parts, 6, error, capacity);
+  const GlUint fragment = Compile(gl, kFragmentShader, fragment_parts, 7, error, capacity);
   if (fragment == 0) {
     gl.DeleteShader(vertex);
     return false;

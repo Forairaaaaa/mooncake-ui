@@ -15,7 +15,9 @@
 
 #include "common/example_app.h"
 #include "gles_backend.h"
+#include "mooncake_ui/render/compositor.h"
 #include "mooncake_ui/render/frame_arena.h"
+#include "mooncake_ui/render/software_rasterizer.h"
 #include "mooncake_ui/render/std_allocator.h"
 
 namespace mcui::examples {
@@ -33,6 +35,7 @@ struct Options {
   uint32_t frames = 0;
   bool round = false;
   bool offscreen = false;
+  bool self_test = false;
   bool help = false;
   const char* png = nullptr;
   const char* json = nullptr;
@@ -45,6 +48,8 @@ bool Parse(int argc, char** argv, Options& options) {
       options.help = true;
     } else if (flag == "--round") {
       options.round = true;
+    } else if (flag == "--self-test") {
+      options.self_test = true;
     } else if (flag == "--offscreen") {
       options.offscreen = true;
     } else {
@@ -74,9 +79,11 @@ bool Parse(int argc, char** argv, Options& options) {
       }
     }
   }
+  options.offscreen |= options.self_test;
   if (options.offscreen && options.frames == 0) {
     options.frames = 1;
   }
+  if (options.self_test) return options.png == nullptr && options.json == nullptr;
   return options.png == nullptr || options.offscreen;
 }
 
@@ -126,6 +133,228 @@ class CaptureBuffer {
   const GlApi& gl_;
   GlUint texture_ = 0;
 };
+
+#if MCUI_RENDER_EFFECTS
+class PixelCheck {
+ public:
+  PixelCheck(const GlApi& gl, GlesRenderer& renderer, Rect screen)
+      : gl_(gl), renderer_(renderer), screen_(screen), buffer_(gl),
+        rgba_(screen.Area() * 4), software_(screen.Area()), hardware_(screen.Area()),
+        scratch_(screen.Area() * 16) {}
+
+  bool Init() { return buffer_.Init(screen_.width, screen_.height); }
+
+  bool Render(const DisplayList& list, Color clear, bool blur = false) {
+    const auto stats = renderer_.RenderDisplayList(
+        list, {.framebuffer = buffer_.framebuffer, .width = screen_.width,
+               .height = screen_.height, .clear_color = clear});
+    if (stats.status != RenderStatus::kOk) {
+      std::fprintf(stderr, "  GPU render failed: %s\n", renderer_.LastError());
+      return false;
+    }
+    if ((stats.gpu_blur_passes > 0) != blur) {
+      std::fprintf(stderr, "  unexpected gpu_blur_passes=%u\n", stats.gpu_blur_passes);
+      return false;
+    }
+    if (blur) std::printf("  gpu_blur_passes=%u\n", stats.gpu_blur_passes);
+
+    gl_.ReadPixels(0, 0, screen_.width, screen_.height, kRgba, kUnsignedByte, rgba_.data());
+    if (const auto error = gl_.GetError(); error != kNoError) {
+      std::fprintf(stderr, "  readback failed with GL error 0x%x\n", error);
+      return false;
+    }
+    for (int y = 0; y < screen_.height; ++y) {
+      for (int x = 0; x < screen_.width; ++x) {
+        const auto* pixel = &rgba_[((screen_.height - 1 - y) * screen_.width + x) * 4];
+        hardware_[y * screen_.width + x] = uint32_t{pixel[3]} << 24 |
+                                          uint32_t{pixel[0]} << 16 |
+                                          uint32_t{pixel[1]} << 8 | pixel[2];
+      }
+    }
+    const auto target = Surface::FromArgb8888(software_.data(), screen_.width, screen_.height,
+                                              screen_.width);
+    SoftwareRasterizer rasterizer;
+    if (const auto status = RenderToSurface(rasterizer, target, list, clear, true, nullptr,
+                                            {scratch_.data(), scratch_.size()});
+        status != RenderStatus::kOk) {
+      std::fprintf(stderr, "  software render failed with status %u\n",
+                   static_cast<unsigned>(status));
+      return false;
+    }
+    return true;
+  }
+
+  bool Matches(Rect blurred = {}, int blur_tolerance = 0) const {
+    for (int y = 0; y < screen_.height; ++y) {
+      for (int x = 0; x < screen_.width; ++x) {
+        const auto index = y * screen_.width + x;
+        const int tolerance =
+            blurred.Contains({static_cast<int16_t>(x), static_cast<int16_t>(y), 1, 1})
+                ? blur_tolerance : 0;
+        if (WithinTolerance(hardware_[index], software_[index], tolerance)) continue;
+        std::fprintf(stderr, "  pixel (%d,%d): GPU %08x, software %08x (tolerance %d)\n",
+                     x, y, hardware_[index], software_[index], tolerance);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  uint32_t GpuPixel(int x, int y) const { return hardware_[y * screen_.width + x]; }
+  uint32_t CpuPixel(int x, int y) const { return software_[y * screen_.width + x]; }
+
+ private:
+  static bool WithinTolerance(uint32_t gpu, uint32_t cpu, int tolerance) {
+    if ((gpu >> 24) != (cpu >> 24)) return false;
+    for (const int shift : {0, 8, 16}) {
+      const int a = (gpu >> shift) & 255;
+      const int b = (cpu >> shift) & 255;
+      if (std::abs(a - b) > tolerance) return false;
+    }
+    return true;
+  }
+
+  const GlApi& gl_;
+  GlesRenderer& renderer_;
+  Rect screen_;
+  CaptureBuffer buffer_;
+  std::vector<uint8_t> rgba_;
+  std::vector<uint32_t> software_;
+  std::vector<uint32_t> hardware_;
+  std::vector<std::byte> scratch_;
+};
+
+bool CheckMultiply(PixelCheck& pixels, Rect screen, uint8_t alpha) {
+  StaticDisplayList<2> commands;
+  auto& list = commands.List();
+  Canvas canvas(list, screen);
+  if (!canvas.FillRect(1, {3, 4, 9, 10}, Color::FromHex(0xe04020))) return false;
+  list.MutableData()[0].blend_mode = BlendMode::kMultiply;
+  return pixels.Render(list, Color::FromHex(0x5070d0, alpha)) && pixels.Matches();
+}
+
+bool CheckMaskedBlit(PixelCheck& pixels, Rect screen, BlendMode blend, bool mesh,
+                     EdgeMode edge) {
+  constexpr auto kBackground = Color::FromHex(0x16325a);
+  constexpr uint32_t kTexels[] = {0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffffff};
+  const auto source = SurfaceView::FromArgb8888(kTexels, 2, 2, 2);
+  std::array<uint8_t, 16 * 16> mask_bytes{};
+  std::fill_n(mask_bytes.begin(), 8 * 16, 255);
+  const AlphaMaskDesc mask{SurfaceView::FromAlpha8(mask_bytes.data(), 16, 16, 16), {6, 3}};
+  StaticDisplayList<2> commands;
+  auto& list = commands.List();
+  Canvas canvas(list, screen);
+  if (!canvas.SetAlphaMask(&mask)) return false;
+
+  constexpr MeshVertex kQuad[] = {{4.2f, 3.1f, 0.8f, -1, 0},
+                                  {22.2f, 4.1f, 1.4f, 1.8f, 0},
+                                  {19.2f, 16.1f, 1.4f, 1.8f, 1.8f},
+                                  {4.2f, 17.1f, 0.8f, -1, 1.8f}};
+  const Matrix2D rotate{.a = 5.0f, .b = 2.0f, .c = -2.0f, .d = 5.0f,
+                        .tx = 12.2f, .ty = 4.1f};
+  const bool recorded = mesh
+      ? canvas.BlitQuad(1, source, kQuad, SampleMode::kNearest, 0, blend, 255, false, {}, edge)
+      : canvas.BlitTransform(1, source, rotate, SampleMode::kNearest, 0, blend, 255, false, {},
+                             edge);
+  return recorded && pixels.Render(list, kBackground) && pixels.Matches();
+}
+
+bool CheckRoundedTint(PixelCheck& pixels, Rect screen) {
+  StaticDisplayList<2> commands;
+  Canvas canvas(commands.List(), screen);
+  return canvas.BackdropBlur(1, {2, 2, 19, 15},
+                              {.corner_radius = 7, .tint = Color::FromHex(0xff2410, 96)}) &&
+         pixels.Render(commands.List(), Color::FromHex(0x1460ef, 128)) && pixels.Matches();
+}
+
+bool CheckRoundedBlur(PixelCheck& pixels, Rect screen, bool invert) {
+  const int16_t half = screen.width / 2;
+  const Rect region{3, 2, static_cast<int16_t>(screen.width - 6),
+                    static_cast<int16_t>(screen.height - 4)};
+  const auto dark = Color::FromHex(invert ? 0xffffff : 0);
+  const auto light = Color::FromHex(invert ? 0 : 0xffffff);
+  StaticDisplayList<2> commands;
+  Canvas canvas(commands.List(), screen);
+  if (!canvas.FillRect(1, {half, 0, static_cast<int16_t>(screen.width - half), screen.height},
+                       light) ||
+      !canvas.BackdropBlur(2, region, {.radius = 8, .corner_radius = 6}) ||
+      !pixels.Render(commands.List(), dark, true)) {
+    return false;
+  }
+  // The GPU uses Dual-Kawase and the software reference uses Stack Blur.
+  const int center_y = screen.height / 2;
+  const uint32_t left = pixels.GpuPixel(half - 1, center_y) & 255;
+  const uint32_t right = pixels.GpuPixel(half, center_y) & 255;
+  const auto changed = [](uint32_t value) { return value > 0 && value < 255; };
+  return changed(left) && changed(right) && (invert ? left > right : right > left) &&
+         pixels.GpuPixel(3, 2) == pixels.CpuPixel(3, 2) && pixels.Matches(region, 64);
+}
+
+bool CheckPaddedTexture(PixelCheck& pixels, Rect screen, SurfaceView source) {
+  StaticDisplayList<1> commands;
+  Canvas canvas(commands.List(), screen);
+  const bool recorded = source.format == PixelFormat::kAlpha8
+      ? canvas.AlphaMaskTransform(1, source, Matrix2D::Translate(1, 1),
+                                  Color::FromHex(0xffffff), SampleMode::kNearest)
+      : canvas.BlitSurface(1, source, {1, 1});
+  return recorded && pixels.Render(commands.List(), Color::FromHex(0, 0)) && pixels.Matches();
+}
+
+int RunSelfTest(const GlApi& gl, GlesRenderer& renderer) {
+  constexpr Rect kScreen{0, 0, 32, 24};
+  constexpr Rect kResized{0, 0, 41, 29};
+  PixelCheck pixels(gl, renderer, kScreen);
+  if (!pixels.Init()) {
+    std::fputs("FAIL offscreen framebuffer allocation\n", stderr);
+    return 1;
+  }
+  bool passed = true;
+  const auto report = [&](const char* name, bool ok) {
+    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
+    passed &= ok;
+  };
+  report("multiply over transparent", CheckMultiply(pixels, kScreen, 0));
+  report("multiply over translucent", CheckMultiply(pixels, kScreen, 128));
+  report("multiply over opaque", CheckMultiply(pixels, kScreen, 255));
+  constexpr BlendMode kModes[] = {BlendMode::kSrc, BlendMode::kDstIn, BlendMode::kSrcIn};
+  constexpr const char* kModeNames[] = {"kSrc", "kDstIn", "kSrcIn"};
+  for (std::size_t i = 0; i < std::size(kModes); ++i) {
+    for (const auto edge : {EdgeMode::kTransparent, EdgeMode::kClamp}) {
+      const bool transparent = edge == EdgeMode::kTransparent;
+      std::array<char, 80> name{};
+      std::snprintf(name.data(), name.size(), "rotated masked blit %s %s",
+                    kModeNames[i], transparent ? "transparent" : "clamp");
+      report(name.data(), CheckMaskedBlit(pixels, kScreen, kModes[i], false, edge));
+    }
+    std::array<char, 80> name{};
+    std::snprintf(name.data(), name.size(), "perspective masked mesh %s", kModeNames[i]);
+    report(name.data(), CheckMaskedBlit(pixels, kScreen, kModes[i], true, EdgeMode::kTransparent));
+  }
+  report("radius-zero rounded backdrop exact pixels", CheckRoundedTint(pixels, kScreen));
+  report("rounded backdrop blur", CheckRoundedBlur(pixels, kScreen, false));
+  report("consecutive rounded backdrop blur", CheckRoundedBlur(pixels, kScreen, true));
+  PixelCheck resized(gl, renderer, kResized);
+  report("rounded backdrop blur after resize",
+         resized.Init() && CheckRoundedBlur(resized, kResized, false));
+
+  constexpr uint16_t kRgb[] = {0xf800, 0x07e0, 0, 0x001f, 0xffff, 0};
+  constexpr uint16_t kSwapped[] = {0x00f8, 0xe007, 0, 0x1f00, 0xffff, 0};
+  constexpr uint32_t kArgb[] = {0xffee1122, 0x80402020, 0, 0xff2180f0, 0x40202040, 0};
+  constexpr uint8_t kAlpha[] = {0xff, 0x80, 0, 0x35, 0x6a, 0};
+  report("padded RGB565 texture",
+         CheckPaddedTexture(pixels, kScreen, SurfaceView::FromRgb565(kRgb, 2, 2, 3)));
+  report("padded RGB565 swapped texture",
+         CheckPaddedTexture(pixels, kScreen,
+                            SurfaceView::FromRgb565(kSwapped, 2, 2, 3,
+                                                    PixelFormat::kRgb565Swapped)));
+  report("padded ARGB8888 texture",
+         CheckPaddedTexture(pixels, kScreen, SurfaceView::FromArgb8888(kArgb, 2, 2, 3)));
+  report("padded Alpha8 texture",
+         CheckPaddedTexture(pixels, kScreen, SurfaceView::FromAlpha8(kAlpha, 2, 2, 3)));
+  std::printf("GPU SELF-TEST: %s\n", passed ? "PASS" : "FAIL");
+  return passed ? 0 : 1;
+}
+#endif
 
 struct Counts {
   uint64_t native = 0;
@@ -252,6 +481,7 @@ bool SavePng(const GlApi& gl, const Options& options) {
   const int height = options.height;
   std::vector<uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
   gl.ReadPixels(0, 0, width, height, kRgba, kUnsignedByte, pixels.data());
+  if (gl.GetError() != kNoError) return false;
   std::FILE* file = std::fopen(options.png, "wb");
   if (file == nullptr) {
     return false;
@@ -420,6 +650,12 @@ int RunFrames(IExampleApp& app, SDL_Window& window, const Options& options, cons
 }
 
 int Run(const Options& options) {
+#if !MCUI_RENDER_EFFECTS
+  if (options.self_test) {
+    std::fputs("--self-test requires MCUI_RENDER_EFFECTS=ON.\n", stderr);
+    return 1;
+  }
+#endif
   constexpr bool kUseEs = MCUI_GLES_USE_ES;
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
                       kUseEs ? SDL_GL_CONTEXT_PROFILE_ES : SDL_GL_CONTEXT_PROFILE_CORE);
@@ -446,13 +682,13 @@ int Run(const Options& options) {
   GlApi gl;
   if (!LoadGlApi([](const char* name, void*) { return SDL_GL_GetProcAddress(name); }, nullptr,
                  gl) ||
-      (options.png != nullptr && gl.ReadPixels == nullptr)) {
+      ((options.png != nullptr || options.self_test) && gl.ReadPixels == nullptr)) {
     std::fputs("Required desktop GL/GLES entry points are unavailable.\n", stderr);
     return 1;
   }
 
   CaptureBuffer buffer(gl);
-  if (options.offscreen && !buffer.Init(options.width, options.height)) {
+  if (options.offscreen && !options.self_test && !buffer.Init(options.width, options.height)) {
     std::fputs("Could not create the offscreen framebuffer.\n", stderr);
     return 1;
   }
@@ -462,6 +698,9 @@ int Run(const Options& options) {
     std::fprintf(stderr, "Could not initialize GLES renderer: %s\n", renderer.LastError());
     return 1;
   }
+#if MCUI_RENDER_EFFECTS
+  if (options.self_test) return RunSelfTest(gl, renderer);
+#endif
   StdHeapAllocator allocator;
   const RoundScreenMask mask(options.width, options.height);
   if (!app.Init({{.width = options.width,
@@ -486,7 +725,7 @@ int main(int argc, char** argv) {
   if (!valid || options.help) {
     std::fprintf(valid ? stdout : stderr,
                  "Usage: %s [--width W] [--height H] [--frames N] [--round] "
-                 "[--offscreen [--save-png PATH]] [--json PATH] [--help]\n",
+                 "[--offscreen [--save-png PATH]] [--json PATH] [--self-test] [--help]\n",
                  argv[0]);
     return valid ? 0 : 1;
   }

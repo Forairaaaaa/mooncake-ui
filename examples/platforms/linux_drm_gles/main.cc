@@ -129,8 +129,15 @@ int Run(const Options& options) {
   DrmEglDisplay display;
   if (!display.Init(options.device)) return 1;
   GlApi gl;
-  if (!LoadGlApi(DrmEglDisplay::LoadProc, nullptr, gl)) {
-    std::fputs("Required GLES 3 entry points are unavailable.\n", stderr);
+  const char* missing = nullptr;
+  const auto load = [](const char* name, void* user_data) {
+    void* proc = DrmEglDisplay::LoadProc(name, nullptr);
+    auto& first_missing = *static_cast<const char**>(user_data);
+    if (proc == nullptr && first_missing == nullptr) first_missing = name;
+    return proc;
+  };
+  if (!LoadGlApi(load, &missing, gl)) {
+    std::fprintf(stderr, "Required GLES 3 entry point unavailable: %s\n", missing);
     return 1;
   }
   GlesRenderer renderer;

@@ -11,6 +11,7 @@ Examples follow a decoupled `apps/` × `platforms/` layout:
 | App | Layer | Description |
 | :--- | :--- | :--- |
 | `l1_benchmark` | L1 (`mcui::render`) | 15 deterministic rasterization and dirty-region benchmarks with a timing and coverage report |
+| `l1_cover_flow` | L1 rendering with L2 input and motion | Perspective album sleeves, fading reflections, and a reversible flip to a tracklist. Runs on `headless`, `sdl_gles`, and `linux_drm_gles`. |
 | `l1_confetti` | L1 (`mcui::render`) | Falling confetti with tumbling paper pieces (inspired by [canvas-confetti](https://github.com/catdad/canvas-confetti)); no input required |
 | `l1_thinking_orb` | L1 (`mcui::render`) | Cycling dotted orb animations (inspired by [thinking-orbs](https://github.com/Jakubantalik/thinking-orbs)); no input required |
 | `l3_settings` | L2 + L3 (`mcui::core`, `mcui::kit`) | Touch settings with inertial scrolling, sliders, themes, and a reset dialog on rectangular and round displays |
@@ -20,11 +21,17 @@ For `l1_thinking_orb`, `l3_settings`, and `l3_meters`, the build uses Python 3 w
 bake [Inter Tight](https://github.com/googlefonts/inter-gf-tight) (and [Tabler Icons](https://github.com/tabler/tabler-icons) for `l3_settings`).
 Pass `-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` to use the built-in font and skip downloads.
 
+Cover Flow builds with Effects and Vector enabled. With `-DMCUI_EXAMPLE_FETCH_ASSETS=OFF`
+it uses procedural sleeves and local or built-in font fallbacks. To verify the flipped tracklist,
+run the headless host with `--width 480 --height 320 --strip-rows 16 --frames 180 --verify-pixels`.
+
 ## Platforms
 
 | Platform | Target | Guide |
 | :--- | :--- | :--- |
 | `sdl` | Desktop (SDL2) | [`platforms/sdl/README.md`](platforms/sdl/README.md) |
+| `sdl_gles` | Desktop GPU (SDL2 with OpenGL 3.3 Core or OpenGL ES 3.0) | [SDL GLES guide](platforms/sdl_gles/README.md) |
+| `linux_drm_gles` | Embedded Linux GPU (DRM/KMS, GBM, EGL and evdev) | [Linux DRM GLES guide](platforms/linux_drm_gles/README.md) |
 | `linux_drm` | Embedded Linux (DRM/KMS and evdev) | [`platforms/linux_drm/README.md`](platforms/linux_drm/README.md) |
 | `headless` | Native CLI (default app: `l1_benchmark`) | [`platforms/headless/README.md`](platforms/headless/README.md) |
 | `wasm` | Browser (WebAssembly / Emscripten) | [`platforms/wasm/README.md`](platforms/wasm/README.md) |

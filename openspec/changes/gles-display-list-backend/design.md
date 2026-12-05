@@ -109,9 +109,11 @@ struct GlApi {
   void (*GetIntegerv)(GlEnum pname, GlInt* data) = nullptr;
   GlEnum (*GetError)() = nullptr;
 
-  // Optional (used only by host PNG capture, never called inside GlesRenderer::RenderDisplayList)
+  // Optional host readback, also used by the offscreen pixel self-test
   void (*ReadPixels)(GlInt x, GlInt y, GlSizei width, GlSizei height, GlEnum format, GlEnum type,
                      void* data) = nullptr;
+
+  void (*PolygonMode)(GlEnum face, GlEnum mode) = nullptr;
 
   bool Complete() const;
 };
@@ -120,7 +122,7 @@ bool LoadGlApi(GlProcLoader loader, void* user_data, GlApi& out_api);
 
 }
 ```
-Note: `GlApi::Complete()` checks every required function pointer except optional `ReadPixels`.
+`GlApi::Complete()` checks the shared profile entry points. `ReadPixels` is optional, and `GlesRenderer::Init` requires `PolygonMode` for `kGl330Core`.
 
 ### 2. `backends/gles/gles_backend.h`
 
@@ -187,7 +189,7 @@ class GlesRenderer {
   - `kSrc`: `GL_BLEND` disabled (or `(ONE, ZERO)`)
   - `kAdd` (under `MCUI_RENDER_EFFECTS`): `(ONE, ONE)`
   - `kScreen`: `(ONE, ONE_MINUS_SRC_COLOR, ONE, ONE_MINUS_SRC_ALPHA)`
-  - `kMultiply`: `(DST_COLOR, ONE_MINUS_SRC_ALPHA, ONE, ONE_MINUS_SRC_ALPHA)` (hardware fixed-function premultiplied multiply; exact match with software on opaque targets `dst_a == 1`, avoiding per-draw framebuffer snapshots)
+  - `kMultiply`: sample the current premultiplied destination from a separate scene copy and replace with `src.rgb * dst.rgb + src.rgb * (1 - dst.a) + dst.rgb * (1 - src.a)` and `src.a + dst.a - src.a * dst.a`. For indexed meshes, refresh the copy between triangles to preserve submission order for overlapping geometry.
   - `kDstIn`: `(ZERO, SRC_ALPHA)`
   - `kSrcIn`: `(DST_ALPHA, ZERO)`
 - **Round Screen Mask**: When `target.round_mask == true`, if rendering through the internal scene FBO (or via an elliptical mask uniform on all fragment shaders—uniform `u_round_mask` + `u_viewport` in fragment shaders is simplest and requires zero extra stencil/FBO passes!). Using an elliptical `u_round_mask` check directly in fragment shaders guarantees crisp round-screen masking in both direct and FBO paths with zero extra attachments.
@@ -202,29 +204,36 @@ class GlesRenderer {
    - Supports optional bound `AlphaMaskDesc` texture (`u_has_mask`, `u_mask_tex`, `u_mask_rect`).
 2. **`kProgramBlit` (Textured Quad & 2.5D Perspective / Deformable Mesh)**:
    - Vertex attributes: `a_pos_w` (`vec3`: `x, y, w`), `a_uv` (`vec2`: normalized `[0,1]` texcoords), `a_color` (`vec4`: straight RGBA `[0,1]`).
-   - Vertex shader outputs `gl_Position = vec4(ndc * a_pos_w.z, 0.0, a_pos_w.z)` so hardware rasterizer performs exact perspective-correct interpolation of `v_uv` and `v_color` when `w != 1.0`, and affine interpolation when `w == 1.0`!
+   - Vertex shader outputs `gl_Position = vec4(ndc * a_pos_w.z, 0.0, a_pos_w.z)` after normalizing positive mesh `w` values by the mesh maximum so hardware rasterizer performs exact perspective-correct interpolation of `v_uv` and `v_color` without clip-coordinate overflow for large homogeneous depths, and affine interpolation when `w == 1.0`.
    - Fragment shader samples `u_tex` (honoring `EdgeMode::kClamp` vs `EdgeMode::kTransparent` with transparent-border fade when UV is outside `[0, 1]`), modulates premultiplied texel by `v_color` (RGB × alpha) and `u_opacity`, applies optional `AlphaMaskDesc`, and outputs premultiplied RGBA.
+   - With a valid mask and `kSrc`, `kDstIn`, or `kSrcIn`, affine surface blits replay over the clipped bounds and evaluate mask-zero clearing before testing source coverage. Out-of-range transparent samples follow L1 blend semantics. Meshes apply this order within each covered triangle. Invalid non-null mask descriptors skip the command.
    - Used for `kBlit`, `kBlitSurface` (4 vertices transformed by `Matrix2D`), `kBlitMesh` (arbitrary vertex/index arrays), and cached fallback textures!
 3. **`kProgramKawaseDown` & `kProgramKawaseUp` (Dual-Kawase Blur for `kBackdropBlur`)**:
    - Standard 5-tap Dual-Kawase downsample and 8-tap Dual-Kawase upsample shaders operating on internal ping-pong FBO levels (half, quarter, eighth resolution depending on `params.radius`).
 4. **`kProgramBackdropComposite`**:
    - Reads the unblurred original premultiplied RGBA from `u_scene_tex` and the filtered premultiplied RGBA from `u_blur_tex` at `gl_FragCoord.xy / u_viewport` (writing into a distinct ping-pong scene FBO attachment before swapping `scene_tex`, avoiding undefined feedback loops).
-   - Blends `params.tint` over the filtered premultiplied RGBA (preserving transparent pixels when `radius == 0`, `tint.a == 0`, and `noise_amplitude == 0`), adds deterministic screen-space noise (`params.noise_amplitude`, `params.noise_seed`), interpolates between original RGBA and filtered RGBA by analytical rounded-rect coverage (`params.corner_radius`), and writes with replacement (`kSrc`) blending so both opaque and translucent targets match L1 semantics.
+   - Blends `params.tint` over the filtered premultiplied RGBA (preserving transparent pixels when `radius == 0`, `tint.a == 0`, and `noise_amplitude == 0`), adds deterministic screen-space noise (`params.noise_amplitude`, `params.noise_seed`), un-premultiplies both samples at partially covered corners, interpolates straight RGBA using the quantized analytical coverage, then re-premultiplies, and writes with replacement (`kSrc`) blending so both opaque and translucent targets match L1 semantics.
 5. **`kProgramBlitFbo`**:
-   - Simple full-screen triangle/quad blit copying `scene_fbo` color texture to `target.framebuffer` when the frame used an internal `scene_fbo` (i.e. whenever `kBackdropBlur` is present).
-   - When `target.clear == false` and `kBackdropBlur` is present, copy existing `target.framebuffer` pixels into `scene_fbo` via `GlApi::BlitFramebuffer` (`GL_READ_FRAMEBUFFER` = `target.framebuffer`, `GL_DRAW_FRAMEBUFFER` = `scene_fbo`, `GL_COLOR_BUFFER_BIT`, `GL_NEAREST`) before replaying commands, preserving zero CPU readback.
+   - Simple full-screen triangle/quad blit copying `scene_fbo` color texture to `target.framebuffer` when the frame used an internal `scene_fbo` (when a visible `kBackdropBlur` or `kMultiply` command is present).
+   - When `target.clear == false` and a scene FBO is needed, copy existing `target.framebuffer` pixels into `scene_fbo` via `GlApi::BlitFramebuffer` (`GL_READ_FRAMEBUFFER` = `target.framebuffer`, `GL_DRAW_FRAMEBUFFER` = `scene_fbo`, `GL_COLOR_BUFFER_BIT`, `GL_NEAREST`) before replaying commands, preserving zero CPU readback.
 
 ### Texture Cache & Fallback Bridge
 - **Source Texture Cache (`surface_cache_`)**:
   - Bounded array/vector of up to `config.max_cached_textures` entries.
-  - Key: `(data, width, height, stride_bytes, format)`. Tracks `content_version`, `last_used_frame`, `gl_tex`, and sampling state (`nearest` vs `bilinear`, `clamp`).
-  - Uploads unpack `kRgb565` / `kRgb565Swapped` / `kArgb8888` / `kAlpha8` into a reusable CPU staging vector as premultiplied `GL_RGBA8` (only on cache miss or `content_version` change).
+  - Key: `(data, width, height, stride_bytes, format)`. A nonzero `content_version` allows a cache hit without scanning pixels. For version zero, including `Canvas::Blit`, hash the visible byte range of each row and skip stride padding.
+  - Uploads unpack `kRgb565` / `kRgb565Swapped` / `kArgb8888` / `kAlpha8` into a reusable CPU staging vector as premultiplied `GL_RGBA8` on cache miss or a version or hash change.
 - **Fallback Raster Cache (`fallback_cache_`)**:
   - Handles `kText`, `kAlphaMask`, `kTtfText`, `kFillPath`, and `kStrokePath` (any draw command not shaded natively).
   - CPU-only `kCustomPass` commands (which require reading back previously composited framebuffer pixels into a CPU callback) are explicitly rejected during `RenderDisplayList` preflight with `RenderStatus::kInvalidConfig` and a diagnostic message in `LastError()`, preserving zero-readback GPU execution (callers targeting GPU frosted glass should use declarative `kBackdropBlur`).
-  - Computes a 64-bit content fingerprint from `cmd` fields (using `cmd.bounds`, `cmd.color`, text hash/inline bytes, mask pointer/size, `content_version`, `blend_mode`, etc.).
+  - Compares the serialized raster key fields, including the command type, bounds, clip, blend, color, version, and source identity. Bitmap text includes actual text bytes, font metrics and pointers, and fingerprints over the consumed glyphs and glyph bitmaps. Packed alpha masks hash only the visible intersection with the active clip rather than copying full mask buffers into the cache key.
   - On cache miss: rasterizes just that command into a reusable ARGB8888 `SoftwareRasterizer` staging buffer sized to `cmd.bounds` (with origin `cmd.bounds.TopLeft()`), uploads as premultiplied `GL_RGBA8`, and caches under LRU.
   - On cache hit (e.g., static HUD labels or icons): zero CPU rasterization, zero upload, single GPU quad draw!
+
+### GL state ownership
+
+Call with the owning context current and a framebuffer with a writable RGBA color attachment. Replay owns the viewport, scissor, blend, color mask, raster tests, pixel unpack state, geometry bindings, and texture/sampler units 0–3. The desktop core profile additionally sets polygon fill and disables framebuffer sRGB, color logic operations, sample masks, and primitive restart. The host configures draw and read attachments and re-establishes any shared state needed by its own passes.
+
+On any return with an initialized renderer and valid target dimensions, the target is bound for both draw and read with the target viewport. Program, VAO, array buffer, and texture/sampler bindings on units 0–3 are cleared, texture unit 0 is selected, and scissor and blending are disabled. Preflight rejection leaves the target pixels untouched.
 
 ## Platform Hosts
 
@@ -233,13 +242,14 @@ class GlesRenderer {
 - Supports `l1_cover_flow`, `l1_benchmark`, `l1_confetti`, `l1_thinking_orb`, `l3_settings`, `l3_meters` (using scoped normal variables—not `CACHE FORCE`—to enable `MCUI_RENDER_EFFECTS` / `MCUI_RENDER_VECTOR` for `l1_cover_flow`).
 - Selects `GlProfile::kGl330Core` on macOS/desktop OpenGL and `GlProfile::kGles300` when configured with OpenGL ES (or `-DMCUI_SDL_GLES_PROFILE=gles3`).
 - CLI options:
-  - `--width W`, `--height H`, `--frames N`, `--round`, `--offscreen`, `--save-png PATH`, `--json PATH`, `--help`.
+  - `--width W`, `--height H`, `--frames N`, `--round`, `--offscreen`, `--save-png PATH`, `--json PATH`, `--self-test`, `--help`.
   - In `--offscreen` mode: creates a hidden SDL window + offscreen FBO of `(width, height)`, renders `N` frames through `GlesRenderer`, reads back ONLY the final frame via `glReadPixels` to write PNG (reusing a small MIT PNG encoder / zlib or `HeadlessBackend`-style minimal uncompressed PNG writer—no extra external library needed!), writes JSON stats (`native_draw_calls`, `fallback_draw_calls`, `gpu_blur_passes`, `texture_uploads`, `texture_cache_hits`, `avg_frame_us`), and exits 0.
+  - With Effects enabled, `--self-test` compares real GPU output to `RenderToSurface` for multiply, masked blits and meshes, rounded backdrop blur, and padded texture uploads. Positive-radius blur compares against the software reference with a tolerance for the different kernels.
   - In interactive window mode: forwards keyboard/mouse/wheel to `IExampleApp::OnInput` and renders smoothly with vsync.
 
 ### 2. `examples/platforms/linux_drm_gles/`
 - Standalone Linux CMake project (`mcui_example_linux_drm_gles`) targeting Raspberry Pi / Embedded Linux SBCs without X11 or Wayland.
-- Uses `libdrm` + `libgbm` + `libEGL` + `libGLESv2` (dynamically queried via `eglGetProcAddress` into `GlApi`), reuses `examples/platforms/linux_drm/evdev_input.{h,cc}`, renders via `GlesRenderer` (`GlProfile::kGles300`), and page-flips GBM front buffers on DRM/KMS with clean CRTC restoration on exit/`SIGINT`/`SIGTERM`.
+- Uses `libdrm` + `libgbm` + `libEGL` + `libGLESv2` (resolve `GlApi` through `eglGetProcAddress`, then `dlsym(RTLD_DEFAULT, name)` for core symbols, and report the first missing required entry point), reuses `examples/platforms/linux_drm/evdev_input.{h,cc}`, renders via `GlesRenderer` (`GlProfile::kGles300`), and page-flips GBM front buffers on DRM/KMS with clean CRTC restoration on exit/`SIGINT`/`SIGTERM`.
 - Guarded cleanly on non-Linux hosts with clear CMake diagnostics.
 
 ## Files to Add or Modify
@@ -254,7 +264,7 @@ class GlesRenderer {
 - `tests/unit/test_gles_backend.cc`
 
 ### Modified Build Files
-- `CMakeLists.txt`: Add `option(MCUI_BUILD_GLES ... OFF)`, build `mcui_gles` when `MCUI_BUILD_GLES OR (PROJECT_IS_TOP_LEVEL AND MCUI_BUILD_HEADLESS)`, and add `test_gles_backend` under `BUILD_TESTING AND MCUI_BUILD_HEADLESS`.
+- `CMakeLists.txt`: Add `option(MCUI_BUILD_GLES ... OFF)`, build `mcui_gles` when `MCUI_BUILD_GLES OR (PROJECT_IS_TOP_LEVEL AND MCUI_BUILD_HEADLESS AND BUILD_TESTING)`, and add `test_gles_backend` under `BUILD_TESTING AND MCUI_BUILD_HEADLESS`.
 
 ### Added Example Hosts & Docs
 - `examples/platforms/sdl_gles/CMakeLists.txt`

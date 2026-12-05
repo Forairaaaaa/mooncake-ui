@@ -9,6 +9,10 @@ Under `MCUI_RENDER_EFFECTS`, `mcui::render` SHALL provide `MeshVertex`, `MeshVie
 - **WHEN** `Canvas::BlitQuad` records a 4-vertex perspective-projected quad (produced by `ProjectQuad3D` with distinct positive `w` depths) sampling a checkerboard or striped `SurfaceView`
 - **THEN** `SoftwareRasterizer` interpolates `(u/w, v/w, 1/w)` per pixel so texture straight lines remain continuous across the quad diagonal with no affine swimming artifact
 
+#### Scenario: Common depth rescaling preserves perspective
+- **WHEN** all three accepted homogeneous depths of a triangle are multiplied by a common positive factor
+- **THEN** the triangle remains visible and perspective interpolation preserves its sampling and color modulation
+
 #### Scenario: Per-vertex color and alpha modulation for reflections and depth shading
 - **WHEN** `Canvas::BlitQuad` or `Canvas::BlitMesh` specifies differing per-vertex `MeshVertex::color` values (e.g., top alpha 120 fading to bottom alpha 0, or darkened RGB on receding edges)
 - **THEN** `SoftwareRasterizer` linearly interpolates vertex RGBA (perspective-corrected when `perspective_correct == true`), modulates each sampled texel by the interpolated color and command `opacity`, and blends using `cmd.blend_mode`, `dither`, and `alpha_mask`
@@ -31,7 +35,7 @@ Under `MCUI_RENDER_EFFECTS`, `mcui::render` SHALL provide `MeshVertex`, `MeshVie
 
 #### Scenario: Strip-mode and full-frame pixel parity for `kBlitMesh`
 - **WHEN** a `DisplayList` containing `kBlitMesh` commands is rendered via `Compositor` in `kPartialStrip` mode (e.g., 16-row strips) and compared against `RenderToSurface` full-frame output
-- **THEN** pixel output matches bit-for-bit with zero mismatches across strip boundaries
+- **THEN** pixel output matches bit-for-bit across strip boundaries, including the axis-aligned RGB565 bilinear quad fast path
 
 ### Requirement: Declarative rounded backdrop blur (`kBackdropBlur`)
 Under `MCUI_RENDER_EFFECTS`, `mcui::render` SHALL provide `BackdropBlurParams`, `CmdType::kBackdropBlur`, and `Canvas::BackdropBlur` to record self-contained frosted-glass regions directly in `DrawCmd` without requiring `FrameArena` or opaque `user_data` pointers.
@@ -64,8 +68,12 @@ Enabling `kBlitMesh` and `kBackdropBlur` under `MCUI_RENDER_EFFECTS` SHALL prese
 - **THEN** all 6 gates (`CMake build and CTest`, `Undefined heap symbols`, `C++ stack frames`, `L3 link-time GC and symbol hygiene`, `Python unit tests`, `Headless pixel verification`) report `PASS`
 
 ### Requirement: Cover Flow flagship headless example (`l1_cover_flow`)
-The repository SHALL include an `examples/apps/l1_cover_flow/` example app demonstrating a clean, original MIT-licensed light-mode 4:3 (320x240 baseline) 3D album carousel using `BlitQuad` and `ProjectQuad3D`: uniform procedural blue-gradient placeholder sleeves with a centered geometric white beamed eighth-note glyph, single-camera 3D perspective corridor geometry with glossy white-floor reflections, crisp baked 4-bit Inter Tight sans-serif typography, and reversible 180-degree Y-axis flip open/close transitions into a tall steel-blue-header tracklist overlay while side covers part symmetrically behind its edges—runnable on both `examples/platforms/headless` and `examples/platforms/sdl_gles`.
+The repository SHALL include an original MIT-licensed `examples/apps/l1_cover_flow/` example for `examples/platforms/headless`. The app SHALL demonstrate a light-mode 3D album carousel built with `BlitQuad` and `ProjectQuad3D` and a reversible Y-axis flip into a tracklist.
+
+#### Scenario: The carousel shows the tracklist after its open transition
+- **WHEN** the demo opens the centered album
+- **THEN** the center cover flips 180 degrees into a tall steel-blue-header tracklist while side covers part symmetrically. The carousel uses uniform procedural blue-gradient placeholder sleeves with a centered white beamed eighth-note, a shared projection, fading floor reflections, and baked 4-bit Inter Tight when available
 
 #### Scenario: Headless Cover Flow renders with zero pixel mismatches
-- **WHEN** `examples/platforms/headless` is built with `-DMCUI_EXAMPLE_APP=l1_cover_flow` and run with `--width 480 --height 320 --strip-rows 16 --frames 60 --verify-pixels --save-png <path> --json <path>`
-- **THEN** the executable exits 0, reports `PIXEL_VERIFY: PASS` and `RESULT: PASS` with `pixel_mismatches == 0`, and writes a valid PNG image
+- **WHEN** `examples/platforms/headless` is built with `-DMCUI_EXAMPLE_APP=l1_cover_flow -DMCUI_EXAMPLE_FETCH_ASSETS=OFF` and run with `--width 480 --height 320 --strip-rows 16 --frames 180 --verify-pixels --save-png <path> --json <path>`
+- **THEN** the executable exits 0, reports `PIXEL_VERIFY: PASS` and `RESULT: PASS` with `pixel_mismatches == 0`, and writes a valid PNG image of the flipped tracklist state

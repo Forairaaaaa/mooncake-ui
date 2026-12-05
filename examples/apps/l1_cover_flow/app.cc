@@ -527,15 +527,14 @@ class CoverFlow final : public IExampleApp {
         return ax == bx ? a->item < b->item : ax > bx;
       });
 
-      std::array<ProjectedSleeve, kSlotCount> sleeves{};
       for (int i = 0; i < count; ++i) {
-        sleeves[i] = ProjectSleeve(*order[i]);
+        sleeves_[i] = ProjectSleeve(*order[i]);
       }
       for (int i = 0; i < count; ++i) {
-        DrawSleeve(canvas, sleeves[i], true);
+        DrawSleeve(canvas, sleeves_[i], true);
       }
       for (int i = 0; i < count; ++i) {
-        DrawSleeve(canvas, sleeves[i], false);
+        DrawSleeve(canvas, sleeves_[i], false);
       }
       DrawCaption(canvas, AlbumIndex(CenteredItem()));
       canvas.ExitClipScope(view_scope);
@@ -1062,6 +1061,7 @@ class CoverFlow final : public IExampleApp {
   OwnedSurface card_;
   OwnedSurface caption_;
   std::array<CoverSlot, kSlotCount> slots_{};
+  std::array<ProjectedSleeve, kSlotCount> sleeves_{};
   PointF center_;
   Rect stage_clip_;
   Rect viewport_clip_;

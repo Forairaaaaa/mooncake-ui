@@ -22,9 +22,10 @@
 
 ## 4. Flagship Example (`l1_cover_flow`) & Headless Host Support
 - [x] 4.1 Update `examples/platforms/headless/CMakeLists.txt` and `examples/platforms/headless/main.cc` to support `l1_cover_flow` (enabling `MCUI_RENDER_EFFECTS` and `MCUI_RENDER_VECTOR`, and allocating `EffectsScratch`, `VectorScratch`, and `FrameArena` conditionally when those modules are enabled).
-- [x] 4.2 Create `examples/apps/l1_cover_flow/CMakeLists.txt` and `examples/apps/l1_cover_flow/app.cc` rendering a rich iPod-style 5-card 3D Cover Flow carousel (procedurally rendered album art, perspective quads, fading reflections, depth shading, smooth animated transitions, and a rounded frosted-glass HUD pill via `Canvas::BackdropBlur`).
+- [x] 4.2 Create `examples/apps/l1_cover_flow/CMakeLists.txt` and `examples/apps/l1_cover_flow/app.cc` rendering a rich iPod-style 5-card 3D Cover Flow carousel (procedural placeholder sleeves, perspective quads, fading floor reflections, and a reversible tracklist flip).
 
 ## 5. Verification & Gates
+- [x] Verify homogeneous depth rescaling and bit-exact RGB565 bilinear quad sampling across a 16-row strip boundary.
 - [x] 5.1 Run `python3 tools/check_gates.py` and verify all 6 release gates pass (zero warnings on both `headless` and `headless-all`, zero heap symbols, stack frames <= 1024 B, L3 GC hygiene, Python tests, headless pixel verification).
-- [x] 5.2 Build `examples/platforms/headless` with `-DMCUI_EXAMPLE_APP=l1_cover_flow` and run `--width 480 --height 320 --strip-rows 16 --frames 60 --verify-pixels --save-png <out.png> --json <out.json>` (plus a direct-mode run) verifying `PIXEL_VERIFY: PASS` and `pixel_mismatches == 0`.
+- [x] 5.2 Build `examples/platforms/headless` with `-DMCUI_EXAMPLE_APP=l1_cover_flow -DMCUI_EXAMPLE_FETCH_ASSETS=OFF` and run `--width 480 --height 320 --strip-rows 16 --frames 180 --verify-pixels --save-png <out.png> --json <out.json>` (plus a direct-mode run) verifying `PIXEL_VERIFY: PASS` and `pixel_mismatches == 0`.
 - [x] 5.3 Verify comment hygiene (invariant-only outside `examples/`), strict L1 layer boundaries, and clean git status (no untracked build artifacts).

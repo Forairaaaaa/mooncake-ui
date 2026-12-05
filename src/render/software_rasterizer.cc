@@ -1513,18 +1513,18 @@ struct TriangleEdge {
 };
 
 struct MeshVaryings {
-  MeshVaryings(const MeshVertex& vertex, bool perspective)
-      : inv_w(perspective ? 1.0 / vertex.w : 1.0),
-        u(vertex.u * inv_w),
-        v(vertex.v * inv_w),
+  MeshVaryings(const MeshVertex& vertex, double w_scale, double u_ref, double v_ref)
+      : inv_w(w_scale > 0 ? w_scale / vertex.w : 1.0),
+        du((vertex.u - u_ref) * inv_w),
+        dv((vertex.v - v_ref) * inv_w),
         r(vertex.color.r * inv_w),
         g(vertex.color.g * inv_w),
         b(vertex.color.b * inv_w),
         a(vertex.color.a * inv_w) {}
 
   double inv_w;
-  double u;
-  double v;
+  double du;
+  double dv;
   double r;
   double g;
   double b;
@@ -1578,9 +1578,10 @@ void DrawMeshTriangle(const RasterArea<false>& area, const MeshBlit& mesh,
   const MeshVertex& third = signed_area > 0 ? c : b;
   const TriangleEdge edge0(second, third), edge1(third, a), edge2(a, second);
   const double inv_area = 1.0 / std::abs(signed_area);
-  const MeshVaryings first_value(a, mesh.perspective_correct);
-  const MeshVaryings second_value(second, mesh.perspective_correct);
-  const MeshVaryings third_value(third, mesh.perspective_correct);
+  const double w_scale = mesh.perspective_correct ? std::max({a.w, b.w, c.w}) : 0.0;
+  const MeshVaryings first_value(a, w_scale, a.u, a.v);
+  const MeshVaryings second_value(second, w_scale, a.u, a.v);
+  const MeshVaryings third_value(third, w_scale, a.u, a.v);
 
   const Rect& clip = area.clip;
   const auto limit = [](float coord, int first, int last) {
@@ -1618,15 +1619,15 @@ void DrawMeshTriangle(const RasterArea<false>& area, const MeshBlit& mesh,
         return b0 * base + b1 * second_value.*field + b2 * third_value.*field;
       };
       const double inv_w = mesh.perspective_correct ? interpolate(&MeshVaryings::inv_w) : 1.0;
-      if (inv_w <= 1e-8) {
+      if (inv_w <= 0.0) {
         continue;
       }
       const double u =
-          mesh.perspective_correct ? interpolate(&MeshVaryings::u) / inv_w
-                                   : interpolate(&MeshVaryings::u);
+          a.u + (mesh.perspective_correct ? interpolate(&MeshVaryings::du) / inv_w
+                                          : interpolate(&MeshVaryings::du));
       const double v =
-          mesh.perspective_correct ? interpolate(&MeshVaryings::v) / inv_w
-                                   : interpolate(&MeshVaryings::v);
+          a.v + (mesh.perspective_correct ? interpolate(&MeshVaryings::dv) / inv_w
+                                          : interpolate(&MeshVaryings::dv));
       PremulPixel pixel{};
       if (SampleMeshTexel(mesh, u, v, pixel)) {
         const auto channel = [&](double MeshVaryings::* field) {
@@ -1661,7 +1662,7 @@ bool TryDrawRgb565MeshQuad(const RasterArea<false>& area, const DrawCmd& cmd) {
   const MeshVertex* corners[4]{};
   unsigned corner_bits[4];
   const float depth = mesh.vertices[0].w;
-  if (mesh.perspective_correct && !(depth > 1e-6f && 1.0 / depth > 1e-8)) {
+  if (mesh.perspective_correct && (!std::isfinite(depth) || depth <= 1e-6f)) {
     return false;
   }
   for (unsigned i = 0; i < 4; ++i) {
@@ -1728,7 +1729,7 @@ bool TryDrawRgb565MeshQuad(const RasterArea<false>& area, const DrawCmd& cmd) {
                     static_cast<int16_t>(clip_bottom - clip_top)};
   const DrawCmd surface_cmd{
       .type = CmdType::kBlitSurface,
-      .bounds = quad_area.clip,
+      .bounds = cmd.bounds,
       .payload = {.blit_surface = {mesh.src, transform, mesh.sample_mode, mesh.opacity,
                                    mesh.edge_mode}},
       .blend_mode = cmd.blend_mode};

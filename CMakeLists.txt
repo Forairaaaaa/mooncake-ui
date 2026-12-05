@@ -209,8 +209,12 @@ if(MCUI_BUILD_WASM OR (PROJECT_IS_TOP_LEVEL AND MCUI_BUILD_HEADLESS))
   mcui_compile_settings(mcui_wasm)
 endif()
 
+if(PROJECT_IS_TOP_LEVEL)
+  include(CTest)
+endif()
+
 option(MCUI_BUILD_GLES "Build the GLES DisplayList backend" OFF)
-if(MCUI_BUILD_GLES OR (PROJECT_IS_TOP_LEVEL AND MCUI_BUILD_HEADLESS))
+if(MCUI_BUILD_GLES OR (PROJECT_IS_TOP_LEVEL AND MCUI_BUILD_HEADLESS AND BUILD_TESTING))
   add_library(mcui_gles STATIC
     backends/gles/gl_api.cc
     backends/gles/gles_backend.cc
@@ -222,7 +226,6 @@ if(MCUI_BUILD_GLES OR (PROJECT_IS_TOP_LEVEL AND MCUI_BUILD_HEADLESS))
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)
-  include(CTest)
   if(BUILD_TESTING AND MCUI_BUILD_HEADLESS)
     foreach(test IN ITEMS dirty_tracker compositor ergonomics font m5gfx_backend wasm_backend
                           raster_quality gles_backend)

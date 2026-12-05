@@ -29,5 +29,6 @@ add_executable(mcui_example_linux_drm_gles main.cc drm_egl_display.cc ../linux_d
 target_compile_features(mcui_example_linux_drm_gles PRIVATE cxx_std_20)
 target_compile_definitions(mcui_example_linux_drm_gles PRIVATE _FILE_OFFSET_BITS=64 EGL_NO_X11)
 target_compile_options(mcui_example_linux_drm_gles PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
+target_link_options(mcui_example_linux_drm_gles PRIVATE "LINKER:--no-as-needed")
 target_link_libraries(mcui_example_linux_drm_gles PRIVATE
-  mcui_gles mcui_example_${MCUI_EXAMPLE_APP} PkgConfig::DRM_GLES)
+  mcui_gles mcui_example_${MCUI_EXAMPLE_APP} PkgConfig::DRM_GLES ${CMAKE_DL_LIBS})

@@ -14,11 +14,12 @@ Set `MCUI_EXAMPLE_APP` to `l1_cover_flow`, `l1_benchmark` (default),
 `l1_confetti`, `l1_thinking_orb`, `l3_settings`, or `l3_meters`.
 Set `MCUI_SDL_GLES_PROFILE=gles3` for an SDL2 setup providing OpenGL ES 3.0.
 The default `gl330` uses a desktop core context. Arrow keys, Enter, Backspace,
-mouse drag, and wheel events are forwarded to the app. Escape closes the window.
+mouse drag, and wheel events are forwarded to the app. Escape closes the window
+for most apps. In Cover Flow, Escape maps to Back. Close the window to quit.
 
 ```sh
 ./build/examples/sdl-gles/mcui_example_sdl_gles --offscreen --width 480 --height 320 \
-  --frames 60 --save-png /tmp/cover-flow.png --json /tmp/cover-flow.json
+  --frames 180 --save-png /tmp/cover-flow.png --json /tmp/cover-flow.json
 ```
 
 `--round` applies elliptical clipping. Offscreen mode requires a platform video
@@ -27,3 +28,7 @@ It advances the app by 16 ms per frame and reads back the final image only when
 `--save-png` is supplied. JSON draw and cache counters are totals unless prefixed
 with `last_frame_`. The average frame time measures CPU recording and GL
 submission, excluding buffer swap and PNG capture.
+
+Run `./build/examples/sdl-gles/mcui_example_sdl_gles --self-test` in an Effects-enabled
+build such as Cover Flow. The hidden-window test compares real GPU pixels with software
+replay and returns nonzero if any case fails. It exercises GPU blur independently of the app.

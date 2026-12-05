@@ -60,6 +60,13 @@ inline constexpr GlEnum kCullFace = 0x0B44;
 inline constexpr GlEnum kDither = 0x0BD0;
 inline constexpr GlEnum kRasterizerDiscard = 0x8C89;
 inline constexpr GlEnum kFramebufferSrgb = 0x8DB9;
+inline constexpr GlEnum kColorLogicOp = 0x0BF2;
+inline constexpr GlEnum kPrimitiveRestart = 0x8F9D;
+inline constexpr GlEnum kSampleAlphaToCoverage = 0x809E;
+inline constexpr GlEnum kSampleCoverage = 0x80A0;
+inline constexpr GlEnum kSampleMask = 0x8E51;
+inline constexpr GlEnum kFrontAndBack = 0x0408;
+inline constexpr GlEnum kPolygonFill = 0x1B02;
 inline constexpr GlEnum kFuncAdd = 0x8006;
 inline constexpr GlEnum kUnpackAlignment = 0x0CF5;
 inline constexpr GlEnum kUnpackRowLength = 0x0CF2;
@@ -147,6 +154,8 @@ struct GlApi {
 
   void (*ReadPixels)(GlInt x, GlInt y, GlSizei width, GlSizei height, GlEnum format, GlEnum type,
                      void* data) = nullptr;
+
+  void (*PolygonMode)(GlEnum face, GlEnum mode) = nullptr;
 
   bool Complete() const;
 };
