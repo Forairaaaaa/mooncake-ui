@@ -16,6 +16,7 @@
 #include "common/example_app.h"
 #include "headless_backend.h"
 #include "mooncake_ui/render/compositor.h"
+#include "mooncake_ui/render/frame_arena.h"
 #include "mooncake_ui/render/owned_surface.h"
 #include "mooncake_ui/render/software_rasterizer.h"
 #include "mooncake_ui/render/std_allocator.h"
@@ -66,6 +67,7 @@ struct Options {
   uint32_t frames = 670;
   bool verify_pixels = false;
   const char* png_path = nullptr;
+  const char* dirty_png_path = nullptr;
   const char* json_path = nullptr;
 };
 
@@ -81,6 +83,74 @@ struct Summary {
 struct PixelReference {
   render::OwnedSurface surface;
   render::SoftwareRasterizer rasterizer;
+};
+
+struct RenderWorkspace {
+#if MCUI_RENDER_EFFECTS
+  render::FrameArena effects_storage;
+  render::EffectsScratch effects;
+#endif
+#if MCUI_RENDER_VECTOR
+  render::FrameArena vector_storage;
+#endif
+#if MCUI_RENDER_EFFECTS || MCUI_RENDER_VECTOR
+  render::FrameArena frame_arena;
+#endif
+
+  bool Init(render::IAllocator& allocator, const DisplayCaps& caps,
+            render::SoftwareRasterizer& rasterizer, PixelReference* reference) {
+#if MCUI_RENDER_EFFECTS
+    const std::size_t area = static_cast<std::size_t>(caps.width) * caps.height;
+    const std::size_t planes = 2 * area * render::BytesPerPixel(caps.format);
+    const std::size_t blur = render::StackBlurScratchBytes(caps.width, caps.height, 1, caps.format);
+    const std::size_t capacity = planes + blur;
+    if (effects_storage.Init(allocator, capacity) != RenderStatus::kOk) {
+      return false;
+    }
+    effects = {effects_storage.AllocRaw(capacity), capacity};
+#endif
+#if MCUI_RENDER_VECTOR
+    const std::size_t vector_capacity = 96 * 1024 + sizeof(float) * caps.width;
+    if (vector_storage.Init(allocator, vector_capacity) != RenderStatus::kOk) {
+      return false;
+    }
+    const render::VectorScratch scratch{vector_storage.AllocRaw(vector_capacity), vector_capacity};
+    rasterizer.SetVectorScratch(scratch);
+    if (reference != nullptr) {
+      reference->rasterizer.SetVectorScratch(scratch);
+    }
+#else
+    (void)rasterizer;
+    (void)reference;
+#endif
+#if MCUI_RENDER_EFFECTS || MCUI_RENDER_VECTOR
+    return frame_arena.Init(allocator, 32 * 1024) == RenderStatus::kOk;
+#else
+    (void)allocator;
+    (void)caps;
+    return true;
+#endif
+  }
+
+  render::FrameArena* BeginRecord() {
+#if MCUI_RENDER_EFFECTS || MCUI_RENDER_VECTOR
+    // History retains command hashes. The mesh geometry is only needed until this frame renders.
+    frame_arena.Reset();
+    return &frame_arena;
+#else
+    return nullptr;
+#endif
+  }
+
+  RenderStatus RenderReference(PixelReference& pixels, const Surface& target,
+                               const DisplayList& list, const DisplayCaps& caps) const {
+#if MCUI_RENDER_EFFECTS
+    return render::RenderToSurface(pixels.rasterizer, target, list, kClearColor, true, caps.mask,
+                                   effects);
+#else
+    return render::RenderToSurface(pixels.rasterizer, target, list, kClearColor, true, caps.mask);
+#endif
+  }
 };
 
 template <typename Integer>
@@ -125,11 +195,17 @@ bool ParseOptions(int argc, char** argv, Options& options) {
       if (!ParseInteger(value, options.frames) || options.frames == 0) {
         return false;
       }
-    } else if (name == "--save-png" || name == "--json") {
+    } else if (name == "--save-png" || name == "--save-dirty-png" || name == "--json") {
       if (value.empty() || value.starts_with("--")) {
         return false;
       }
-      (name == "--save-png" ? options.png_path : options.json_path) = argv[i];
+      if (name == "--save-png") {
+        options.png_path = argv[i];
+      } else if (name == "--save-dirty-png") {
+        options.dirty_png_path = argv[i];
+      } else {
+        options.json_path = argv[i];
+      }
     } else {
       return false;
     }
@@ -172,7 +248,8 @@ void ComparePixels(const HeadlessBackend& backend, const Surface& reference, uin
 }
 
 bool RunFrames(IExampleApp& app, const HeadlessBackend& backend, Compositor& compositor,
-               DisplayList& list, uint32_t frames, PixelReference* pixels, Summary& summary) {
+               DisplayList& list, uint32_t frames, PixelReference* pixels,
+               RenderWorkspace& workspace, Summary& summary) {
   const DisplayCaps caps = backend.Caps();
   const Surface reference = pixels == nullptr ? Surface{} : pixels->surface.MutableSurface();
   for (uint32_t frame = 0; frame < frames; ++frame) {
@@ -184,13 +261,12 @@ bool RunFrames(IExampleApp& app, const HeadlessBackend& backend, Compositor& com
     }
 
     auto start = Clock::now();
-    Canvas canvas(list, {0, 0, caps.width, caps.height});
+    Canvas canvas(list, {0, 0, caps.width, caps.height}, workspace.BeginRecord());
     app.Render(canvas);
     Clock::duration record_time{};
     if (pixels != nullptr) {
       record_time = Clock::now() - start;
-      const auto status = render::RenderToSurface(pixels->rasterizer, reference, list, kClearColor,
-                                                  true, caps.mask);
+      const auto status = workspace.RenderReference(*pixels, reference, list, caps);
       if (status != RenderStatus::kOk) {
         std::fprintf(stderr, "Reference render failed at frame=%" PRIu32 " (status %d).\n", frame,
                      static_cast<int>(status));
@@ -278,6 +354,12 @@ int Run(const Options& options) {
 
   HeadlessBackend backend(caps);
   render::SoftwareRasterizer rasterizer;
+  RenderWorkspace workspace;
+  PixelReference* const reference = pixels ? &*pixels : nullptr;
+  if (!workspace.Init(allocator, caps, rasterizer, reference)) {
+    std::fputs("Could not allocate the render workspace.\n", stderr);
+    return 1;
+  }
   if (options.round) {
     const render::Rect bounds{0, 0, caps.width, caps.height};
     if (!strip) {
@@ -298,6 +380,9 @@ int Run(const Options& options) {
                          .prev_cmd_storage = history.List().MutableData(),
                          .prev_cmd_capacity = history.List().Capacity(),
                          .clear_color = kClearColor,
+#if MCUI_RENDER_EFFECTS
+                         .effects_scratch = workspace.effects,
+#endif
                          .prev_cmd_index_slots = history_index.data(),
                          .prev_cmd_index_capacity = history_index.size()});
 
@@ -308,13 +393,17 @@ int Run(const Options& options) {
   }
   Summary summary;
   const bool frames_ok = RunFrames(app, backend, compositor, current.List(), options.frames,
-                                   pixels ? &*pixels : nullptr, summary);
+                                   reference, workspace, summary);
   app.Shutdown();
 
   bool passed = frames_ok && summary.pixel_mismatches == 0;
   const char* pixel_status = !options.verify_pixels ? "SKIPPED" : (passed ? "PASS" : "FAIL");
   if (options.png_path != nullptr && !backend.SavePng(options.png_path)) {
     std::fprintf(stderr, "Could not write PNG to '%s'.\n", options.png_path);
+    passed = false;
+  }
+  if (options.dirty_png_path != nullptr && !backend.SaveDirtyOverlayPng(options.dirty_png_path)) {
+    std::fprintf(stderr, "Could not write dirty overlay to '%s'.\n", options.dirty_png_path);
     passed = false;
   }
   const char* app_name = app.Name();
@@ -338,7 +427,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr,
                  "Usage: %s [--width W] [--height H] [--frames N] [--round] [--swapped] "
                  "[--strip-rows N] [--verify-pixels] "
-                 "[--save-png PATH] [--json PATH]\n",
+                 "[--save-png PATH] [--save-dirty-png PATH] [--json PATH]\n",
                  argv[0]);
     return 1;
   }

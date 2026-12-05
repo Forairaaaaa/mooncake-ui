@@ -6,7 +6,8 @@ if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-set(MCUI_HEADLESS_SUPPORTED_APPS l1_confetti l1_benchmark l1_thinking_orb l3_settings l3_meters)
+set(MCUI_HEADLESS_SUPPORTED_APPS
+    l1_confetti l1_benchmark l1_thinking_orb l1_cover_flow l3_settings l3_meters)
 set(MCUI_EXAMPLE_APP l1_benchmark CACHE STRING "Example app to build")
 set_property(CACHE MCUI_EXAMPLE_APP PROPERTY STRINGS ${MCUI_HEADLESS_SUPPORTED_APPS})
 if(NOT MCUI_EXAMPLE_APP IN_LIST MCUI_HEADLESS_SUPPORTED_APPS)
@@ -18,6 +19,11 @@ endif()
 set(MCUI_BUILD_HEADLESS ON CACHE BOOL "Build the headless backend" FORCE)
 set(MCUI_BUILD_WASM OFF CACHE BOOL "Build the WebAssembly backend" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "Build tests" FORCE)
+if(MCUI_EXAMPLE_APP STREQUAL "l1_cover_flow")
+  set(MCUI_RENDER_EFFECTS ON)
+  set(MCUI_RENDER_VECTOR ON)
+endif()
+
 add_subdirectory(../../.. mooncake-ui EXCLUDE_FROM_ALL)
 add_subdirectory(../../apps/${MCUI_EXAMPLE_APP} example_app)
 

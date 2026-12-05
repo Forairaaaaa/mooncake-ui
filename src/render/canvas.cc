@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -728,21 +729,82 @@ bool Canvas::AlphaMaskTransform(uint32_t id, const SurfaceView& alpha8_src,
 }
 
 #if MCUI_RENDER_EFFECTS
+namespace {
+
+Rect PixelPassBounds(const Rect& rect, const Rect& clip, const Matrix2D& transform) {
+  if (rect.Empty() || clip.Empty()) {
+    return {};
+  }
+  return detail::AffineBounds(
+      transform, {static_cast<float>(rect.x), static_cast<float>(rect.y)},
+      {static_cast<float>(rect.x + rect.width), static_cast<float>(rect.y + rect.height)},
+      {static_cast<float>(clip.x), static_cast<float>(clip.y)},
+      {static_cast<float>(clip.x + clip.width), static_cast<float>(clip.y + clip.height)});
+}
+
+template <typename T>
+bool MeshStorageBytes(const T* data, uint16_t count, std::size_t& bytes) {
+  const auto address = reinterpret_cast<std::uintptr_t>(data);
+  return data != nullptr && address % alignof(T) == 0 &&
+         CheckedMulSize(count, sizeof(T), bytes) &&
+         bytes <= std::numeric_limits<std::uintptr_t>::max() - address;
+}
+
+uint64_t HashMesh(const MeshView& mesh) {
+  uint64_t hash = 14695981039346656037ull;
+  const auto mix = [&]<typename T>(T field) {
+    uint64_t value = field;
+    for (std::size_t i = 0; i < sizeof(T); ++i) {
+      hash = (hash ^ static_cast<uint8_t>(value)) * 1099511628211ull;
+      value >>= 8;
+    }
+  };
+  mix(mesh.vertex_count);
+  mix(mesh.index_count);
+  for (std::size_t i = 0; i < mesh.vertex_count; ++i) {
+    const MeshVertex& vertex = mesh.vertices[i];
+    for (float coordinate : {vertex.x, vertex.y, vertex.w, vertex.u, vertex.v}) {
+      mix(coordinate == 0.0f ? 0u : std::bit_cast<uint32_t>(coordinate));
+    }
+    mix(vertex.color.r);
+    mix(vertex.color.g);
+    mix(vertex.color.b);
+    mix(vertex.color.a);
+  }
+  for (std::size_t i = 0; i < mesh.index_count; ++i) {
+    mix(mesh.indices[i]);
+  }
+  return hash;
+}
+
+bool MeshExtents(const MeshView& mesh, bool perspective_correct, PointF& lo, PointF& hi) {
+  lo = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
+  hi = {-lo.x, -lo.y};
+  for (std::size_t i = 0; i < mesh.index_count; ++i) {
+    if (mesh.indices[i] >= mesh.vertex_count) {
+      return false;
+    }
+    const MeshVertex& vertex = mesh.vertices[mesh.indices[i]];
+    if (!std::isfinite(vertex.x) || !std::isfinite(vertex.y) || !std::isfinite(vertex.w) ||
+        !std::isfinite(vertex.u) || !std::isfinite(vertex.v) ||
+        (perspective_correct && vertex.w <= 1e-6f)) {
+      return false;
+    }
+    lo = {std::min(lo.x, vertex.x), std::min(lo.y, vertex.y)};
+    hi = {std::max(hi.x, vertex.x), std::max(hi.y, vertex.y)};
+  }
+  return true;
+}
+
+}
+
 bool Canvas::CustomPixelPass(uint32_t id, const Rect& rect, PixelPassFn fn, const void* user_data,
                             uint16_t read_radius, uint32_t content_version,
                             const Rect& dirty_hint) {
   if (fn == nullptr) {
     return false;
   }
-  const Rect clip = ClipBounds().Intersect(clip_);
-  if (rect.Empty() || clip.Empty()) {
-    return true;
-  }
-  const Rect bounds = detail::AffineBounds(
-      transform_, {static_cast<float>(rect.x), static_cast<float>(rect.y)},
-      {static_cast<float>(rect.x + rect.width), static_cast<float>(rect.y + rect.height)},
-      {static_cast<float>(clip.x), static_cast<float>(clip.y)},
-      {static_cast<float>(clip.x + clip.width), static_cast<float>(clip.y + clip.height)});
+  const Rect bounds = PixelPassBounds(rect, ClipBounds().Intersect(clip_), transform_);
   if (bounds.Empty()) {
     return true;
   }
@@ -750,6 +812,102 @@ bool Canvas::CustomPixelPass(uint32_t id, const Rect& rect, PixelPassFn fn, cons
   cmd.content_version = content_version;
   cmd.payload.custom_pass = {fn, user_data, read_radius};
   return list_.Push(cmd);
+}
+
+bool Canvas::BackdropBlur(uint32_t id, const Rect& rect, const BackdropBlurParams& params,
+                          uint32_t content_version, const Rect& dirty_hint) {
+  if (params.corner_radius < 0) {
+    return false;
+  }
+  const Rect bounds = PixelPassBounds(rect, ClipBounds().Intersect(clip_), transform_);
+  if (bounds.Empty()) {
+    return true;
+  }
+  DrawCmd cmd = MakeCommand(id, CmdType::kBackdropBlur, bounds, {}, dirty_hint);
+  cmd.content_version = content_version;
+  BackdropBlurParams effective = params;
+  effective.corner_radius = std::min<int16_t>(params.corner_radius,
+                                              std::min(bounds.width, bounds.height) / 2);
+  std::construct_at(&cmd.payload.backdrop_blur,
+                    decltype(cmd.payload.backdrop_blur){effective});
+  return list_.Push(cmd);
+}
+
+bool Canvas::BlitMesh(uint32_t id, const SurfaceView& src, const MeshView& mesh,
+                      SampleMode sample, uint32_t content_version, BlendMode blend,
+                      uint8_t opacity, bool dither, const Rect& dirty_hint, EdgeMode edge_mode,
+                      bool perspective_correct) {
+  const bool transformed = !transform_.IsIdentity();
+  std::size_t vertex_bytes = 0;
+  std::size_t index_bytes = 0;
+  if (!src.Valid() || !ValidBlend(blend) || sample > SampleMode::kBilinear ||
+      edge_mode > EdgeMode::kClamp || mesh.vertex_count < 3 || mesh.index_count < 3 ||
+      mesh.index_count % 3 != 0 || (transformed && arena_ == nullptr) ||
+      !MeshStorageBytes(mesh.vertices, mesh.vertex_count, vertex_bytes) ||
+      !MeshStorageBytes(mesh.indices, mesh.index_count, index_bytes)) {
+    return false;
+  }
+
+  MeshView finalized = mesh;
+  const std::size_t checkpoint = arena_ == nullptr ? 0 : arena_->Checkpoint();
+  const auto rollback = [&](bool result) {
+    if (arena_ != nullptr) {
+      arena_->Rollback(checkpoint);
+    }
+    return result;
+  };
+  if (arena_ != nullptr) {
+    auto* vertices = static_cast<MeshVertex*>(
+        arena_->CopyBytes(mesh.vertices, vertex_bytes, alignof(MeshVertex)));
+    const auto* indices = static_cast<const uint16_t*>(
+        arena_->CopyBytes(mesh.indices, index_bytes, alignof(uint16_t)));
+    if (vertices == nullptr || indices == nullptr) {
+      return rollback(false);
+    }
+    if (transformed) {
+      for (std::size_t i = 0; i < mesh.vertex_count; ++i) {
+        const PointF point = transform_.TransformPoint({vertices[i].x, vertices[i].y});
+        vertices[i].x = point.x;
+        vertices[i].y = point.y;
+      }
+    }
+    finalized.vertices = vertices;
+    finalized.indices = indices;
+  }
+
+  PointF lo, hi;
+  if (!MeshExtents(finalized, perspective_correct, lo, hi)) {
+    return rollback(false);
+  }
+  const auto clamp = [](float value) {
+    return static_cast<int>(std::clamp<float>(value, std::numeric_limits<int16_t>::min(),
+                                             std::numeric_limits<int16_t>::max()));
+  };
+  const Rect bounds = GeometryBounds(clamp(std::floor(lo.x)), clamp(std::floor(lo.y)),
+                                     clamp(std::ceil(hi.x)), clamp(std::ceil(hi.y)));
+  DrawCmd cmd = MakeCommand(id, CmdType::kBlitMesh, bounds, {}, dirty_hint);
+  cmd.content_version = content_version;
+  cmd.blend_mode = blend;
+  cmd.dither = dither;
+  BindAlphaMask(cmd);
+  if (bounds.Intersect(cmd.clip).Empty()) {
+    return rollback(true);
+  }
+  std::construct_at(&cmd.payload.blit_mesh,
+                    decltype(cmd.payload.blit_mesh){src, finalized.vertices, finalized.indices,
+                                                    HashMesh(finalized), finalized.vertex_count,
+                                                    finalized.index_count, sample, edge_mode,
+                                                    opacity, perspective_correct});
+  return list_.Push(cmd) || rollback(false);
+}
+
+bool Canvas::BlitQuad(uint32_t id, const SurfaceView& src, const MeshVertex quad[4],
+                      SampleMode sample, uint32_t content_version, BlendMode blend,
+                      uint8_t opacity, bool dither, const Rect& dirty_hint, EdgeMode edge_mode,
+                      bool perspective_correct) {
+  static constexpr uint16_t kQuadIndices[6] = {0, 1, 2, 0, 2, 3};
+  return BlitMesh(id, src, {quad, kQuadIndices, 4, 6}, sample, content_version, blend, opacity,
+                  dither, dirty_hint, edge_mode, perspective_correct);
 }
 #endif
 

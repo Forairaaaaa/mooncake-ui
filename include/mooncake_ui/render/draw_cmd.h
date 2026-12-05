@@ -37,6 +37,8 @@ enum class CmdType : uint8_t {
 #endif
 #if MCUI_RENDER_EFFECTS
   kCustomPass = 10,
+  kBlitMesh = 12,
+  kBackdropBlur = 13,
 #endif
 #if MCUI_RENDER_TTF
   kTtfText = 11,
@@ -138,6 +140,21 @@ struct DrawCmd {
       const void* user_data;
       uint16_t read_radius;
     } custom_pass;
+    struct {
+      SurfaceView src;
+      const MeshVertex* vertices;
+      const uint16_t* indices;
+      uint64_t mesh_hash;
+      uint16_t vertex_count;
+      uint16_t index_count;
+      SampleMode sample_mode;
+      EdgeMode edge_mode;
+      uint8_t opacity;
+      bool perspective_correct;
+    } blit_mesh;
+    struct {
+      BackdropBlurParams params;
+    } backdrop_blur;
 #endif
   } payload{};
   uint32_t content_version = 0;

@@ -12,7 +12,20 @@
 #endif
 
 namespace mcui::render {
+#if MCUI_RENDER_EFFECTS
+namespace detail {
+
+void ApplyBackdropCoverage(const PixelPassContext& ctx, const Rect& bounds, int radius);
+
+}
+#endif
 namespace {
+
+#if MCUI_RENDER_EFFECTS
+bool IsPixelPass(CmdType type) {
+  return type == CmdType::kCustomPass || type == CmdType::kBackdropBlur;
+}
+#endif
 
 constexpr std::size_t kLayerCount = std::numeric_limits<uint8_t>::max() + 1;
 
@@ -70,7 +83,9 @@ bool Covers(const DrawCmd& cmd, const Rect& area) {
 #endif
     case CmdType::kAlphaMask:
 #if MCUI_RENDER_EFFECTS
+    case CmdType::kBlitMesh:
     case CmdType::kCustomPass:
+    case CmdType::kBackdropBlur:
 #endif
 #if MCUI_RENDER_VECTOR
     case CmdType::kFillPath:
@@ -127,7 +142,7 @@ void Replay(IRasterizer& rasterizer, const DisplayList& list, const DrawPlan& pl
     for (std::size_t i = first; i < list.Count(); ++i) {
       const DrawCmd& cmd = list.Data()[i];
 #if MCUI_RENDER_EFFECTS
-      if (cmd.type == CmdType::kCustomPass) {
+      if (IsPixelPass(cmd.type)) {
         continue;
       }
 #endif
@@ -225,6 +240,10 @@ ByteRange SourceBytes(const DrawCmd& cmd) {
     }
     case CmdType::kBlitSurface:
       return cmd.payload.blit_surface.src.ByteSpan();
+#if MCUI_RENDER_EFFECTS
+    case CmdType::kBlitMesh:
+      return cmd.payload.blit_mesh.src.ByteSpan();
+#endif
     case CmdType::kText: {
       const BitmapFont* font = cmd.payload.text.font;
       return font == nullptr ? ByteRange{} : RawBytes(font->bitmap_data, font->bitmap_size);
@@ -245,6 +264,7 @@ ByteRange SourceBytes(const DrawCmd& cmd) {
 #endif
 #if MCUI_RENDER_EFFECTS
     case CmdType::kCustomPass:
+    case CmdType::kBackdropBlur:
 #endif
       return {};
   }
@@ -284,6 +304,20 @@ bool SourceOverlaps(const DrawCmd& cmd, ByteRange bytes) {
         bytes.Overlaps(RawBytes(text.utf8, text.text_len))) {
       return true;
     }
+  }
+#endif
+#if MCUI_RENDER_EFFECTS
+  if (cmd.type == CmdType::kBlitMesh) {
+    const auto& mesh = cmd.payload.blit_mesh;
+    ByteRange vertices;
+    ByteRange indices;
+    const ByteRange source = SourceBytes(cmd);
+    return source.Empty() || !StorageBytes(mesh.vertices, mesh.vertex_count, vertices) ||
+           !StorageBytes(mesh.indices, mesh.index_count, indices) || vertices.Empty() ||
+           indices.Empty() || vertices.begin % alignof(MeshVertex) != 0 ||
+           indices.begin % alignof(uint16_t) != 0 || bytes.Overlaps(source) ||
+           bytes.Overlaps(vertices) ||
+           bytes.Overlaps(indices);
   }
 #endif
   return bytes.Overlaps(SourceBytes(cmd));
@@ -374,6 +408,21 @@ ByteRange EffectsRange(EffectsScratch scratch) {
   return {address, address + scratch.size_bytes};
 }
 
+bool MeshOverlapsSurfaces(const DisplayList& list, ByteRange primary, ByteRange secondary,
+                          EffectsScratch scratch) {
+  const ByteRange workspace = EffectsRange(scratch);
+  for (std::size_t i = 0; i < list.Count(); ++i) {
+    const DrawCmd& cmd = list.Data()[i];
+    if (cmd.type == CmdType::kBlitMesh &&
+        ((!primary.Empty() && SourceOverlaps(cmd, primary)) ||
+         (!secondary.Empty() && SourceOverlaps(cmd, secondary)) ||
+         (scratch.Valid() && (workspace.Empty() || SourceOverlaps(cmd, workspace))))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool ScratchOverlapsSources(const DisplayList& list, ByteRange scratch) {
   for (std::size_t i = 0; i < list.Count(); ++i) {
     const DrawCmd& cmd = list.Data()[i];
@@ -423,6 +472,44 @@ struct TileEffects {
   bool blur = false;
 };
 
+uint16_t PassReadRadius(const DrawCmd& cmd) {
+  return cmd.type == CmdType::kBackdropBlur ? cmd.payload.backdrop_blur.params.radius
+                                           : cmd.payload.custom_pass.read_radius;
+}
+
+bool IsStackBlur(const DrawCmd& cmd) {
+  return cmd.type == CmdType::kBackdropBlur || cmd.payload.custom_pass.fn == EffectsPassStackBlur;
+}
+
+uint16_t BlurRadius(const DrawCmd& cmd) {
+  if (cmd.type == CmdType::kBackdropBlur) {
+    return cmd.payload.backdrop_blur.params.radius;
+  }
+  const auto* params = static_cast<const StackBlurPassParams*>(cmd.payload.custom_pass.user_data);
+  return params != nullptr ? params->radius : 0;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+RenderStatus InvokePass(const DrawCmd& cmd, PixelPassContext ctx) {
+  if (cmd.type == CmdType::kCustomPass) {
+    const auto& pass = cmd.payload.custom_pass;
+    ctx.user_data = pass.user_data;
+    return pass.fn != nullptr ? pass.fn(ctx) : RenderStatus::kInvalidConfig;
+  }
+
+  const auto& params = cmd.payload.backdrop_blur.params;
+  const StackBlurPassParams blur{params.radius, params.tint, params.noise_amplitude,
+                                 params.noise_seed};
+  ctx.user_data = &blur;
+  const RenderStatus status = EffectsPassStackBlur(ctx);
+  if (status == RenderStatus::kOk && !ctx.validate_only && params.corner_radius > 0) {
+    detail::ApplyBackdropCoverage(ctx, cmd.bounds, params.corner_radius);
+  }
+  return status;
+}
+
 class EffectsPlan {
  public:
   EffectsPlan(const DisplayList& list, Rect screen, PixelFormat format,
@@ -435,7 +522,7 @@ class EffectsPlan {
     for (std::size_t i = 0; i < list_.Count(); ++i) {
       const DrawCmd& cmd = list_.Data()[i];
       layers_.set(cmd.z_layer);
-      has_pass_ |= cmd.type == CmdType::kCustomPass;
+      has_pass_ |= IsPixelPass(cmd.type);
     }
   }
 
@@ -562,7 +649,7 @@ class EffectsPlan {
         if (cmd.z_layer != layer) {
           continue;
         }
-        if (cmd.type == CmdType::kCustomPass) {
+        if (IsPixelPass(cmd.type)) {
           const Rect region = PassCenter(tile, i);
           if (region.Empty()) {
             continue;
@@ -570,8 +657,7 @@ class EffectsPlan {
           rasterizer.FinishSurface(input);
           CopyPixels(input, output, work);
           const Surface area = LocalSurface(output, work, region);
-          const RenderStatus status = cmd.payload.custom_pass.fn(
-              Context(cmd, input, work, area, region, false));
+          const RenderStatus status = InvokePass(cmd, Context(input, work, area, region, false));
           if (status != RenderStatus::kOk) {
             return status;
           }
@@ -646,21 +732,18 @@ class EffectsPlan {
           }
           return result;
         }
-        if (cmd.type != CmdType::kCustomPass) {
+        if (!IsPixelPass(cmd.type)) {
           continue;
         }
         const Rect center = CommandClip(cmd, result.needed);
         if (!ContainsVisiblePixels(center)) {
           continue;
         }
-        const auto& pass = cmd.payload.custom_pass;
+        const int radius = PassReadRadius(cmd);
         result.has_pass = true;
-        result.read_radius = std::max<int>(result.read_radius, pass.read_radius);
-        result.needed = result.needed.Union(ExpandWithin(center, pass.read_radius, screen_));
-        if (pass.fn == EffectsPassStackBlur && pass.user_data != nullptr &&
-            static_cast<const StackBlurPassParams*>(pass.user_data)->radius != 0) {
-          result.has_blur = true;
-        }
+        result.read_radius = std::max(result.read_radius, radius);
+        result.needed = result.needed.Union(ExpandWithin(center, radius, screen_));
+        result.has_blur |= IsStackBlur(cmd) && BlurRadius(cmd) != 0;
       }
     }
     return result;
@@ -686,17 +769,17 @@ class EffectsPlan {
     return PackedSurface(planes_ + slot * plane_bytes_, {work.width, work.height}, format_);
   }
 
-  PixelPassContext Context(const DrawCmd& cmd, const Surface& input, const Rect& work,
-                           const Surface& output, const Rect& center, bool validate_only) const {
+  PixelPassContext Context(const Surface& input, const Rect& work, const Surface& output,
+                           const Rect& center, bool validate_only) const {
     return {SurfaceView::FromSurface(input), work, output, center,
             {remaining_ == 0 ? nullptr : planes_ + 2 * plane_bytes_, remaining_},
-            cmd.payload.custom_pass.user_data, validate_only};
+            nullptr, validate_only};
   }
 
   RenderStatus ValidatePasses() {
     for (std::size_t i = 0; i < list_.Count(); ++i) {
       const DrawCmd& cmd = list_.Data()[i];
-      if (cmd.type != CmdType::kCustomPass) {
+      if (!IsPixelPass(cmd.type)) {
         continue;
       }
       Size input_size{}, output_size{};
@@ -711,25 +794,21 @@ class EffectsPlan {
       if (output_size.width == 0) {
         continue;
       }
-      const auto& pass = cmd.payload.custom_pass;
-      if (pass.fn == nullptr) {
-        return RenderStatus::kInvalidConfig;
-      }
       const Rect work{0, 0, input_size.width, input_size.height};
       const Rect center{0, 0, output_size.width, output_size.height};
       const Surface input = Plane(work, 0);
       const Surface output = LocalSurface(Plane(work, 1), work, center);
-      const RenderStatus status = pass.fn(Context(cmd, input, work, output, center, true));
+      const RenderStatus status = InvokePass(cmd, Context(input, work, output, center, true));
       if (status != RenderStatus::kOk) {
         return status;
       }
       std::size_t used = remaining_;
-      if (pass.fn == EffectsPassStackBlur) {
-        const auto& params = *static_cast<const StackBlurPassParams*>(pass.user_data);
-        if (params.radius > pass.read_radius) {
+      if (IsStackBlur(cmd)) {
+        const uint16_t radius = BlurRadius(cmd);
+        if (radius > PassReadRadius(cmd)) {
           return RenderStatus::kInvalidConfig;
         }
-        used = StackBlurScratchBytes(work.width, work.height, params.radius, format_);
+        used = StackBlurScratchBytes(work.width, work.height, radius, format_);
       }
       callback_reservation_ = std::max(callback_reservation_, used);
     }
@@ -879,6 +958,13 @@ FrameStats Compositor::RenderFrameImpl(const DisplayList& curr, DisplayList* swa
     InvalidateAll();
     return {.status = RenderStatus::kInvalidConfig};
   }
+#if MCUI_RENDER_EFFECTS
+  if (MeshOverlapsSurfaces(curr, config_.primary_surface.ByteSpan(),
+                           config_.secondary_surface.ByteSpan(),
+                           config_.effects_scratch)) {
+    return {.status = RenderStatus::kInvalidConfig};
+  }
+#endif
   DirtyTracker pending_dirty = dirty_tracker_;
   const DirtyResult dirty = pending_dirty.Compute(prev_, curr, caps);
   const Rect screen{0, 0, caps.width, caps.height};
@@ -991,7 +1077,8 @@ RenderStatus RenderToSurface(IRasterizer& rasterizer, const Surface& target,
 #if MCUI_RENDER_EFFECTS
   if (effects_scratch.Valid()) {
     const ByteRange scratch = EffectsRange(effects_scratch);
-    if (scratch.Empty() || target_bytes.Overlaps(scratch)) {
+    if (scratch.Empty() || target_bytes.Overlaps(scratch) ||
+        MeshOverlapsSurfaces(list, {}, {}, effects_scratch)) {
       return RenderStatus::kInvalidConfig;
     }
   }

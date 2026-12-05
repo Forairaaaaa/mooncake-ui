@@ -1485,6 +1485,274 @@ void DrawBlitSurface(const RasterArea<false>& area, const DrawCmd& cmd) {
   }
 }
 
+#if MCUI_RENDER_EFFECTS
+using MeshBlit = decltype(DrawCmd::payload.blit_mesh);
+
+struct TriangleEdge {
+  TriangleEdge(const MeshVertex& from, const MeshVertex& to)
+      : inclusive(to.y < from.y || (to.y == from.y && to.x > from.x)) {
+    // Give both directions of a shared edge identical coefficients before applying its sign.
+    const bool forward = from.y < to.y || (from.y == to.y && from.x <= to.x);
+    const MeshVertex& first = forward ? from : to;
+    const MeshVertex& last = forward ? to : from;
+    a = double{first.y} - last.y;
+    b = double{last.x} - first.x;
+    c = double{first.x} * last.y - double{first.y} * last.x;
+    direction = forward ? 1 : -1;
+  }
+
+  double At(double x, double y) const { return direction * (a * x + b * y + c); }
+
+  bool Covers(double value) const { return value > 0 || (value == 0 && inclusive); }
+
+  double a;
+  double b;
+  double c;
+  double direction;
+  bool inclusive;
+};
+
+struct MeshVaryings {
+  MeshVaryings(const MeshVertex& vertex, bool perspective)
+      : inv_w(perspective ? 1.0 / vertex.w : 1.0),
+        u(vertex.u * inv_w),
+        v(vertex.v * inv_w),
+        r(vertex.color.r * inv_w),
+        g(vertex.color.g * inv_w),
+        b(vertex.color.b * inv_w),
+        a(vertex.color.a * inv_w) {}
+
+  double inv_w;
+  double u;
+  double v;
+  double r;
+  double g;
+  double b;
+  double a;
+};
+
+bool SampleMeshTexel(const MeshBlit& mesh, double u, double v, PremulPixel& result) {
+  const auto& src = mesh.src;
+  const bool clamp = mesh.edge_mode == EdgeMode::kClamp;
+  const bool bilinear = mesh.sample_mode == SampleMode::kBilinear;
+  if (clamp) {
+    u = std::clamp(u, 0.0, static_cast<double>(src.width));
+    v = std::clamp(v, 0.0, static_cast<double>(src.height));
+  } else {
+    const double pad = bilinear ? 0.5 : 0.0;
+    const bool inside_lower = bilinear ? u > -pad && v > -pad : u >= 0 && v >= 0;
+    if (!inside_lower || u >= src.width + pad || v >= src.height + pad) {
+      return false;
+    }
+  }
+
+  if (bilinear) {
+    result = SampleBilinear<false>(src, {static_cast<float>(u), static_cast<float>(v)}, clamp);
+  } else {
+    result = ReadTexel(src, std::min(static_cast<int>(u), src.width - 1),
+                       std::min(static_cast<int>(v), src.height - 1));
+  }
+  if (src.format == PixelFormat::kAlpha8) {
+    result.r = result.g = result.b = result.a;
+  }
+  return true;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+void DrawMeshTriangle(const RasterArea<false>& area, const MeshBlit& mesh,
+                      const MeshVertex& a, const MeshVertex& b, const MeshVertex& c) {
+  for (const MeshVertex* vertex : {&a, &b, &c}) {
+    if (!std::isfinite(vertex->x) || !std::isfinite(vertex->y) ||
+        !std::isfinite(vertex->u) || !std::isfinite(vertex->v) ||
+        (mesh.perspective_correct && (!std::isfinite(vertex->w) || vertex->w <= 1e-6f))) {
+      return;
+    }
+  }
+  const double signed_area = TriangleEdge(b, c).At(a.x, a.y);
+  if (std::abs(signed_area) <= 1e-6) {
+    return;
+  }
+  const MeshVertex& second = signed_area > 0 ? b : c;
+  const MeshVertex& third = signed_area > 0 ? c : b;
+  const TriangleEdge edge0(second, third), edge1(third, a), edge2(a, second);
+  const double inv_area = 1.0 / std::abs(signed_area);
+  const MeshVaryings first_value(a, mesh.perspective_correct);
+  const MeshVaryings second_value(second, mesh.perspective_correct);
+  const MeshVaryings third_value(third, mesh.perspective_correct);
+
+  const Rect& clip = area.clip;
+  const auto limit = [](float coord, int first, int last) {
+    return static_cast<int>(std::clamp<float>(coord, first, last));
+  };
+  const int left = limit(std::floor(std::min({a.x, b.x, c.x})), clip.x, clip.x + clip.width);
+  const int right = limit(std::ceil(std::max({a.x, b.x, c.x})), clip.x, clip.x + clip.width);
+  const int top = limit(std::floor(std::min({a.y, b.y, c.y})), clip.y, clip.y + clip.height);
+  const int bottom = limit(std::ceil(std::max({a.y, b.y, c.y})), clip.y, clip.y + clip.height);
+
+  const bool clear_zero_mask = area.alpha_mask != nullptr && ClearsZeroMask(area.blend);
+  area.VisitRows(left, top, right, bottom, [&](uint8_t* row, int first, int last, int y) {
+    for (int x = first; x < last; ++x) {
+      const double px = x + 0.5;
+      const double py = y + 0.5;
+      const double e0 = edge0.At(px, py);
+      const double e1 = edge1.At(px, py);
+      const double e2 = edge2.At(px, py);
+      if (!edge0.Covers(e0) || !edge1.Covers(e1) || !edge2.Covers(e2)) {
+        continue;
+      }
+      uint8_t* address = area.Advance(row, x - first);
+      if (clear_zero_mask && area.AlphaCoverage(x, y) == 0) {
+        PutPremulPixel(address, area.target.format, area.blend, area.dither, x, y, {});
+        continue;
+      }
+      const double b0 = e0 * inv_area;
+      const double b1 = e1 * inv_area;
+      const double b2 = e2 * inv_area;
+      const auto interpolate = [&](double MeshVaryings::* field) {
+        const double base = first_value.*field;
+        if (!mesh.perspective_correct) {
+          return base + b1 * (second_value.*field - base) + b2 * (third_value.*field - base);
+        }
+        return b0 * base + b1 * second_value.*field + b2 * third_value.*field;
+      };
+      const double inv_w = mesh.perspective_correct ? interpolate(&MeshVaryings::inv_w) : 1.0;
+      if (inv_w <= 1e-8) {
+        continue;
+      }
+      const double u =
+          mesh.perspective_correct ? interpolate(&MeshVaryings::u) / inv_w
+                                   : interpolate(&MeshVaryings::u);
+      const double v =
+          mesh.perspective_correct ? interpolate(&MeshVaryings::v) / inv_w
+                                   : interpolate(&MeshVaryings::v);
+      PremulPixel pixel{};
+      if (SampleMeshTexel(mesh, u, v, pixel)) {
+        const auto channel = [&](double MeshVaryings::* field) {
+          const double value =
+              mesh.perspective_correct ? interpolate(field) / inv_w : interpolate(field);
+          return static_cast<uint8_t>(std::clamp(value, 0.0, 255.0) + 0.5);
+        };
+        pixel = {ScaleChannel(pixel.r, channel(&MeshVaryings::r)),
+                 ScaleChannel(pixel.g, channel(&MeshVaryings::g)),
+                 ScaleChannel(pixel.b, channel(&MeshVaryings::b)), pixel.a};
+        pixel = pixel.Scale(ScaleChannel(channel(&MeshVaryings::a), mesh.opacity));
+      } else if (!BlendsZeroCoverage(area.blend)) {
+        continue;
+      }
+      area.PutPremul(address, x, y, pixel);
+    }
+  });
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+bool TryDrawRgb565MeshQuad(const RasterArea<false>& area, const DrawCmd& cmd) {
+  const auto& mesh = cmd.payload.blit_mesh;
+  if (mesh.vertex_count != 4 || mesh.index_count != 6 || BytesPerPixel(mesh.src.format) != 2 ||
+      BytesPerPixel(area.target.format) != 2 || mesh.sample_mode != SampleMode::kBilinear ||
+      mesh.edge_mode != EdgeMode::kClamp || mesh.opacity != 255 || area.dither ||
+      area.alpha_mask != nullptr || area.blend > BlendMode::kSrc) {
+    return false;
+  }
+
+  const MeshVertex* corners[4]{};
+  unsigned corner_bits[4];
+  const float depth = mesh.vertices[0].w;
+  if (mesh.perspective_correct && !(depth > 1e-6f && 1.0 / depth > 1e-8)) {
+    return false;
+  }
+  for (unsigned i = 0; i < 4; ++i) {
+    const auto& vertex = mesh.vertices[i];
+    const Color color = vertex.color;
+    if ((vertex.u != 0 && vertex.u != mesh.src.width) ||
+        (vertex.v != 0 && vertex.v != mesh.src.height) ||
+        (mesh.perspective_correct && vertex.w != depth) ||
+        color.r != 255 || color.g != 255 || color.b != 255 || color.a != 255) {
+      return false;
+    }
+    const unsigned corner = (vertex.u != 0 ? 1u : 0u) | (vertex.v != 0 ? 2u : 0u);
+    if (corners[corner] != nullptr) {
+      return false;
+    }
+    corners[corner] = &vertex;
+    corner_bits[i] = 1u << corner;
+  }
+  const auto& tl = *corners[0];
+  const auto& tr = *corners[1];
+  const auto& bl = *corners[2];
+  const auto& br = *corners[3];
+  if (!(tl.x < tr.x && tl.y < bl.y) || tl.x != bl.x || tr.x != br.x ||
+      tl.y != tr.y || bl.y != br.y) {
+    return false;
+  }
+  unsigned missing[2];
+  for (unsigned triangle = 0; triangle < 2; ++triangle) {
+    unsigned used = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+      const uint16_t vertex = mesh.indices[3 * triangle + i];
+      if (vertex >= 4 || (used & corner_bits[vertex]) != 0) {
+        return false;
+      }
+      used |= corner_bits[vertex];
+    }
+    missing[triangle] = 0xf ^ used;
+  }
+  if ((missing[0] | missing[1]) != 0x6 && (missing[0] | missing[1]) != 0x9) {
+    return false;
+  }
+
+  const auto bound_edge = [](double edge, int lo, int hi) {
+    const double value = std::ceil(edge - 0.5);
+    return value <= lo ? lo : (value >= hi ? hi : static_cast<int>(value));
+  };
+  const int clip_left = bound_edge(tl.x, area.clip.x, area.clip.Right());
+  const int clip_right = bound_edge(tr.x, area.clip.x, area.clip.Right());
+  const int clip_top = bound_edge(tl.y, area.clip.y, area.clip.Bottom());
+  const int clip_bottom = bound_edge(bl.y, area.clip.y, area.clip.Bottom());
+  if (clip_left >= clip_right || clip_top >= clip_bottom) {
+    return true;
+  }
+  const Matrix2D transform{.a = (tr.x - tl.x) / mesh.src.width,
+                           .d = (bl.y - tl.y) / mesh.src.height,
+                           .tx = tl.x, .ty = tl.y};
+  Matrix2D inverse;
+  if (!detail::IsIntegerTranslation(transform) && !transform.Invert(inverse)) {
+    return false;
+  }
+  auto quad_area = area;
+  quad_area.clip = {static_cast<int16_t>(clip_left), static_cast<int16_t>(clip_top),
+                    static_cast<int16_t>(clip_right - clip_left),
+                    static_cast<int16_t>(clip_bottom - clip_top)};
+  const DrawCmd surface_cmd{
+      .type = CmdType::kBlitSurface,
+      .bounds = quad_area.clip,
+      .payload = {.blit_surface = {mesh.src, transform, mesh.sample_mode, mesh.opacity,
+                                   mesh.edge_mode}},
+      .blend_mode = cmd.blend_mode};
+  DrawBlitSurface(quad_area, surface_cmd);
+  return true;
+}
+
+void DrawBlitMesh(const RasterArea<false>& area, const DrawCmd& cmd) {
+  const auto& mesh = cmd.payload.blit_mesh;
+  if (!mesh.src.Valid() || mesh.vertices == nullptr || mesh.indices == nullptr ||
+      TryDrawRgb565MeshQuad(area, cmd)) {
+    return;
+  }
+  for (std::size_t i = 0; i + 2 < mesh.index_count; i += 3) {
+    const uint16_t a = mesh.indices[i];
+    const uint16_t b = mesh.indices[i + 1];
+    const uint16_t c = mesh.indices[i + 2];
+    if (a < mesh.vertex_count && b < mesh.vertex_count && c < mesh.vertex_count) {
+      DrawMeshTriangle(area, mesh, mesh.vertices[a], mesh.vertices[b], mesh.vertices[c]);
+    }
+  }
+}
+#endif
+
 bool TryDrawAccelerated(IBlitFillAccelerator& accelerator, const Surface& target,
                          const Point& origin, const ClipEdges& clip, const DrawCmd& cmd) {
   switch (cmd.type) {
@@ -2250,6 +2518,12 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
   if (clip.Empty() || (cmd.alpha_mask != nullptr && !cmd.alpha_mask->Valid())) {
     return;
   }
+#if MCUI_RENDER_EFFECTS
+  if (cmd.type == CmdType::kBlitMesh && cmd.payload.blit_mesh.opacity == 0 &&
+      !ClearsZeroMask(cmd.blend_mode)) {
+    return;
+  }
+#endif
   if (accelerator_ != nullptr) {
     if (!target.Valid()) {
       return;
@@ -2273,6 +2547,12 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
   }
   const RasterArea<false> area{
       target, target_origin, clip, mask, cmd.blend_mode, cmd.dither, cmd.alpha_mask};
+#if MCUI_RENDER_EFFECTS
+  if (cmd.type == CmdType::kBlitMesh) {
+    DrawBlitMesh(area, cmd);
+    return;
+  }
+#endif
   area.ClearZeroMask();
 #if MCUI_RENDER_TTF
   if (cmd.type == CmdType::kTtfText) {
@@ -2359,6 +2639,8 @@ void SoftwareRasterizer::Draw(const Surface& target, const Point& target_origin,
 #endif
 #if MCUI_RENDER_EFFECTS
       case CmdType::kCustomPass:
+      case CmdType::kBlitMesh:
+      case CmdType::kBackdropBlur:
         break;
 #endif
     }

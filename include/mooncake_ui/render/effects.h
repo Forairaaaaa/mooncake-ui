@@ -5,10 +5,58 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "mooncake_ui/render/matrix.h"
 #include "mooncake_ui/render/surface.h"
 #include "mooncake_ui/render/types.h"
 
 namespace mcui::render {
+
+struct MeshVertex {
+  float x = 0.0f;
+  float y = 0.0f;
+  float w = 1.0f;
+  float u = 0.0f;
+  float v = 0.0f;
+  Color color = Color::FromHex(0xFFFFFF, 255);
+};
+
+struct MeshView {
+  const MeshVertex* vertices = nullptr;
+  const uint16_t* indices = nullptr;
+  uint16_t vertex_count = 0;
+  uint16_t index_count = 0;
+};
+
+struct Quad3DParams {
+  PointF center{};
+  float width = 0.0f;
+  float height = 0.0f;
+  float yaw_rad = 0.0f;
+  float pitch_rad = 0.0f;
+  float roll_rad = 0.0f;
+  float translate_x = 0.0f;
+  float translate_y = 0.0f;
+  float translate_z = 0.0f;
+  float focal_length = 400.0f;
+  float src_u0 = 0.0f;
+  float src_v0 = 0.0f;
+  float src_u1 = 0.0f;
+  float src_v1 = 0.0f;
+  Color top_left = Color::FromHex(0xFFFFFF, 255);
+  Color top_right = Color::FromHex(0xFFFFFF, 255);
+  Color bottom_right = Color::FromHex(0xFFFFFF, 255);
+  Color bottom_left = Color::FromHex(0xFFFFFF, 255);
+};
+
+bool ProjectQuad3D(const Quad3DParams& params, MeshVertex out_quad[4]);
+
+struct BackdropBlurParams {
+  uint16_t radius = 0;
+  int16_t corner_radius = 0;
+  Color tint = Color::FromHex(0x000000, 0);
+  uint8_t noise_amplitude = 0;
+  uint32_t noise_seed = 0;
+};
 
 struct EffectsScratch {
   void* data = nullptr;

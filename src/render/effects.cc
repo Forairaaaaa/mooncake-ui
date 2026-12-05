@@ -260,6 +260,115 @@ void TransformPixels(const Surface& surface, const Transform& transform) {
 
 }
 
+namespace detail {
+
+void ApplyBackdropCoverage(const PixelPassContext& ctx, const Rect& bounds, int radius) {
+  const Rect& region = ctx.output_rect;
+  const PixelFormat format = ctx.input.format;
+  const int bpp = BytesPerPixel(format);
+  const int offset_x = region.x - ctx.input_rect.x;
+  const int offset_y = region.y - ctx.input_rect.y;
+  const float half_width = bounds.width * 0.5f;
+  const float half_height = bounds.height * 0.5f;
+  const float center_x = bounds.x + half_width;
+  const float center_y = bounds.y + half_height;
+  for (int y = 0; y < region.height; ++y) {
+    const uint8_t* unblurred = ctx.input.RowBytes(y + offset_y) + offset_x * bpp;
+    uint8_t* output = ctx.output.RowBytes(y);
+    const float dy = std::abs(region.y + y + 0.5f - center_y) - (half_height - radius);
+    if (dy <= 0.0f) {
+      continue;
+    }
+    for (int x = 0; x < region.width; ++x) {
+      const float dx = std::abs(region.x + x + 0.5f - center_x) - (half_width - radius);
+      if (dx <= 0.0f) {
+        continue;
+      }
+      const float coverage = radius + 0.5f - std::sqrt(dx * dx + dy * dy);
+      if (coverage >= 1.0f) {
+        continue;
+      }
+      uint8_t* dst = output + x * bpp;
+      const uint8_t* src = unblurred + x * bpp;
+      const int weight = static_cast<int>(std::max(coverage, 0.0f) * 255.0f + 0.5f);
+      if (weight == 0) {
+        std::memcpy(dst, src, bpp);
+        continue;
+      }
+      const auto mix = [weight](int before, int after) {
+        return Div255Round(before * (255 - weight) + after * weight);
+      };
+      if (format == PixelFormat::kArgb8888) {
+        const Color before = Color::FromPremulArgb8888(Load<uint32_t>(src));
+        const Color after = Color::FromPremulArgb8888(Load<uint32_t>(dst));
+        const Color mixed{mix(before.r, after.r), mix(before.g, after.g),
+                          mix(before.b, after.b), mix(before.a, after.a)};
+        Store(dst, mixed.ToPremulArgb8888());
+      } else {
+        const Color before = ReadColor(src, format);
+        const Color after = ReadColor(dst, format);
+        WriteColor(dst, format, {mix(before.r, after.r), mix(before.g, after.g),
+                                mix(before.b, after.b), mix(before.a, after.a)});
+      }
+    }
+  }
+}
+
+}
+
+bool ProjectQuad3D(const Quad3DParams& params, MeshVertex out_quad[4]) {
+  if (out_quad == nullptr || params.width <= 0 || params.height <= 0 ||
+      params.focal_length <= 0) {
+    return false;
+  }
+  for (float value : {params.center.x, params.center.y, params.width, params.height,
+                      params.yaw_rad, params.pitch_rad, params.roll_rad, params.translate_x,
+                      params.translate_y, params.translate_z, params.focal_length,
+                      params.src_u0, params.src_v0, params.src_u1, params.src_v1}) {
+    if (!std::isfinite(value)) {
+      return false;
+    }
+  }
+
+  const double roll_sin = std::sin(params.roll_rad);
+  const double roll_cos = std::cos(params.roll_rad);
+  const double pitch_sin = std::sin(params.pitch_rad);
+  const double pitch_cos = std::cos(params.pitch_rad);
+  const double yaw_sin = std::sin(params.yaw_rad);
+  const double yaw_cos = std::cos(params.yaw_rad);
+  const Color colors[] = {params.top_left, params.top_right, params.bottom_right,
+                          params.bottom_left};
+  MeshVertex projected[4];
+  constexpr double kMax = std::numeric_limits<float>::max();
+  for (int i = 0; i < 4; ++i) {
+    const bool right = i == 1 || i == 2;
+    const bool bottom = i >= 2;
+    const double x = (right ? 0.5 : -0.5) * params.width;
+    const double y = (bottom ? 0.5 : -0.5) * params.height;
+    const double rolled_x = x * roll_cos - y * roll_sin;
+    const double rolled_y = x * roll_sin + y * roll_cos;
+    const double pitched_z = rolled_y * pitch_sin;
+    const double px = rolled_x * yaw_cos + pitched_z * yaw_sin + params.translate_x;
+    const double py = rolled_y * pitch_cos + params.translate_y;
+    const double z = pitched_z * yaw_cos - rolled_x * yaw_sin + params.translate_z;
+    const double depth = params.focal_length + z;
+    if (depth <= 1e-3f) {
+      return false;
+    }
+    const double w = depth / params.focal_length;
+    const double screen_x = params.center.x + px / w;
+    const double screen_y = params.center.y + py / w;
+    if (w > kMax || std::abs(screen_x) > kMax || std::abs(screen_y) > kMax) {
+      return false;
+    }
+    projected[i] = {static_cast<float>(screen_x), static_cast<float>(screen_y),
+                    static_cast<float>(w), right ? params.src_u1 : params.src_u0,
+                    bottom ? params.src_v1 : params.src_v0, colors[i]};
+  }
+  std::copy_n(projected, 4, out_quad);
+  return true;
+}
+
 ColorMatrix ColorMatrix::BrightnessContrast(float brightness, float contrast) {
   ColorMatrix matrix;
   for (int i = 0; i < 3; ++i) {

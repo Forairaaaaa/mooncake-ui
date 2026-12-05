@@ -117,6 +117,19 @@ class Canvas {
   bool CustomPixelPass(uint32_t id, const Rect& rect, PixelPassFn fn,
                        const void* user_data = nullptr, uint16_t read_radius = 0,
                        uint32_t content_version = 0, const Rect& dirty_hint = {});
+  bool BackdropBlur(uint32_t id, const Rect& rect, const BackdropBlurParams& params,
+                    uint32_t content_version = 0, const Rect& dirty_hint = {});
+  // Without a FrameArena, mesh and quad buffers must remain valid through rendering.
+  bool BlitMesh(uint32_t id, const SurfaceView& src, const MeshView& mesh,
+                SampleMode sample = SampleMode::kBilinear, uint32_t content_version = 0,
+                BlendMode blend = BlendMode::kSrcOver, uint8_t opacity = 255,
+                bool dither = false, const Rect& dirty_hint = {},
+                EdgeMode edge_mode = EdgeMode::kClamp, bool perspective_correct = true);
+  bool BlitQuad(uint32_t id, const SurfaceView& src, const MeshVertex quad[4],
+                SampleMode sample = SampleMode::kBilinear, uint32_t content_version = 0,
+                BlendMode blend = BlendMode::kSrcOver, uint8_t opacity = 255,
+                bool dither = false, const Rect& dirty_hint = {},
+                EdgeMode edge_mode = EdgeMode::kClamp, bool perspective_correct = true);
 #endif
 
 #if MCUI_RENDER_VECTOR

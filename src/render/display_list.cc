@@ -160,6 +160,24 @@ bool DrawCmdContentEquals(const DrawCmd& a, const DrawCmd& b) {
       return EqualVector(a, b);
 #endif
 #if MCUI_RENDER_EFFECTS
+    case CmdType::kBlitMesh: {
+      const auto& left = a.payload.blit_mesh;
+      const auto& right = b.payload.blit_mesh;
+      return left.src.data == right.src.data && left.src.width == right.src.width &&
+             left.src.height == right.src.height &&
+             left.src.stride_bytes == right.src.stride_bytes &&
+             left.src.format == right.src.format && left.vertex_count == right.vertex_count &&
+             left.index_count == right.index_count && left.mesh_hash == right.mesh_hash &&
+             left.sample_mode == right.sample_mode && left.edge_mode == right.edge_mode &&
+             left.opacity == right.opacity && left.perspective_correct == right.perspective_correct;
+    }
+    case CmdType::kBackdropBlur: {
+      const auto& left = a.payload.backdrop_blur.params;
+      const auto& right = b.payload.backdrop_blur.params;
+      return left.radius == right.radius && left.corner_radius == right.corner_radius &&
+             Equal(left.tint, right.tint) && left.noise_amplitude == right.noise_amplitude &&
+             left.noise_seed == right.noise_seed;
+    }
     case CmdType::kCustomPass:
       break;
 #endif

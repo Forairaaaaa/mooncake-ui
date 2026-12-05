@@ -289,12 +289,18 @@ bool ComputeArcChanges(const DrawCmd& old, const DrawCmd& cmd, const Rect& scree
 }
 
 #if MCUI_RENDER_EFFECTS
+bool IsPixelPass(CmdType type) {
+  return type == CmdType::kCustomPass || type == CmdType::kBackdropBlur;
+}
+
 Rect PassOutputAffectedBy(const DrawCmd& pass, const Rect& change) {
   const Rect bounds = pass.bounds.Intersect(pass.clip);
   if (bounds.Empty() || change.Empty()) {
     return {};
   }
-  const int radius = pass.payload.custom_pass.read_radius;
+  const int radius = pass.type == CmdType::kBackdropBlur
+                         ? pass.payload.backdrop_blur.params.radius
+                         : pass.payload.custom_pass.read_radius;
   const int left = std::max<int>(bounds.x, int{change.x} - radius);
   const int top = std::max<int>(bounds.y, int{change.y} - radius);
   const int right = std::min(bounds.x + bounds.width, change.x + change.width + radius);
@@ -319,7 +325,7 @@ void PropagatePassChanges(const DisplayList& curr, const DirtyRectCollector& add
     next_layer = std::numeric_limits<uint8_t>::max() + 1;
     for (std::size_t i = 0; i < curr.Count(); ++i) {
       const DrawCmd& cmd = curr.Data()[i];
-      if (cmd.type != CmdType::kCustomPass) {
+      if (!IsPixelPass(cmd.type)) {
         continue;
       }
       if (cmd.z_layer > layer) {
@@ -347,6 +353,8 @@ bool UsesCompleteBounds(CmdType type) {
 #endif
 #if MCUI_RENDER_EFFECTS
     case CmdType::kCustomPass:
+    case CmdType::kBackdropBlur:
+    case CmdType::kBlitMesh:
 #endif
 #if MCUI_RENDER_VECTOR
     case CmdType::kFillPath:
@@ -375,10 +383,10 @@ void AddOrderChanges(const DisplayList& prev, const DisplayList& curr,
       const Rect b_bounds = DirtyBounds(b);
       Rect intersection = a_bounds.Intersect(b_bounds);
 #if MCUI_RENDER_EFFECTS
-      if (a.type == CmdType::kCustomPass) {
+      if (IsPixelPass(a.type)) {
         intersection = intersection.Union(PassOutputAffectedBy(a, b_bounds));
       }
-      if (b.type == CmdType::kCustomPass) {
+      if (IsPixelPass(b.type)) {
         intersection = intersection.Union(PassOutputAffectedBy(b, a_bounds));
       }
 #endif

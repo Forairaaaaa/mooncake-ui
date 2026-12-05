@@ -14,6 +14,9 @@ cmake --build build/examples/headless --config Release
 demo, add `-DMCUI_EXAMPLE_APP=l1_confetti` to the configure command.
 Use `-DMCUI_EXAMPLE_APP=l3_settings` for the touch settings demo.
 Use `-DMCUI_EXAMPLE_APP=l1_thinking_orb` for the nine-state thinking orb.
+Use `-DMCUI_EXAMPLE_APP=l1_cover_flow` for a five-album perspective carousel with
+fading reflections and a frosted-glass overlay. This app enables Effects and Vector
+for its build.
 Use `-DMCUI_EXAMPLE_APP=l3_meters` for five auto-cycling gauges with animated readings.
 Single-configuration generators default to `Release`.
 
@@ -32,6 +35,14 @@ To capture settings on a round screen after building with `l3_settings`:
 ```sh
 ./build/examples/headless/mcui_example_headless --width 468 --height 466 --round \
   --swapped --strip-rows 16 --frames 30 --verify-pixels --save-png /tmp/l3_settings_round.png
+```
+
+To capture Cover Flow in strip mode after building with `l1_cover_flow`:
+
+```sh
+./build/examples/headless/mcui_example_headless --width 480 --height 320 \
+  --strip-rows 16 --frames 60 --verify-pixels --save-png /tmp/cover_flow.png \
+  --save-dirty-png /tmp/cover_flow_dirty.png --json /tmp/cover_flow.json
 ```
 
 ## Run L1 microbenchmark
@@ -55,6 +66,8 @@ additional per-command median.
   through the final height. Omitting the option uses a direct framebuffer.
 - `--verify-pixels` enables the full redraw comparison in either mode and byte order.
 - `--save-png PATH` saves the final example frame as a PNG.
+- `--save-dirty-png PATH` saves the final frame with the last rendered frame’s
+  presentation regions outlined in red.
 - `--json PATH` saves the example summary or microbenchmark results.
 
 The example summary includes `format` (`rgb565` or `rgb565_swapped`), `mode`
