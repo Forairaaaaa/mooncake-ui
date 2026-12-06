@@ -160,7 +160,7 @@ jobs:
 
       - name: Build and smoke-test remaining headless examples
         run: |
-          for app in l1_confetti l1_cover_flow l1_thinking_orb l3_settings; do
+          for app in l1_confetti l1_cover_flow l1_m3_chat l1_dynamic_island l1_thinking_orb l3_settings; do
             echo "=== Headless example: $app ==="
             build_dir="build/examples/headless-$app"
             cmake -S examples/platforms/headless -B "$build_dir" \
@@ -199,7 +199,8 @@ jobs:
               -DMCUI_EXAMPLE_FETCH_ASSETS=OFF
             cmake --build "build/examples/sdl-$app" --parallel
             rm -rf "build/examples/sdl-$app"
-
+          done
+          for app in all l3_settings; do
             echo "=== wasm native smoke: $app ==="
             cmake -S examples/platforms/wasm -B "build/examples/wasm-$app" \
               --no-warn-unused-cli \
