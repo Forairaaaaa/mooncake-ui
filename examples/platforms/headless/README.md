@@ -17,6 +17,8 @@ Use `-DMCUI_EXAMPLE_APP=l1_thinking_orb` for the nine-state thinking orb.
 Use `-DMCUI_EXAMPLE_APP=l1_cover_flow` for a five-album perspective carousel with
 fading reflections and a frosted-glass overlay. This app enables Effects and Vector
 for its build.
+Use `-DMCUI_EXAMPLE_APP=l1_m3_chat` for the Material 3 Expressive multi-speaker chat
+showcase with spring-morphed bubbles and live theme switching.
 Use `-DMCUI_EXAMPLE_APP=l3_meters` for five auto-cycling gauges with animated readings.
 Single-configuration generators default to `Release`.
 

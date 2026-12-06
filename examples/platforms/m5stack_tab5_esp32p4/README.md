@@ -1,6 +1,14 @@
 # M5Stack Tab5 (ESP32-P4) host
 
-ESP-IDF host for M5Stack Tab5 (ESP32-P4, native `720×1280` MIPI-DSI portrait).
+ESP-IDF host for M5Stack Tab5 (ESP32-P4, native `720×1280` MIPI-DSI portrait, default backlight `200/255`).
+
+## Rendering pipeline
+
+The Tab5 host drives `Compositor` in `RenderMode::kPartialStrip` using:
+
+- **Dual internal HP SRAM ping-pong strips**: allocates two 128-byte-aligned DMA strips in internal SRAM (up to `720×64` each, automatically stepping down to `48`/`32`/`16` rows or PSRAM fallback if internal RAM is constrained), eliminating the 1.84 MB PSRAM logical framebuffer.
+- **Non-blocking PPA SRM submission**: uses `PPA_TRANS_MODE_NON_BLOCKING` (`PPA_DATA_BURST_LENGTH_64`, `align_x = 16`, `align_y = 1` at `rotation = 0` or `16` when rotated) to transfer finished strips into the MIPI-DSI scanout buffer while the CPU renders the next strip.
+- **Dual-core rasterization (`tab5_dual_core.h`)**: pairs `CPU0` with a pinned `CPU1` worker task (`Tab5DualCoreRasterizer`) sharing ESP32-P4's coherent L1 data cache, splitting `kBlitMesh` quads along cache-line-aligned X columns and large fills/blits along Y rows with a short spin-then-sleep wakeup to keep `IDLE1` watchdog-safe.
 
 ## Build and flash
 
@@ -24,7 +32,8 @@ Use `-DMCUI_EXAMPLE_APP=l3_meters` for five auto-cycling gauges with animated re
 
 Build with `-DMCUI_EXAMPLE_APP=l1_m3_chat` and the stock `sdkconfig.defaults`. This demo
 uses the native `720×1280` portrait panel with touch enabled and requires only base L1 and
-L2. Tap to advance the conversation or drag vertically to revisit earlier messages. The
+L2. Tap to advance the conversation, tap the top floating theme pill to switch Material 3
+Expressive color schemes live, or drag vertically to revisit earlier messages. The
 asset baker uses Pillow. Add `-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` to bake installed fonts
 without network access.
 

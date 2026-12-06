@@ -12,6 +12,8 @@ cmake --build build/examples/sdl
 
 To try the touch settings page, configure with `-DMCUI_EXAMPLE_APP=l3_settings`.
 Configure with `-DMCUI_EXAMPLE_APP=l1_thinking_orb` for the nine-state thinking orb.
+Configure with `-DMCUI_EXAMPLE_APP=l1_cover_flow` for Cover Flow (try `--width 480 --height 320` for landscape or `--width 420 --height 720` for portrait Click Wheel mode).
+Configure with `-DMCUI_EXAMPLE_APP=l1_m3_chat` for the Material 3 Expressive chat showcase (tap/click the top theme pill or press `T` to switch themes, drag vertically to scroll).
 Use `-DMCUI_EXAMPLE_APP=l3_meters` for five auto-cycling gauges with animated readings.
 Click to open a page, drag the list to scroll, and drag sliders to change their
 values. To try the round layout, run with `--width 468 --height 466 --round`.
