@@ -1658,6 +1658,109 @@ class CircularTestMask final : public IMaskSpanProvider {
   }
 };
 
+bool VerticalTrapezoidMatchesTrianglesAndStrips(bool reflection) {
+  constexpr Rect kScreen{0, 0, 48, 48};
+  constexpr int16_t kStripRows = 7;
+  constexpr Color kBackground = Color::FromHex(0x434b57);
+  constexpr uint16_t kRgb565[] = {0xf800, 0x07e0, 0x001f, 0xffff, 0x0600, 0xc01f};
+  constexpr uint32_t kArgb8888[] = {
+      0xbf9b6813, 0xfc31674f, 0x24120607, 0xf515ade0, 0xd2c5ba9c, 0x92485723};
+  const auto src = reflection ? SurfaceView::FromArgb8888(kArgb8888, 2, 3, 2)
+                              : SurfaceView::FromRgb565(kRgb565, 2, 3, 2);
+  const uint8_t top_alpha = reflection ? 110 : 255;
+  const uint8_t bottom_alpha = reflection ? 0 : 255;
+  const float top_v = reflection ? 3.1f : 0.12f;
+  const float bottom_v = reflection ? 0.3f : 2.96f;
+  const Color l{155, 224, 217, top_alpha}, r{247, 162, 198, top_alpha};
+  const Color lb{l.r, l.g, l.b, bottom_alpha}, rb{r.r, r.g, r.b, bottom_alpha};
+  MeshVertex quad[] = {{4.5f, 3.75f, 3, -0.2f, top_v, l},
+                       {45.5f, 10.25f, 4, 2.1f, top_v, r},
+                       {45.5f, reflection ? 34.75f : 38.75f, 4, 2.1f, bottom_v, rb},
+                       {4.5f, 41.75f, 3, -0.2f, bottom_v, lb}};
+  if (reflection) {
+    std::swap(quad[0], quad[1]);
+    std::swap(quad[2], quad[3]);
+  }
+  constexpr uint16_t kTriangles[] = {0, 1, 2, 0, 2, 3};
+  constexpr uint16_t kOtherDiagonal[] = {0, 3, 1, 2, 1, 3};
+  const CircularTestMask mask;
+  const PixelFormat format = reflection ? PixelFormat::kRgb565Swapped : PixelFormat::kRgb565;
+  const auto normalize = [&](uint16_t pixel) {
+    return reflection ? static_cast<uint16_t>((pixel << 8) | (pixel >> 8)) : pixel;
+  };
+  const auto target_surface = [&](uint16_t* pixels, int16_t height) {
+    return Surface::FromBytes(pixels, kScreen.width, height, kScreen.width * 2, format);
+  };
+  SoftwareRasterizer rasterizer;
+  for (const IMaskSpanProvider* round : {static_cast<const IMaskSpanProvider*>(nullptr),
+                                        static_cast<const IMaskSpanProvider*>(&mask)}) {
+    const EdgeMode edge = reflection ? EdgeMode::kTransparent : EdgeMode::kClamp;
+    for (const auto* indices : {kTriangles, kOtherDiagonal}) {
+      DrawCmd commands[3], history[3];
+      DisplayList list(commands, std::size(commands));
+      Canvas canvas(list, kScreen);
+      uint16_t expected[kScreen.Area()]{}, actual[kScreen.Area()]{};
+      const Surface reference = target_surface(expected, kScreen.height);
+      const Surface target = target_surface(actual, kScreen.height);
+      CHECK(canvas.Clear(1, kBackground));
+      for (int i = 0; i < 2; ++i) {
+        CHECK(canvas.BlitMesh(2 + i, src, {quad, indices + i * 3, 4, 3},
+                              SampleMode::kBilinear, 0, BlendMode::kSrcOver, 255, false, {}, edge));
+      }
+      CHECK(RenderToSurface(rasterizer, reference, list, {}, true, round) == RenderStatus::kOk);
+      list.Clear();
+      CHECK(canvas.Clear(1, kBackground));
+      CHECK(canvas.BlitMesh(2, src, {quad, indices, 4, 6}, SampleMode::kBilinear, 0,
+                            BlendMode::kSrcOver, 255, false, {}, edge));
+      CHECK(RenderToSurface(rasterizer, target, list, {}, true, round) == RenderStatus::kOk);
+      int changed = 0;
+      for (std::size_t i = 0; i < std::size(actual); ++i) {
+        const uint16_t result = normalize(actual[i]);
+        const uint16_t ref = normalize(expected[i]);
+        changed += result != kBackground.ToRgb565();
+        for (const auto& [shift, bits] : {std::pair{0, 31}, {5, 63}, {11, 31}}) {
+          CHECK(std::abs(((result >> shift) & bits) - ((ref >> shift) & bits)) <= 1);
+        }
+      }
+      CHECK(changed > 500);
+      mcui::backend::HeadlessBackend backend(
+          {.width = kScreen.width, .height = kScreen.height, .format = format, .mask = round});
+      uint16_t strips[2][kStripRows * kScreen.width]{};
+      Compositor compositor(backend, rasterizer,
+                            {.mode = RenderMode::kPartialStrip,
+                             .primary_surface = target_surface(strips[0], kStripRows),
+                             .secondary_surface = target_surface(strips[1], kStripRows),
+                             .prev_cmd_storage = history, .prev_cmd_capacity = std::size(history)});
+      CHECK(compositor.RenderFrame(list).status == RenderStatus::kOk);
+      CHECK(std::equal(std::begin(actual), std::end(actual), backend.Framebuffer()));
+    }
+  }
+  return true;
+}
+
+bool PackedRgb565MeshRoundsEveryLane(SampleMode sample_mode) {
+  constexpr Rect kScreen{0, 0, 32, 20};
+  constexpr uint16_t kWhite = 0xffff;
+  constexpr Color kTint{128, 128, 128, 128};
+  constexpr MeshVertex kQuad[] = {
+      {2, 1, 1, 0, 0, kTint}, {30, 3, 1, 1, 0, kTint},
+      {30, 19, 1, 1, 1, kTint}, {2, 17, 1, 0, 1, kTint}};
+  StaticDisplayList<1> storage;
+  auto& list = storage.List();
+  Canvas canvas(list, kScreen);
+  CHECK(canvas.BlitQuad(1, SurfaceView::FromRgb565(&kWhite, 1, 1, 1), kQuad, sample_mode));
+  SoftwareRasterizer rasterizer;
+  uint16_t full[kScreen.Area()]{};
+  CHECK(RenderToSurface(rasterizer, {full, kScreen.width, kScreen.height, kScreen.width}, list) ==
+        RenderStatus::kOk);
+  uint16_t cropped[32 * 4]{};
+  rasterizer.Draw({cropped, kScreen.width, 4, kScreen.width}, {0, 6}, kScreen,
+                  list.Data()[0], nullptr);
+  CHECK(std::equal(std::begin(cropped), std::end(cropped), full + 6 * kScreen.width));
+  CHECK(cropped[2] == 0x4208 && cropped[29] == 0x4208 && cropped[30] == 0);
+  return true;
+}
+
 bool MeshAndBackdropMatchAcrossStripsAndNeighborDamage() {
   constexpr Rect kScreen{0, 0, 48, 48};
   constexpr Rect kPill{10, 12, 28, 24};
@@ -1745,6 +1848,149 @@ bool PerspectiveMeshKeepsConstantNearestUv() {
   return true;
 }
 
+bool VerticalTrapezoidNearestKeepsTexelBoundary() {
+  constexpr uint16_t kRows[] = {0x0000, 0xffff};
+  constexpr uint16_t kIndices[] = {0, 1, 2, 0, 2, 3};
+  constexpr Rect kBounds{0, 0, 4, 1001};
+  const auto src = SurfaceView::FromRgb565(kRows, 1, 2, 1);
+  SoftwareRasterizer rasterizer;
+  for (bool mirrored : {false, true}) {
+    const float v0 = mirrored ? 1.02f : 0.98f;
+    const float v1 = mirrored ? 0.98f : 1.02f;
+    const MeshVertex quad[] = {
+        {.x = 0, .y = 0, .u = 0, .v = v0},
+        {.x = 4, .y = 0.25f, .u = 1, .v = v0},
+        {.x = 4, .y = 1000.25f, .u = 1, .v = v1},
+        {.x = 0, .y = 1000, .u = 0, .v = v1},
+    };
+    StaticDisplayList<2> fast;
+    StaticDisplayList<2> reference;
+    Canvas fast_canvas(fast.List(), kBounds);
+    Canvas reference_canvas(reference.List(), kBounds);
+    CHECK(fast_canvas.BlitQuad(1, src, quad, SampleMode::kNearest));
+    CHECK(reference_canvas.BlitMesh(1, src, {quad, kIndices, 4, 3}, SampleMode::kNearest));
+    CHECK(reference_canvas.BlitMesh(2, src, {quad, kIndices + 3, 4, 3}, SampleMode::kNearest));
+    std::array<uint16_t, kBounds.Area()> actual{};
+    std::array<uint16_t, kBounds.Area()> expected{};
+    CHECK(RenderToSurface(rasterizer, {actual.data(), 4, 1001, 4}, fast.List()) ==
+          RenderStatus::kOk);
+    CHECK(RenderToSurface(rasterizer, {expected.data(), 4, 1001, 4}, reference.List()) ==
+          RenderStatus::kOk);
+    CHECK(actual == expected);
+    CHECK(actual[499 * 4] == kRows[mirrored]);
+    CHECK(actual[500 * 4] == kRows[!mirrored]);
+  }
+  const float below_one = std::nextafter(1.0f, 0.0f);
+  const float below_two = std::nextafter(below_one, 0.0f);
+  const std::pair<float, float> near_boundary_spans[] = {
+      {below_one, below_one}, {below_one, below_two}, {below_two, below_one},
+      {below_one, 1.0f}, {1.0f, below_one}};
+  for (const auto [v_top, v_bottom] : near_boundary_spans) {
+    const MeshVertex span_quad[] = {{0, 0, 1, 0, v_top}, {1, 0, 1, 0, v_top},
+                                    {1, 1000, 1, 0, v_bottom}, {0, 1000, 1, 0, v_bottom}};
+    StaticDisplayList<1> fast_list;
+    StaticDisplayList<2> ref_list;
+    Canvas fast_canvas(fast_list.List(), {0, 0, 1, 1000});
+    Canvas ref_canvas(ref_list.List(), {0, 0, 1, 1000});
+    CHECK(fast_canvas.BlitQuad(1, src, span_quad, SampleMode::kNearest));
+    CHECK(ref_canvas.BlitMesh(1, src, {span_quad, kIndices, 4, 3}, SampleMode::kNearest));
+    CHECK(ref_canvas.BlitMesh(2, src, {span_quad, kIndices + 3, 4, 3}, SampleMode::kNearest));
+    std::array<uint16_t, 1000> actual;
+    std::array<uint16_t, 1000> expected;
+    actual.fill(0x5555);
+    expected.fill(0x5555);
+    CHECK(RenderToSurface(rasterizer, {actual.data(), 1, 1000, 1}, fast_list.List(), {}, false) ==
+          RenderStatus::kOk);
+    CHECK(RenderToSurface(rasterizer, {expected.data(), 1, 1000, 1}, ref_list.List(), {}, false) ==
+          RenderStatus::kOk);
+    CHECK(actual == expected);
+    if (v_top < 1.0f && v_bottom < 1.0f) {
+      CHECK(std::all_of(actual.begin(), actual.end(), [](uint16_t pixel) { return pixel == 0; }));
+    }
+  }
+  return true;
+}
+
+bool VerticalTrapezoidNearestKeepsIntegralTexelAtMidpoint() {
+  constexpr uint16_t kRows[] = {0x0000, 0xffff};
+  constexpr uint16_t kIndices[] = {0, 1, 2, 0, 2, 3};
+  const auto src = SurfaceView::FromRgb565(kRows, 1, 2, 1);
+  SoftwareRasterizer rasterizer;
+  for (const int16_t height : {3, 5, 7, 9, 11}) {
+    for (const bool descending : {false, true}) {
+      const float v0 = descending ? 2.0f : 0.0f;
+      const float v1 = descending ? 0.0f : 2.0f;
+      const float bottom = height;
+      const MeshVertex quad[] = {
+          {.x = 0, .y = 0, .v = v0},
+          {.x = 1, .y = 0, .v = v0},
+          {.x = 1, .y = bottom, .v = v1},
+          {.x = 0, .y = bottom, .v = v1},
+      };
+      StaticDisplayList<1> fast;
+      StaticDisplayList<2> reference;
+      Canvas fast_canvas(fast.List(), {0, 0, 1, height});
+      Canvas reference_canvas(reference.List(), {0, 0, 1, height});
+      CHECK(fast_canvas.BlitQuad(1, src, quad, SampleMode::kNearest));
+      CHECK(reference_canvas.BlitMesh(1, src, {quad, kIndices, 4, 3}, SampleMode::kNearest));
+      CHECK(reference_canvas.BlitMesh(2, src, {quad, kIndices + 3, 4, 3}, SampleMode::kNearest));
+      std::array<uint16_t, 11> actual{};
+      std::array<uint16_t, 11> expected{};
+      CHECK(RenderToSurface(rasterizer, {actual.data(), 1, height, 1}, fast.List()) ==
+            RenderStatus::kOk);
+      CHECK(RenderToSurface(rasterizer, {expected.data(), 1, height, 1}, reference.List()) ==
+            RenderStatus::kOk);
+      CHECK(actual == expected);
+      CHECK(actual[height / 2] == 0xffff);
+    }
+  }
+  return true;
+}
+
+bool VerticalTrapezoidHandlesSlantedEdgeAndTinyVStep() {
+  constexpr uint16_t kRows[] = {0x0000, 0xffff};
+  const SurfaceView src = SurfaceView::FromRgb565(kRows, 1, 2, 1);
+  SoftwareRasterizer rasterizer;
+  DrawCmd storage[2]{};
+  DisplayList list(storage, std::size(storage));
+
+  {
+    const MeshVertex quad[] = {
+        {.x = 10.49996f, .y = 0, .w = 1.0f, .u = 0, .v = 1.5f},
+        {.x = 14.0f, .y = 0, .w = 1.0f, .u = 1, .v = 1.5f},
+        {.x = 14.0f, .y = 4, .w = 1.0f, .u = 1, .v = 1.5f},
+        {.x = 10.50004f, .y = 4, .w = 1.0f, .u = 0, .v = 1.5f},
+    };
+    list.Clear();
+    Canvas canvas(list, {0, 0, 16, 4});
+    CHECK(canvas.Clear(1, Color::FromHex(0x000000)));
+    CHECK(canvas.BlitQuad(2, src, quad, SampleMode::kNearest));
+    uint16_t pixels[16 * 4]{};
+    CHECK(RenderToSurface(rasterizer, {pixels, 16, 4, 16}, list) == RenderStatus::kOk);
+    CHECK(pixels[0 * 16 + 10] == 0xffff);
+    CHECK(pixels[3 * 16 + 10] == 0x0000);
+  }
+
+  {
+    const MeshVertex quad[] = {
+        {.x = 0, .y = 0, .w = 1.0f, .u = 0, .v = 0.997f},
+        {.x = 2, .y = 0, .w = 1.0f, .u = 1, .v = 0.997f},
+        {.x = 2, .y = 1000, .w = 1.0f, .u = 1, .v = 1.003f},
+        {.x = 0, .y = 1000, .w = 1.0f, .u = 0, .v = 1.003f},
+    };
+    list.Clear();
+    Canvas canvas(list, {0, 0, 2, 1000});
+    CHECK(canvas.Clear(1, Color::FromHex(0x000000)));
+    CHECK(canvas.BlitQuad(2, src, quad, SampleMode::kNearest));
+    uint16_t pixels[2 * 1000]{};
+    CHECK(RenderToSurface(rasterizer, {pixels, 2, 1000, 2}, list) == RenderStatus::kOk);
+    CHECK(pixels[0] == 0x0000);
+    CHECK(pixels[999 * 2] == 0xffff);
+  }
+
+  return true;
+}
+
 #if MCUI_RENDER_VECTOR
 bool VectorUsesExtensions() {
   const PathVerb verbs[] = {PathVerb::kMoveTo, PathVerb::kLineTo, PathVerb::kLineTo,
@@ -1803,8 +2049,15 @@ bool RunTests() {
                     MeshRejectsAliasedSurfacesAndScratch() &&
                     BackdropBlurValidatesAndBlendsRoundedCoverage() &&
                     BackdropCornerCoverageMatchesPackedFormats() &&
+                    VerticalTrapezoidMatchesTrianglesAndStrips(false) &&
+                    VerticalTrapezoidMatchesTrianglesAndStrips(true) &&
+                    PackedRgb565MeshRoundsEveryLane(SampleMode::kBilinear) &&
+                    PackedRgb565MeshRoundsEveryLane(SampleMode::kNearest) &&
                     MeshAndBackdropMatchAcrossStripsAndNeighborDamage() &&
-                    PerspectiveMeshKeepsConstantNearestUv();
+                    PerspectiveMeshKeepsConstantNearestUv() &&
+                    VerticalTrapezoidNearestKeepsTexelBoundary() &&
+                    VerticalTrapezoidNearestKeepsIntegralTexelAtMidpoint() &&
+                    VerticalTrapezoidHandlesSlantedEdgeAndTinyVStep();
 #if MCUI_RENDER_VECTOR
   return core && VectorUsesExtensions();
 #else
