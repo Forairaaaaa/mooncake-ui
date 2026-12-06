@@ -28,6 +28,12 @@ When a large portion of the viewport moves rapidly (fast list fling, full-screen
    - **Restore on full settle, not on finger-up**: Restoring heavy rendering the instant a finger lifts while inertial scrolling is still fast creates a jarring mid-deceleration frame drop. Gate restoration on `!scroll.dragging && !scroll.active` (and `!spring.active`), verify the settled frame matches the full-quality reference pixel-for-pixel, and verify subsequent idle frames emit zero dirty rects.
 3. **Prefer lossless fast paths over aliased hacks**: Rely on L1's lossless solid-span `DrawRoundRect` and 2-crossing `FillPath` optimizations before sacrificing edge antialiasing.
 
+- **Cover Flow reference**. Constrained CPU-only 2.5D hosts can opt into
+  `MCUI_COVER_FLOW_SHELF_CACHE`. The Tab5 host caches lit side covers together with their reflections
+  in RGB565, then reuses pre-rendered side groups during flips and a 1:1 surface for the settled
+  tracklist. Moving meshes use `kNearest` and restore `kBilinear` on settle. The shared example
+  defaults to live bilinear rendering on desktop, headless, and GPU hosts.
+
 ## 4. Viewport Virtualization for Long Lists & Grids
 
 Fixed-capacity `DisplayList` and `HitRegistry` buffers should never be sized for hundreds of offscreen items:
