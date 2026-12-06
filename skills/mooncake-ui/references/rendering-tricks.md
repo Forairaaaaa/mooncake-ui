@@ -52,7 +52,16 @@ Fixed-capacity `DisplayList` and `HitRegistry` buffers should never be sized for
   - For expressive dashboard metrics where rolling transitions add clarity, use L3 `NumberFlow` (per-digit rolling slots with stable sub-IDs).
 - **Large media assets**: Always call `ProbePngHeader` / `ProbeJpegHeader` before decoding unknown files, and use `JpegScale::kHalf`/`kQuarter`/`kEighth` to decode thumbnails directly at display size rather than decoding full camera resolution into RAM.
 
-## 6. Occlusion & Mask Discipline
+## 6. Continuous Corners (Superellipse / Squircle), Morphing & Asymmetric Caps
+
+`Canvas::RoundRect` renders circular arcs (`n = 2`), which is fast and crisp for standard controls. When a hero capsule, media card, or album sleeve calls for Apple-style continuous corners (`n ≈ 2.05` on compact pills smoothly blending up to `n = 2.50` on expanded cards) or asymmetric grouped corners without enabling `MCUI_RENDER_VECTOR`:
+
+- **`powf`-free continuous-corner LUT**: Avoid `std::powf()` in per-pixel SDF loops on MCUs. Blend the normalized corner boundary analytically from `u²` (`n = 2`) to `u²√u` (`n = 2.5`, using only `sqrtf`) into a small 1D height LUT, then bake the 4 small anti-aliased corner quadrants (and optional dark-mode continuous-corner keyline stroke) into compact `kAlpha8` surfaces. Fill the straight horizontal/vertical center spans live with `Canvas::FillRect`.
+- **1:1 `Matrix2D::Translate` (`DrawTranslatedSurface`) instead of scaling an `Alpha8` mask**: Do **not** scale one oversized corner `Alpha8` mask with float bilinear `AlphaMaskTransform` every frame during a spring morph — `AlphaMaskTransform` with non-identity scale falls back to per-pixel float inverse-matrix resampling. Instead, quantize `(reach, border, shape_q)`, re-bake the small corner buffer only when quantized keys change, increment `content_version`, and draw each corner via pure integer `Matrix2D::Translate` so `SoftwareRasterizer` stays on `DrawTranslatedSurface`. In `l1_dynamic_island`, this lifted ESP32-P4 Tab5 morph frame rate from ~33 FPS to 107–292 FPS.
+- **Zero-bake morphing for rounded artwork (`BlitTransform` fast path)**: Pre-bake settled sizes (e.g. Compact and Expanded album covers) once per asset using the same `u²√u` continuous-corner SDF mask. During live spring transitions, scale the pre-baked opaque RGB565 cover via `Canvas::BlitTransform(..., BlendMode::kSrc, EdgeMode::kClamp)` with `opacity = 255` (and no active `AlphaMaskDesc` or dithering) to hit `DrawAxisAlignedRgb565Surface` (fixed-point integer scaling) instead of re-baking SDF pixels every frame.
+- **Asymmetric grouped bubbles & tails (`l1_m3_chat` pattern)**: For grouped chat bubbles or asymmetric cards with per-corner radii and tails, cache only the small corner caps and tail `Alpha8` masks while rendering solid bubble interiors live with `FillRect`.
+
+## 7. Occlusion & Mask Discipline
 
 - **Enable occlusion culling**: Make full-screen backgrounds opaque (`a == 255`, `kSrcOver`/`kSrc`, no active `AlphaMaskDesc`) so `Compositor` can cull completely hidden commands underneath.
 - **Scope `AlphaMaskDesc` tightly**: An active `AlphaMaskDesc` disables occlusion culling (`Covers()`) and RGB565 fast `memcpy` blits. Wrap only the exact clipped element (e.g. a circular avatar or rounded viewport) inside `WithAlphaMask` / `EnterClipScope`.

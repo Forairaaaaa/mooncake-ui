@@ -79,7 +79,7 @@ Before writing any C++ includes, type names, enum values, or method signatures, 
 | Board bring-up, typical board profiles, SPI/QSPI/RGB/DSI/Linux backends, SRAM vs PSRAM, PPA/DMA2D/SIMD | [references/hardware-and-acceleration.md](references/hardware-and-acceleration.md) (routes to `hardware/` & `hardware/boards/`) |
 | Layer selection, MVP/MVVM/state-machine wiring, sensor decoupling, 3rd-party libs | [references/architecture-and-layering.md](references/architecture-and-layering.md) |
 | Profiling low FPS, memory bandwidth, byte-order alignment, offscreen cache ROI | [references/performance-and-caching.md](references/performance-and-caching.md) |
-| Motion-phase LOD/proxies, snapshot transitions, list virtualization, fast plots/gauges | [references/rendering-tricks.md](references/rendering-tricks.md) |
+| Motion-phase LOD/proxies, continuous corners (squircle) & zero-bake morphing, snapshot transitions, list virtualization, fast plots/gauges | [references/rendering-tricks.md](references/rendering-tricks.md) |
 | Headless PNG/CRC tests, WASM workbench, automated on-device HIL benchmarks | [references/simulator-and-hil-testing.md](references/simulator-and-hil-testing.md) |
 | Visual direction across device classes, motion physics, avoiding AI slop, `$impeccable` | [references/craft-and-anti-slop.md](references/craft-and-anti-slop.md) |
 | Exact C++20 types, signatures, and build flags | [references/api/index.md](references/api/index.md) |

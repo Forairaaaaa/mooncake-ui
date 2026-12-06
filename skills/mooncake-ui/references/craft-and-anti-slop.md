@@ -21,6 +21,7 @@ Eliminate these recurring failure modes before shipping:
 - **Calibrate grays for RGB565 glass**: On 16-bit RGB565 panels (5-6-5 bits), pick neutral grays where `R5 == G6/2 == B5` (8-bit multiples of 8) to avoid green or purple tinting on dark surfaces.
 - **Avoid high-contrast slab clash**: Do not stack giant pure-white and pure-black blocks. Use subtle tonal elevation for large containers and reserve `accent` for primary actions and active state indicators.
 - **Eliminate decorative noise**: Remove unnecessary heavy borders, gratuitous gradients, and redundant dividers. For grouped settings or lists, prefer borderless tonal panels (`surface` raised clearly above `bg` on dark RGB565 panels, e.g. `#202020` over `#101010`) with inset 1px hairlines between rows and press highlights only on interaction, rather than putting a 1px box around every row.
+- **Continuous corners & dark-mode keylines**: On hero cards, media sleeves, and floating capsules where Apple-style fluidity fits, prefer continuous superellipse corners (`n ≈ 2.05` on compact pills up to `n = 2.50` on large cards; see [rendering-tricks.md](rendering-tricks.md)) over abrupt circular arcs. When placing a pure-black `#000000` capsule on a pure-black dark canvas, separate it with a crisp, subtle `1–1.25 pt` continuous-corner keyline (e.g. `#3A3A3E`) rather than muddy drop shadows.
 - **Keep secondary chrome quiet & semantics clear**: Use borderless icon/chevron buttons for header navigation (`WithStyles`), and apply semantic destructive colors locally (e.g. muted red in dark mode, deep red in light mode) on reset/delete actions and confirmations.
 - **Design for real input hardware**:
   - Touch: keep interactive targets >= 34 px tall (44-48 px on finger-primary screens); disambiguate vertical scrolling from horizontal `Slider` drags when sliders sit inside a `ScrollView`.
@@ -37,7 +38,10 @@ Use `SpringState`, `ScrollState`, and `SnapshotTransition` for physically ground
 | Screen transitions (`SnapshotTransition`) | Smooth, decisive settle | `stiffness = 180-220`, `damping = 22-26`, `scale_from = 0.92f` |
 | Detent pickers (`Roller`) | Tactile snap to slot | `stiffness = 220`, `damping = 24`, `rest_epsilon = 0.01f` |
 | Rolling numeric metrics (`NumberFlow`) | Subtle staggered roll (`stagger_ms = 20-35`) | `stiffness = 220`, `damping = 24`, `rest_epsilon = 0.005f` |
+| Fluid capsule / card morphs (`l1_dynamic_island`, `l1_m3_chat`) | Perceptual `(duration, bounce)` underdamped springs with asymmetric expand vs droplet collapse | `ω = 2π / duration`, `stiffness = ω²`, `damping = 2(1 - bounce)ω` (fixed substeps `<= 4 ms`; e.g. expand `0.44–0.48 s / bounce 0.22–0.26`, collapse pinch-in `0.56 s / bounce 0.50`) |
 | List scrolling (`ScrollState`) | Natural inertial coast + soft edge bounce | `deceleration = 5.5-7.0`, `max_overscroll = 32-48` |
+
+For direct-manipulation capsules and sheets (`l1_dynamic_island`), pair springs with frame-0 touch anticipation swell, logarithmic rubber-band drag (`L * (1 - 1 / (|d| * k / L + 1))`), velocity inheritance on interrupt, and a drag guard during long-press expand so finger micro-jitter never hijacks an active expand spring into stiff tracking.
 
 Gate MCU sleep with `UiStateStore::HasActiveAnimations()`, `KitStateStore::HasActiveAnimations()`, and `SnapshotTransition::Active()` so power consumption drops immediately when motion settles.
 
