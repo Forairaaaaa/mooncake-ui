@@ -77,3 +77,9 @@ The example summary includes `format` (`rgb565` or `rgb565_swapped`), `mode`
 `total_replayed_pixels`, and `round` (`true` when `--round` is enabled and
 `false` otherwise). The two totals sum the compositor's per-frame work over
 the run.
+
+### Music capsule
+
+Configure with `-DMCUI_EXAMPLE_APP=l1_dynamic_island`. Set
+`-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` to bake procedural album art and use local fonts.
+Capture Idle, Compact, Expanded, or the second track with `--frames 20`, `90`, `180`, or `360`. Use `--strip-rows 16 --verify-pixels` at `480×320` or `720×1280`.

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 set(MCUI_M5STACK_TAB5_ESP32P4_SUPPORTED_APPS
-  l1_confetti l1_benchmark l1_thinking_orb l1_cover_flow l1_m3_chat l3_settings l3_meters)
+  l1_confetti l1_benchmark l1_thinking_orb l1_cover_flow l1_m3_chat l1_dynamic_island l3_settings l3_meters)
 set(MCUI_EXAMPLE_APP l1_benchmark CACHE STRING "App to build for M5Stack Tab5")
 set_property(CACHE MCUI_EXAMPLE_APP PROPERTY STRINGS ${MCUI_M5STACK_TAB5_ESP32P4_SUPPORTED_APPS})
 if(NOT MCUI_EXAMPLE_APP IN_LIST MCUI_M5STACK_TAB5_ESP32P4_SUPPORTED_APPS)

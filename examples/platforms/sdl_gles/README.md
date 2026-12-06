@@ -32,3 +32,9 @@ submission, excluding buffer swap and PNG capture.
 Run `./build/examples/sdl-gles/mcui_example_sdl_gles --self-test` in an Effects-enabled
 build such as Cover Flow. The hidden-window test compares real GPU pixels with software
 replay and returns nonzero if any case fails. It exercises GPU blur independently of the app.
+
+### Music capsule
+
+Configure with `-DMCUI_EXAMPLE_APP=l1_dynamic_island`. Set
+`-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` to bake procedural album art and use local fonts.
+Press and hold the capsule to expand; drag up or click outside to collapse; swipe horizontally on the compact capsule to toggle Idle; click the bottom-right button to toggle Light/Dark mode. Up/Down change state, Left/Right skip tracks, and Space/Enter toggles playback. The music capsule uses the base renderer.

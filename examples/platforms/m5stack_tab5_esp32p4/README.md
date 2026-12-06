@@ -65,3 +65,9 @@ Open the serial monitor at `115200` baud to view display and touch initializatio
 
 - **ESP32-P4 silicon revisions**: The default `sdkconfig.defaults` targets ESP-IDF 5.4 at 360 MHz for early P4 (`< v3.0`) silicon. On ESP-IDF 5.5+, pass a revision-specific defaults file alongside `sdkconfig.defaults` via `SDKCONFIG_DEFAULTS` in a clean build directory: set `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y` and `CONFIG_ESP32P4_REV_MIN_0=y` for `< v3.0`, or select the `v3.x` silicon revision with `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y` for `v3.x`.
 - **Docker build**: To build with the repository's Docker toolchain instead of a local ESP-IDF install, run `idf.py` through `./tools/dev_shell.sh` (using `/workspace/build/examples/m5stack_tab5_esp32p4` for `-B` and `-DSDKCONFIG`) and flash from the host with `./tools/flash_host.sh --idf build/examples/m5stack_tab5_esp32p4 --port <PORT> --chip esp32p4`.
+
+### Music capsule
+
+Configure with `-DMCUI_EXAMPLE_APP=l1_dynamic_island`. Set
+`-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` to bake procedural album art and use local fonts.
+Use the stock `sdkconfig.defaults`. Touch is enabled for touch-and-hold expand, upward drag or outside tap collapse, horizontal Compact/Idle swipe, scrubbing, playback controls, and Light/Dark theme switching.

@@ -23,3 +23,9 @@ values. To try the round layout, run with `--width 468 --height 466 --round`.
 - `--width W --height H` — override the default `320×240` logical screen size.
 - `--round` — use an elliptical display mask fitted to the chosen size.
 - Close the window or press `Esc` to quit.
+
+### Music capsule
+
+Configure with `-DMCUI_EXAMPLE_APP=l1_dynamic_island`. Set
+`-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` to bake procedural album art and use local fonts.
+Press and hold the capsule to expand; drag up or click outside to collapse; swipe horizontally on the compact capsule to toggle Idle; click the bottom-right button to toggle Light/Dark mode. Up/Down change state, Left/Right skip tracks, and Space/Enter toggles playback.
