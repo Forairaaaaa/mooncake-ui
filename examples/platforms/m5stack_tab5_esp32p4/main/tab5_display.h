@@ -93,7 +93,7 @@ class Tab5DisplayBackend final : public render::IDisplayBackend {
     }
 
     InitPpa(*panel, config.offset_rotation);
-    display_.setBrightness(128);
+    display_.setBrightness(200);
     const char* scanout = ppa_client_ != nullptr ? "async PPA SRM burst=64"
                           : rotation_ == 0       ? "CPU row copy"
                                                  : "CPU rotation";
