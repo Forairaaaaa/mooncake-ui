@@ -1976,7 +1976,7 @@ MeshColumnSpan<Bilinear> MakeMeshColumnSpan(int first, int last, float anchor, f
   const bool multiple_rows = last - first > 1;
   // Keep the anchor independent of the strip clip. Nearest needs enough fractional bits
   // to keep rounding the step from moving a texel-row boundary on tall spans.
-  const auto v = [&] {
+  const auto v = [&]() -> MeshV<Bilinear> {
     if constexpr (Bilinear) {
       return MeshFixed(std::lerp(top.v, bottom.v, fraction) - 0.5f);
     } else if (std::floor(top.v) == std::floor(bottom.v)) {
@@ -1991,7 +1991,7 @@ MeshColumnSpan<Bilinear> MakeMeshColumnSpan(int first, int last, float anchor, f
                           kNearestMeshFixedOne) + bias;
     }
   }();
-  const auto dv = [&] {
+  const auto dv = [&]() -> MeshV<Bilinear> {
     if constexpr (Bilinear) {
       return MeshFixed((bottom.v - top.v) * slope);
     } else if (std::floor(top.v) == std::floor(bottom.v)) {
