@@ -403,8 +403,8 @@ bool ExpandedButtonsDividersAndInfoRows() {
   ExpandedKitFixture fixture;
   const auto& frame = fixture.frame;
   const Theme dark = DefaultDarkTheme();
-  CHECK(SameColor(dark.danger, Color::FromHex(0xd84040)));
-  CHECK(SameColor(DefaultLightTheme().danger, Color::FromHex(0xc83030)));
+  CHECK(SameColor(dark.danger, Color::FromHex(0xef4444)));
+  CHECK(SameColor(DefaultLightTheme().danger, Color::FromHex(0xdc2626)));
   CHECK(SameColor(dark.on_danger, DefaultLightTheme().on_danger));
 
   const auto destructive = [](PageBuilder& page) {

@@ -7,28 +7,28 @@
 The default `mcui::kit` themes (**Studio Graphite** for dark mode and **Studio Paper** for light mode) use neutral grayscale surfaces so a host application can adopt its own brand accent by changing `Theme::accent` alone:
 
 1. Large containers and tracks (`Card`, `ListItem`, `SegmentedControl`) use subtle tonal elevation across neutral grays rather than high-contrast inverted blocks.
-2. Primary actions (`ButtonVariant::kPrimary`) and compact active indicators (`Switch` on state, filled `Slider` track, `ProgressBar`) use `accent` with `on_accent` foregrounds so state stays clear in both dark and light modes, while `ProgressArc` uses a subtler `text_secondary` foreground arc over an `accent_muted` track.
+2. Primary actions (`ButtonVariant::kPrimary`) and active indicators (`Switch` on state, filled `Slider` track, `ProgressBar`, `ProgressArc`) use `accent` with `on_accent` foregrounds so state stays crisp and legible in both dark and light modes.
 3. Visual hierarchy relies on a **4px grid**, clear type scale contrast, and whitespace instead of heavy borders or extra dividers.
 
-## 2. Color tokens (RGB565 tint-free calibration)
+## 2. Color tokens (bit-replicated RGB565 zero-cast calibration)
 
-RGB565 panels commonly used on embedded displays allocate 6 bits to green and 5 bits each to red and blue. Default neutral grays use `R5 == G6/2 == B5` (8-bit multiples of 8) so surfaces stay free of green or magenta cast on physical IPS and OLED panels:
+RGB565 panels allocate 5 bits to red/blue and 6 bits to green, expanding back to 8-bit channels via bit replication (`(v5 << 3) | (v5 >> 2)` vs `(v6 << 2) | (v6 >> 4)`). To eliminate magenta/pink cast in the upper neutral range (`r5 >= 20`, where `g6 = 2 * r5` produces `G = R - 4`), default light neutrals align to `g6 = 2 * r5 + 1` (`#E7E7E7`, `#EFEFEF`, `#F7F7F7`, `#FFFFFF` have exact `G == R`), and dark neutrals align to `g6 = 2 * r5` (`|G - R| <= 2` across all neutral tokens, `0` on primary canvases and surfaces):
 
 | Token | `DefaultDarkTheme` (Studio Graphite) | `DefaultLightTheme` (Studio Paper) | Semantic role |
 | :--- | :--- | :--- | :--- |
-| `bg` | `#101010` | `#F0F0F0` | Root canvas background |
-| `surface` | `#181818` | `#F8F8F8` | Card, list item, button, and input surface |
-| `surface_pressed` | `#282828` | `#E8E8E8` | Pressed state and light segmented track |
-| `border` | `#282828` | `#E0E0E0` | 1px hairline border and divider |
-| `accent_muted` | `#303030` | `#E0E0E0` | Unfilled track and dark segmented active pill |
-| `disabled` | `#505050` | `#B0B0B0` | Disabled text, icons, and borders |
-| `text_secondary` | `#888888` | `#686868` | Subtitles, secondary values, units, and chevrons |
-| `text_primary` | `#E8E8E8` | `#181818` | Primary titles, body copy, and standard icons |
-| `accent` | `#E8E8E8` | `#202020` | Primary button, active switch, slider/progress fill |
-| `on_accent` | `#101010` | `#F8F8F8` | Foreground over `accent` and switch thumb |
-| `danger` | `#D84040` | `#C83030` | Destructive button and danger badge fill |
-| `on_danger` | `#F8F8F8` | `#F8F8F8` | Text and icons over `danger` |
-| `focus_ring` | `#787878` | `#888888` | Key and rotary encoder focus ring |
+| `bg` | `#000000` | `#EFEFEF` | Root canvas background |
+| `surface` | `#181818` | `#FFFFFF` | Card, list item, button, and input surface |
+| `surface_pressed` | `#282828` | `#E7E7E7` | Pressed state and light segmented track |
+| `border` | `#282828` | `#E7E7E7` | 1px hairline border and divider |
+| `accent_muted` | `#383838` | `#D6D6D6` | Unfilled track and dark segmented active pill |
+| `disabled` | `#5A5A5A` | `#ADADAD` | Disabled text, icons, borders, and light slider rest rim |
+| `text_secondary` | `#A5A5A5` | `#6B6B6B` | Subtitles, secondary values, units, and chevrons |
+| `text_primary` | `#F7F7F7` | `#101010` | Primary titles, body copy, and standard icons |
+| `accent` | `#F7F7F7` | `#101010` | Primary button, active switch, slider/progress/arc fill |
+| `on_accent` | `#080808` | `#FFFFFF` | Foreground over `accent` and switch thumb |
+| `danger` | `#EF4444` | `#DC2626` | Destructive button, danger rows, and danger badge fill |
+| `on_danger` | `#FFFFFF` | `#FFFFFF` | Text and icons over `danger` |
+| `focus_ring` | `#8C8C8C` | `#525252` | Key and rotary encoder focus ring |
 
 * Reserve the danger tokens for explicit destructive actions and danger status. Apply other status colors through local overrides.
 * Contrast floors: `text_primary` against `surface` and `bg` maintains `>= 7:1` (AAA); `text_secondary` against `surface` maintains `>= 4.5:1` (AA).
@@ -56,10 +56,10 @@ Bake icons into `16x16` or `20x20` 4-bit `mcui::render::AlphaMaskAsset` assets w
 
 ### Widget specifications
 
-* `Button` uses a full pill. `kSecondary` pairs `surface` with a 1px `border` and `text_primary`. `kPrimary` pairs `accent` with `on_accent`, and `kDestructive` pairs `danger` with `on_danger`. A `kGhost` button rests on a transparent surface and uses `surface_pressed` on press. The optional icon leads the label or centers alone. Long-press progress bars inset horizontally to stay clear of the semicircular ends.
-* `SegmentedControl`: recessed track with a raised pill thumb. Dark mode pairs a `surface` track with an `accent_muted` pill; light mode pairs a `surface_pressed` track with a `surface` pill and a 1px `border`.
-* `Switch`: `42x24` pill with a thumb diameter of `height - 6`. The on state uses an `accent` track with an `on_accent` thumb; the off state uses an `accent_muted` track (with a 1px `border` around the thumb in light mode).
-* `Slider`: `4px` track (`accent_muted` background + `accent` filled portion) with a `14px` circular knob (`surface` fill with a 1px `text_secondary` stroke shifting to `accent` while dragging in light mode; `text_primary` fill with no resting stroke and a 1px `border` stroke while dragging in dark mode).
+* `Button` uses a full pill. `kSecondary` pairs `surface` with a 1px `border` and `text_primary`. `kPrimary` pairs `accent` with `on_accent` (interpolating `accent` smoothly toward `surface` when pressed), and `kDestructive` pairs `danger` with `on_danger`. A `kGhost` button rests on a transparent surface and uses `surface_pressed` on press. The optional icon leads the label or centers alone. Long-press progress bars inset horizontally to stay clear of the semicircular ends.
+* `SegmentedControl`: recessed track with a raised borderless pill thumb. Dark mode pairs a `surface` track with an `accent_muted` pill; light mode pairs a `surface_pressed` track with a pure-white `surface` pill.
+* `Switch`: `42x24` pill with a thumb diameter of `height - 6`. The on state uses an `accent` track with an `on_accent` thumb; the off state uses an `accent_muted` track with a borderless `surface` thumb in light mode and `text_secondary` thumb in dark mode.
+* `Slider`: `4px` track (`accent_muted` background + `accent` filled portion) with a `14px` circular knob (`surface` fill with a subtle 1px `disabled` rim shifting to `accent` while dragging in light mode; `text_primary` fill with no resting stroke and a 1px `border` stroke while dragging in dark mode).
 * `ListItem` uses a rounded row container with a left icon, stacked primary and secondary labels (gap `>= 3px`), right secondary text, and a `1px` anti-aliased chevron (`>`). Enabled info rows (`interactive = false`) retain regular text colors.
 * Horizontal `Divider` rules can inset from either side. The rule disappears when the insets exhaust the available width.
 * `Checkbox` marks the selected state with a check. `RadioItem` uses a circular selection mark alongside its title and optional subtitle.

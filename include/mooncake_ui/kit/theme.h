@@ -36,16 +36,16 @@ struct NineSliceSurface {
 };
 
 struct Theme {
-  render::Color bg = render::Color::FromHex(0x101010);
+  render::Color bg = render::Color::FromHex(0x000000);
   render::Color surface = render::Color::FromHex(0x181818);
   render::Color surface_pressed = render::Color::FromHex(0x282828);
-  render::Color accent = render::Color::FromHex(0xe8e8e8);
-  render::Color accent_muted = render::Color::FromHex(0x303030);
+  render::Color accent = render::Color::FromHex(0xf7f7f7);
+  render::Color accent_muted = render::Color::FromHex(0x383838);
   render::Color border = render::Color::FromHex(0x282828);
-  render::Color focus_ring = render::Color::FromHex(0x787878);
-  render::Color text_primary = render::Color::FromHex(0xe8e8e8);
-  render::Color text_secondary = render::Color::FromHex(0x888888);
-  render::Color disabled = render::Color::FromHex(0x505050);
+  render::Color focus_ring = render::Color::FromHex(0x8c8c8c);
+  render::Color text_primary = render::Color::FromHex(0xf7f7f7);
+  render::Color text_secondary = render::Color::FromHex(0xa5a5a5);
+  render::Color disabled = render::Color::FromHex(0x5a5a5a);
 
   const render::BitmapFont* title_font = nullptr;
   const render::BitmapFont* body_font = nullptr;
@@ -63,7 +63,7 @@ struct Theme {
   int16_t progress_height = 6;
   int16_t divider_thickness = 1;
 
-  render::Color on_accent = render::Color::FromHex(0x101010);
+  render::Color on_accent = render::Color::FromHex(0x080808);
   const render::BitmapFont* caption_font = nullptr;
   bool animate_widgets = false;
   core::SpringConfig motion_spring{};
@@ -76,8 +76,8 @@ struct Theme {
   float body_ttf_size = 14.0f;
   float caption_ttf_size = 12.0f;
 #endif
-  render::Color danger = render::Color::FromHex(0xd84040);
-  render::Color on_danger = render::Color::FromHex(0xf8f8f8);
+  render::Color danger = render::Color::FromHex(0xef4444);
+  render::Color on_danger = render::Color::FromHex(0xffffff);
 };
 
 Theme DefaultDarkTheme();

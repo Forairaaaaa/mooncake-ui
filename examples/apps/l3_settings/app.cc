@@ -120,14 +120,6 @@ kit::Theme SettingsTheme(bool light) {
   theme.caption_font = assets::CaptionFont();
   theme.title_scale = theme.title_font == nullptr ? 2 : 1;
   theme.radius = 12;
-  if (!light) {
-    theme.surface = render::Color::FromHex(0x202020);
-    theme.surface_pressed = render::Color::FromHex(0x303030);
-    theme.border = render::Color::FromHex(0x383838);
-    theme.text_secondary = render::Color::FromHex(0xa0a0a0);
-    theme.danger = render::Color::FromHex(0xffa49d);
-    theme.on_danger = render::Color::FromHex(0x321212);
-  }
   theme.animate_widgets = true;
   return theme;
 }

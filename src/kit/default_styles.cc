@@ -476,7 +476,7 @@ void DrawProgressArc(Canvas& canvas, WidgetId id, const Rect& rect, float normal
   const int sweep = ProportionalLength(kFullTurn, normalized);
   if (sweep > 0) {
     CountDropped(data, canvas.Arc(SubDrawId(id, 1), center, radius, stroke, kTop, kTop + sweep,
-                                  theme.text_secondary));
+                                  theme.accent));
   }
 }
 
@@ -495,7 +495,7 @@ void DrawButton(Canvas& canvas, WidgetId id, const Rect& rect, const ButtonProps
   if (filled) {
     const Color fill = !props.enabled  ? theme.disabled
                        : destructive   ? theme.danger
-                       : state.pressed ? theme.text_secondary
+                       : state.pressed ? InterpolateColor(theme.accent, theme.surface, 0.22f)
                                        : theme.accent;
     const Rect face = OffsetRect(rect, focus_gap, focus_gap, rect.width - 2 * focus_gap,
                                  rect.height - 2 * focus_gap);
@@ -605,8 +605,7 @@ void DrawSegmented(Canvas& canvas, WidgetId id, const Rect& rect,
                                            state.visual_position);
   if (!active.Empty()) {
     const Color fill = dark ? theme.accent_muted : theme.surface;
-    CountDropped(data, canvas.RoundRect(SubDrawId(id, 1), active, PillRadius(active), fill,
-                                        dark ? 0 : 1, theme.border));
+    CountDropped(data, canvas.RoundRect(SubDrawId(id, 1), active, PillRadius(active), fill));
   }
   if (props.option_count <= static_cast<std::size_t>(rect.width)) {
     for (std::size_t i = 0; i < props.option_count; ++i) {
@@ -647,10 +646,7 @@ void PaintSwitch(Canvas& canvas, WidgetId id, const Rect& rect, bool enabled,
   const int diameter = std::min(rect.width, rect.height) - 2 * inset;
   const int x = inset + ProportionalLength(rect.width - 2 * inset - diameter, t);
   const Rect thumb = OffsetRect(rect, x, (rect.height - diameter) / 2, diameter, diameter);
-  const bool outlined = enabled && !dark && t < 1.0f;
-  const Color outline = outlined ? InterpolateColor(theme.border, thumb_color, t) : theme.border;
-  CountDropped(data, canvas.RoundRect(SubDrawId(id, 1), thumb, diameter / 2, thumb_color,
-                                      outlined ? 1 : 0, outline));
+  CountDropped(data, canvas.RoundRect(SubDrawId(id, 1), thumb, diameter / 2, thumb_color));
   if (state.focused) {
     CountDropped(data, PaintFocus(canvas, SubDrawId(id, 2), rect, radius, theme));
   }
@@ -693,7 +689,7 @@ void DrawSlider(Canvas& canvas, WidgetId id, const Rect& rect, const SliderProps
   const Color enabled_thumb = dark ? theme.text_primary : theme.surface;
   const Color thumb_color = props.enabled ? enabled_thumb : theme.disabled;
   const bool outlined = props.enabled && (!dark || state.dragging);
-  const Color light_outline = state.dragging ? theme.accent : theme.text_secondary;
+  const Color light_outline = state.dragging ? theme.accent : theme.disabled;
   const Color outline = dark ? theme.border : light_outline;
   CountDropped(data, canvas.RoundRect(SubDrawId(id, 2), thumb, diameter / 2, thumb_color,
                                       outlined ? 1 : 0, outline));

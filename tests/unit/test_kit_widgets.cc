@@ -102,10 +102,14 @@ bool StudioThemeTokens() {
       &Theme::bg,         &Theme::surface,      &Theme::surface_pressed,
       &Theme::accent,     &Theme::accent_muted, &Theme::border,
       &Theme::focus_ring, &Theme::text_primary, &Theme::text_secondary,
-      &Theme::disabled,   &Theme::on_accent,
+      &Theme::disabled,   &Theme::on_accent,    &Theme::on_danger,
   };
-  constexpr uint8_t kDark[] = {16, 24, 40, 232, 48, 40, 120, 232, 136, 80, 16};
-  constexpr uint8_t kLight[] = {240, 248, 232, 32, 224, 224, 136, 24, 104, 176, 248};
+  constexpr uint8_t kDark[] = {0x00, 0x18, 0x28, 0xf7, 0x38, 0x28,
+                               0x8c, 0xf7, 0xa5, 0x5a, 0x08, 0xff};
+  constexpr uint8_t kLight[] = {0xef, 0xff, 0xe7, 0x10, 0xd6, 0xe7,
+                                0x52, 0x10, 0x6b, 0xad, 0xff, 0xff};
+  constexpr bool kExactNeutral[] = {true,  true,  false, true,  false, false,
+                                    false, true,  false, false, true,  true};
   const auto dark = DefaultDarkTheme();
   const auto light = DefaultLightTheme();
   for (std::size_t i = 0; i < std::size(kTokens); ++i) {
@@ -114,7 +118,13 @@ bool StudioThemeTokens() {
     CHECK(SameColor(light.*token, Color::FromRgb(kLight[i], kLight[i], kLight[i])));
     for (const auto color : {dark.*token, light.*token}) {
       const uint16_t rgb565 = color.ToRgb565();
-      CHECK(((rgb565 >> 5) & 63) == 2 * (rgb565 >> 11) && (rgb565 >> 11) == (rgb565 & 31));
+      const int r5 = rgb565 >> 11;
+      const int g6 = (rgb565 >> 5) & 63;
+      const int b5 = rgb565 & 31;
+      const int r8 = (r5 << 3) | (r5 >> 2);
+      const int g8 = (g6 << 2) | (g6 >> 4);
+      const int diff = g8 >= r8 ? g8 - r8 : r8 - g8;
+      CHECK(r5 == b5 && diff <= (kExactNeutral[i] ? 0 : 2));
     }
   }
   for (const auto& theme : {dark, light}) {
@@ -148,7 +158,8 @@ bool StudioButtonAndCardStyles() {
   CHECK(text != nullptr && SameColor(text->color, theme.on_accent) &&
         SameRect(text->clip, {10, 0, 140, 34}));
   CHECK(build(true, &press).pressed);
-  CHECK(SameColor(frame.list.Data()[0].color, theme.text_secondary));
+  CHECK(frame.list.Data()[0].color.r > theme.accent.r &&
+        frame.list.Data()[0].color.r < theme.text_secondary.r);
   CHECK(!build(false).pressed);
   CHECK(SameColor(frame.list.Data()[0].color, theme.disabled) &&
         frame.list.Data()[0].payload.round_rect.border_width == 0 &&
@@ -158,11 +169,14 @@ bool StudioButtonAndCardStyles() {
   PageBuilder page({.canvas = &frame.canvas, .viewport = kScreen, .theme = &theme});
   page.Button({.id = 2, .label = "Cancel"});
   page.Card({.id = 5, .height = 36}, [] {});
+  page.ProgressArc({.id = 6, .value = 0.5f, .size = 24});
   fill = frame.list.FindById(SubDrawId(2, 0));
   CHECK(fill != nullptr && fill->payload.round_rect.border_width == 1 &&
         fill->payload.round_rect.radius == 17 && SameColor(fill->color, theme.surface));
   const auto* card = frame.list.FindById(SubDrawId(5, 0));
   CHECK(card != nullptr && card->payload.round_rect.radius == theme.radius + 2);
+  const auto* arc_fill = frame.list.FindById(SubDrawId(6, 1));
+  CHECK(arc_fill != nullptr && SameColor(arc_fill->color, theme.accent));
   return true;
 }
 
@@ -195,9 +209,8 @@ bool StudioSwitchTones(Theme theme, bool dark) {
   };
   const Color off_thumb = dark ? theme.text_secondary : theme.surface;
   const Color disabled_thumb = dark ? theme.surface_pressed : theme.surface;
-  const int16_t border_width = dark ? 0 : 1;
-  CHECK(check(false, true, false, theme.accent_muted, off_thumb, border_width));
-  CHECK(check(false, true, true, theme.surface_pressed, off_thumb, border_width));
+  CHECK(check(false, true, false, theme.accent_muted, off_thumb, 0));
+  CHECK(check(false, true, true, theme.surface_pressed, off_thumb, 0));
   CHECK(check(true, true, false, theme.accent, theme.on_accent, 0));
   CHECK(check(true, false, false, theme.disabled, disabled_thumb, 0));
   CHECK(check(false, false, false, theme.disabled, disabled_thumb, 0));
@@ -234,7 +247,7 @@ bool StudioSliderTones(const Theme& theme, bool dark) {
     CHECK(thumb->payload.round_rect.border_width == (outlined ? 1 : 0));
     if (outlined) {
       CHECK(SameColor(thumb->payload.round_rect.border_color,
-                      dark ? theme.border : (dragged ? theme.accent : theme.text_secondary)));
+                      dark ? theme.border : (dragged ? theme.accent : theme.disabled)));
     }
     return true;
   };
@@ -326,8 +339,7 @@ bool SegmentedControlInteractionAndStyle(const Theme& theme, bool dark) {
   CHECK(highlight != nullptr && highlight->payload.round_rect.radius == 15 &&
         highlight->bounds.x == 35 &&
         SameColor(highlight->color, dark ? theme.accent_muted : theme.surface) &&
-        highlight->payload.round_rect.border_width == (dark ? 0 : 1));
-  CHECK(dark || SameColor(highlight->payload.round_rect.border_color, theme.border));
+        highlight->payload.round_rect.border_width == 0);
   const auto* active_text = frame.list.FindById(SubDrawId(props.id, 4));
   const auto* inactive_text = frame.list.FindById(SubDrawId(props.id, 3));
   CHECK(active_text != nullptr && SameColor(active_text->color, theme.text_primary));
