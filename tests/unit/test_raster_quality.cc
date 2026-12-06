@@ -527,7 +527,7 @@ bool ThickArcScanlinesMatchAcrossSweeps() {
   };
   constexpr Ring kRings[]{{156, 30}, {113, 30}, {70, 30}, {7, 14}, {3, 15}, {0, 1}};
   const RoundScreenClip mask;
-  for (const auto [radius, thickness] : kRings) {
+  for (const auto& [radius, thickness] : kRings) {
     for (const int16_t start : kStartAngles) {
       for (const int16_t sweep : kSweepAngles) {
         DrawCmd cmd{.type = CmdType::kArc,

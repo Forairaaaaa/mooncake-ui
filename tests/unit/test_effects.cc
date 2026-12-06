@@ -1885,7 +1885,7 @@ bool VerticalTrapezoidNearestKeepsTexelBoundary() {
   const std::pair<float, float> near_boundary_spans[] = {
       {below_one, below_one}, {below_one, below_two}, {below_two, below_one},
       {below_one, 1.0f}, {1.0f, below_one}};
-  for (const auto [v_top, v_bottom] : near_boundary_spans) {
+  for (const auto& [v_top, v_bottom] : near_boundary_spans) {
     const MeshVertex span_quad[] = {{0, 0, 1, 0, v_top}, {1, 0, 1, 0, v_top},
                                     {1, 1000, 1, 0, v_bottom}, {0, 1000, 1, 0, v_bottom}};
     StaticDisplayList<1> fast_list;
