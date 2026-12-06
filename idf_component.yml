@@ -1,4 +1,4 @@
-version: "0.1.2"
+version: "0.2.0"
 description: "Agent-native C++20 2D graphics engine and UI development toolkit for embedded devices"
 url: "https://github.com/Forairaaaaa/mooncake-ui"
 repository: "https://github.com/Forairaaaaa/mooncake-ui.git"

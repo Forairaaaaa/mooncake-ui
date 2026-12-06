@@ -119,7 +119,7 @@ if(ESP_PLATFORM)
   return()
 endif()
 
-project(mooncake_ui VERSION 0.1.2 LANGUAGES CXX)
+project(mooncake_ui VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 
