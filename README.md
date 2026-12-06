@@ -9,15 +9,15 @@ Designed to work with AI agents: it gives them as much freedom over UI and motio
 <p align="center">
   <a href="https://forairaaaaa.github.io/mooncake-ui/">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/05fe8501-6d3c-448f-955a-06f7c112e371">
-      <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/2e9eee73-212a-48e3-ad0c-f293d5e17125">
-      <img alt="MooncakeUI interactive demos" src="https://github.com/user-attachments/assets/2e9eee73-212a-48e3-ad0c-f293d5e17125" width="960">
+      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/06233200-fcc5-43ab-ba76-bd858a10ed1b">
+      <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/35439ef8-c17f-427e-826c-ea5a00480e3d">
+      <img alt="MooncakeUI interactive demos" src="https://github.com/user-attachments/assets/35439ef8-c17f-427e-826c-ea5a00480e3d" width="960">
     </picture>
   </a>
 </p>
 
 <p align="center">
-  <a href="https://forairaaaaa.github.io/mooncake-ui/"><strong>Live WASM Workbench (WebGL 2.0 / CPU)</strong></a>
+  <a href="https://forairaaaaa.github.io/mooncake-ui/"><strong>Live WASM Workbench</strong></a>
   ·
   <a href="examples/apps">Example Sources</a>
 </p>
