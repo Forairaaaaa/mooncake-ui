@@ -1375,7 +1375,9 @@ class CoverFlow final : public IExampleApp {
     PaintCard(card_.MutableSurface(), album.track_count);
 
     StaticDisplayList<2 + 2 * kVisibleRows> lettering;
-    Canvas canvas(lettering.List(), {0, 0, kCardTexWidth, kCardTexHeight});
+    uint8_t text_buf[1024];
+    FrameArena text_arena(text_buf, sizeof(text_buf));
+    Canvas canvas(lettering.List(), {0, 0, kCardTexWidth, kCardTexHeight}, &text_arena);
     constexpr int kHeaderMaxW = kCardTexWidth - 2 * kTextLeft;
     constexpr int kTrackMaxW = kDurationRight - kTextLeft - 76;
     DrawText(canvas, 1, album.title, assets::CardTitleFont(), kTextLeft, 41, kWhite,
@@ -1879,7 +1881,9 @@ class CoverFlow final : public IExampleApp {
       return true;
     }
     StaticDisplayList<2> lettering;
-    Canvas caption(lettering.List(), {0, 0, kCaptionTexWidth, kCaptionTexHeight});
+    uint8_t text_buf[256];
+    FrameArena text_arena(text_buf, sizeof(text_buf));
+    Canvas caption(lettering.List(), {0, 0, kCaptionTexWidth, kCaptionTexHeight}, &text_arena);
     const AlbumView album = CatalogAlbum(index);
     DrawText(caption, 1, album.title, assets::CaptionFont(), kCaptionTexWidth / 2, 34, kBlack,
              TextAlign::kCenter, kCaptionTexWidth - 16);

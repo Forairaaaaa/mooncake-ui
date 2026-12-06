@@ -64,7 +64,7 @@ struct AppEntry {
 
 #if MCUI_WASM_ALL_APPS
 constexpr std::array<AppEntry, 8> kApps{{
-    {"l1_cover_flow", "Cover Flow", "L1", "2.5D perspective sleeves & Click Wheel", 500, 800, 64,
+    {"l1_cover_flow", "Cover Flow", "L1", "2.5D perspective sleeves & Click Wheel", 480, 800, 44,
      &GetExampleApp_l1_cover_flow},
     {"l1_dynamic_island", "Dynamic Island", "L1", "Fluid music capsule & springs", 390, 750, 60,
      &GetExampleApp_l1_dynamic_island},
