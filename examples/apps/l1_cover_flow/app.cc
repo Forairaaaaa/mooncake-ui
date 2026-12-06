@@ -1,3 +1,5 @@
+// Portrait iPod Classic Cover Flow layout and Click Wheel interaction partially reference
+// https://github.com/tvillarete/ipod-classic-js
 #include "common/example_app.h"
 
 #include <algorithm>
