@@ -20,6 +20,26 @@ Pass `-DMCUI_EXAMPLE_APP=l3_settings` to build the touch settings demo, or `-DMC
 Pass `-DMCUI_EXAMPLE_APP=l1_thinking_orb` for the nine-state thinking orb.
 Use `-DMCUI_EXAMPLE_APP=l3_meters` for five auto-cycling gauges with animated readings.
 
+### Portrait Cover Flow
+
+The Cover Flow demo uses the native `720×1280` panel at rotation `0` with capacitive touch,
+a flat Silver panel, and an interactive Click Wheel. Build it with the effects and vector
+defaults overlay in a separate build directory so ESP-IDF starts with a fresh `sdkconfig`.
+
+```sh
+idf.py -C examples/platforms/m5stack_tab5_esp32p4 \
+  -B "$PWD/build/examples/m5stack_tab5_cover_flow" \
+  -DSDKCONFIG="$PWD/build/examples/m5stack_tab5_cover_flow/sdkconfig" \
+  -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.cover_flow" \
+  -DMCUI_EXAMPLE_APP=l1_cover_flow -DMCUI_EXAMPLE_FETCH_ASSETS=OFF build
+```
+
+The Tab5 Cover Flow host enables `MCUI_COVER_FLOW_SHELF_CACHE`. It caches lit side sleeves with
+their reflections, settled flip wings, and the flat tracklist card in RGB565. Moving meshes use
+nearest sampling and return to bilinear sampling at rest. Side reflections remain visible through
+scrolling and flips. Pass `-DMCUI_COVER_FLOW_SHELF_CACHE=OFF` to benchmark the live bilinear
+renderer, which is the default for desktop, headless, and GPU hosts.
+
 ## Serial output
 
 Open the serial monitor at `115200` baud to view display and touch initialization logs and periodic frame-rate and rendering telemetry.

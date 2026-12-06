@@ -14,6 +14,7 @@
 
 #include "common/example_app.h"
 #include "mooncake_ui/render/compositor.h"
+#include "mooncake_ui/render/frame_arena.h"
 #include "mooncake_ui/render/software_rasterizer.h"
 #include "mooncake_ui/render/std_allocator.h"
 
@@ -73,7 +74,34 @@ void RunApp(Tab5DisplayBackend& backend) {
   const auto caps = backend.Caps();
   auto& app = GetExampleApp();
   render::StdHeapAllocator allocator;
-  if (!app.Init({.caps = caps, .allocator = kEnableTouch ? &allocator : nullptr})) {
+  render::FrameArena arena;
+  if (arena.Init(allocator, 64 * 1024) != render::RenderStatus::kOk) {
+    ESP_LOGE(kTag, "Frame arena allocation failed");
+    return;
+  }
+
+  render::SoftwareRasterizer rasterizer;
+  render::CompositorConfig config{};
+#if MCUI_RENDER_VECTOR
+  constexpr std::size_t kVectorBytes = 64 * 1024;
+  render::FrameArena vector_storage;
+  if (vector_storage.Init(allocator, kVectorBytes) != render::RenderStatus::kOk) {
+    ESP_LOGE(kTag, "Vector scratch allocation failed");
+    return;
+  }
+  rasterizer.SetVectorScratch({vector_storage.AllocRaw(kVectorBytes), kVectorBytes});
+#endif
+#if MCUI_RENDER_EFFECTS
+  constexpr std::size_t kEffectsBytes = 128 * 1024;
+  render::FrameArena effects_storage;
+  if (effects_storage.Init(allocator, kEffectsBytes) != render::RenderStatus::kOk) {
+    ESP_LOGE(kTag, "Effects scratch allocation failed");
+    return;
+  }
+  config.effects_scratch = {effects_storage.AllocRaw(kEffectsBytes), kEffectsBytes};
+#endif
+
+  if (!app.Init({.caps = caps, .allocator = &allocator})) {
     ESP_LOGE(kTag, "App initialization failed: %s", app.Name());
     return;
   }
@@ -82,8 +110,6 @@ void RunApp(Tab5DisplayBackend& backend) {
   static render::StaticDisplayList<kDisplayListCapacity> current;
   static render::StaticDisplayList<kDisplayListCapacity> history;
   auto& list = current.List();
-  render::SoftwareRasterizer rasterizer;
-  render::CompositorConfig config{};
   config.mode = render::RenderMode::kDirectBuffer;
   config.primary_surface = backend.FrameSurface();
   config.prev_cmd_storage = history.List().MutableData();
@@ -122,9 +148,10 @@ void RunApp(Tab5DisplayBackend& backend) {
     last_ms = now_ms;
     if (app.NeedsRedraw()) {
       const int64_t start_us = esp_timer_get_time();
-      render::Canvas canvas(list, {0, 0, caps.width, caps.height});
+      render::Canvas canvas(list, {0, 0, caps.width, caps.height}, &arena);
       app.Render(canvas);
       const auto stats = compositor.RenderFrameSwap(list);
+      arena.Reset();
       const int64_t elapsed_us = esp_timer_get_time() - start_us;
       if (!backend.present_ok()) {
         ESP_LOGE(kTag, "Display submission failed");

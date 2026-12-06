@@ -13,6 +13,7 @@
 
 #include "common/example_app.h"
 #include "mooncake_ui/render/compositor.h"
+#include "mooncake_ui/render/frame_arena.h"
 #include "mooncake_ui/render/owned_surface.h"
 #include "mooncake_ui/render/software_rasterizer.h"
 #include "mooncake_ui/render/std_allocator.h"
@@ -155,6 +156,8 @@ KeyCode TranslateKey(SDL_Keycode key) {
     case SDLK_KP_ENTER:
     case SDLK_SPACE:
       return KeyCode::kSelect;
+    case SDLK_ESCAPE:
+      return KeyCode::kBack;
     default:
       return KeyCode::kNone;
   }
@@ -200,28 +203,33 @@ bool ForwardInput(IExampleApp& app, const SDL_Event& event, DisplayCaps caps) {
 }
 
 int RunFrames(IExampleApp& app, SdlBackend& backend, Compositor& compositor,
-              render::DisplayList& list, uint32_t max_frames, bool present_paces_frames) {
+              render::DisplayList& list, render::FrameArena* arena, uint32_t max_frames,
+              bool present_paces_frames) {
   const DisplayCaps caps = backend.Caps();
+  const bool escape_quits = std::string_view(app.Name()) != "l1_cover_flow";
   uint32_t last_ms = SDL_GetTicks();
   for (uint32_t frame = 0; max_frames == 0 || frame < max_frames; ++frame) {
-    const uint32_t now_ms = SDL_GetTicks();
     bool new_input = false;
     SDL_Event event;
     while (SDL_PollEvent(&event) != 0) {
       if (event.type == SDL_QUIT ||
-          (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) {
+          (escape_quits && event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) {
         return 0;
       }
       new_input |= ForwardInput(app, event, caps);
     }
+    const uint32_t now_ms = SDL_GetTicks();
     app.Update(now_ms - last_ms, now_ms);
     last_ms = now_ms;
     bool presented = false;
     if (app.NeedsRedraw() || new_input) {
       const auto start = Clock::now();
-      Canvas canvas(list, {0, 0, caps.width, caps.height});
+      Canvas canvas(list, {0, 0, caps.width, caps.height}, arena);
       app.Render(canvas);
       const auto stats = compositor.RenderFrameSwap(list);
+      if (arena != nullptr) {
+        arena->Reset();
+      }
       const uint32_t frame_us = Microseconds(Clock::now() - start);
       if (stats.status != RenderStatus::kOk && stats.status != RenderStatus::kIdle) {
         std::fputs("Could not render the example frame.\n", stderr);
@@ -271,6 +279,35 @@ int Run(const Options& options) {
 
   render::StdHeapAllocator allocator;
   render::OwnedSurface framebuffer;
+  render::SoftwareRasterizer rasterizer;
+  render::FrameArena* arena = nullptr;
+  render::CompositorConfig config{.mode = RenderMode::kDirectBuffer};
+#if MCUI_RENDER_VECTOR || MCUI_RENDER_EFFECTS
+  render::FrameArena frame_arena;
+  if (frame_arena.Init(allocator, 64 * 1024) != RenderStatus::kOk) {
+    std::fputs("Could not allocate the frame arena.\n", stderr);
+    return 1;
+  }
+  arena = &frame_arena;
+#endif
+#if MCUI_RENDER_VECTOR
+  constexpr std::size_t kVectorBytes = 64 * 1024;
+  render::FrameArena vector_storage;
+  if (vector_storage.Init(allocator, kVectorBytes) != RenderStatus::kOk) {
+    std::fputs("Could not allocate vector scratch.\n", stderr);
+    return 1;
+  }
+  rasterizer.SetVectorScratch({vector_storage.AllocRaw(kVectorBytes), kVectorBytes});
+#endif
+#if MCUI_RENDER_EFFECTS
+  constexpr std::size_t kEffectsBytes = 128 * 1024;
+  render::FrameArena effects_storage;
+  if (effects_storage.Init(allocator, kEffectsBytes) != RenderStatus::kOk) {
+    std::fputs("Could not allocate effects scratch.\n", stderr);
+    return 1;
+  }
+  config.effects_scratch = {effects_storage.AllocRaw(kEffectsBytes), kEffectsBytes};
+#endif
   if (framebuffer.Create(allocator, caps.width, caps.height, caps.format) != RenderStatus::kOk ||
       !app.Init({caps, &allocator})) {
     std::fputs("Could not initialize the example app or framebuffer.\n", stderr);
@@ -278,24 +315,23 @@ int Run(const Options& options) {
   }
 
   SdlBackend backend(caps, *renderer, *texture);
-  render::SoftwareRasterizer rasterizer;
   if (options.round) {
     rasterizer.FillRectRaw(framebuffer.MutableSurface(), {}, {0, 0, caps.width, caps.height},
                            render::Color::FromHex(0x000000), nullptr);
   }
   render::StaticDisplayList<256> current;
   render::StaticDisplayList<256> history;
-  Compositor compositor(backend, rasterizer,
-                        {.mode = RenderMode::kDirectBuffer,
-                         .primary_surface = framebuffer.MutableSurface(),
-                         .prev_cmd_storage = history.List().MutableData(),
-                         .prev_cmd_capacity = history.List().Capacity()});
+  config.primary_surface = framebuffer.MutableSurface();
+  config.prev_cmd_storage = history.List().MutableData();
+  config.prev_cmd_capacity = history.List().Capacity();
+  Compositor compositor(backend, rasterizer, config);
   SDL_RendererInfo renderer_info{};
   constexpr auto kPacedPresentFlags = SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC;
   const bool present_paces_frames = SDL_GetRendererInfo(renderer.get(), &renderer_info) == 0 &&
                                     (renderer_info.flags & kPacedPresentFlags) == kPacedPresentFlags;
   const int result =
-      RunFrames(app, backend, compositor, current.List(), options.frames, present_paces_frames);
+      RunFrames(app, backend, compositor, current.List(), arena, options.frames,
+                present_paces_frames);
   app.Shutdown();
   return result;
 }
