@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -1557,24 +1556,6 @@ struct TriangleEdge {
   template <typename Scalar>
   bool Covers(Scalar value) const { return value > 0 || (value == 0 && inclusive); }
 
-#if defined(__GNUC__) || defined(__clang__)
-  __attribute__((noinline))
-#endif
-  bool CanStep(int max_x, int max_y) const {
-    const auto unit_exponent = [](double coefficient) {
-      if (coefficient == 0) return 1024;
-      constexpr uint64_t kHiddenBit = uint64_t{1} << 52;
-      const uint64_t bits = std::bit_cast<uint64_t>(coefficient);
-      const int exponent = static_cast<int>((bits >> 52) & 0x7ff) - 1023;
-      return exponent - 52 + std::countr_zero((bits & (kHiddenBit - 1)) | kHiddenBit);
-    };
-    // Float-derived coefficients are normal doubles. Keep all half-pixel terms and
-    // their sums within the common binary grid so a clipped row starts identically.
-    const int grid = std::min({unit_exponent(a) - 1, unit_exponent(b) - 1, unit_exponent(c)});
-    const double magnitude = std::abs(a) * max_x + std::abs(b) * max_y + std::abs(c);
-    return magnitude < std::ldexp(1.0, grid + 52);
-  }
-
   double a;
   double b;
   double c;
@@ -1632,6 +1613,16 @@ bool SampleMeshTexel(const MeshBlit& mesh, Scalar u, Scalar v, PremulPixel& resu
   return true;
 }
 
+template <typename Channel>
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+Color ShadeDoubleMeshTint(const Channel& channel, uint8_t opacity) {
+  return {channel(&MeshVaryings<double>::r), channel(&MeshVaryings<double>::g),
+          channel(&MeshVaryings<double>::b),
+          ScaleChannel(channel(&MeshVaryings<double>::a), opacity)};
+}
+
 template <typename Scalar>
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
@@ -1673,9 +1664,13 @@ bool ShadeMeshTexel(const MeshBlit& mesh, const MeshVaryings<Scalar> (&values)[3
       const Scalar value = project(interpolate(field));
       return static_cast<uint8_t>(std::clamp(value, Scalar{0}, Scalar{255}) + Scalar{0.5});
     };
-    tint = {channel(&MeshVaryings<Scalar>::r), channel(&MeshVaryings<Scalar>::g),
-            channel(&MeshVaryings<Scalar>::b),
-            ScaleChannel(channel(&MeshVaryings<Scalar>::a), mesh.opacity)};
+    if constexpr (std::is_same_v<Scalar, double>) {
+      tint = ShadeDoubleMeshTint(channel, mesh.opacity);
+    } else {
+      tint = {channel(&MeshVaryings<Scalar>::r), channel(&MeshVaryings<Scalar>::g),
+              channel(&MeshVaryings<Scalar>::b),
+              ScaleChannel(channel(&MeshVaryings<Scalar>::a), mesh.opacity)};
+    }
   }
   pixel = {ScaleChannel(pixel.r, tint.r), ScaleChannel(pixel.g, tint.g),
            ScaleChannel(pixel.b, tint.b), pixel.a};
@@ -1685,22 +1680,17 @@ bool ShadeMeshTexel(const MeshBlit& mesh, const MeshVaryings<Scalar> (&values)[3
 
 template <typename Scalar>
 struct MeshRowEdge {
-  MeshRowEdge(const TriangleEdge& edge, int x, double y)
+  MeshRowEdge(const TriangleEdge& edge, double y)
       : edge(edge), x_step(static_cast<Scalar>(edge.a)) {
     if constexpr (std::is_same_v<Scalar, float>) {
       const double y_term = edge.b * y;
       row_offset = static_cast<float>(y_term + edge.c);
       row_error = static_cast<float>(std::abs(y_term) + std::abs(edge.c)) * kError;
-    } else {
-      value = edge.At(x + 0.5, y);
     }
   }
 
-  template <bool Step>
   Scalar At(int x, double y) const {
-    if constexpr (Step) {
-      return value;
-    } else if constexpr (std::is_same_v<Scalar, float>) {
+    if constexpr (std::is_same_v<Scalar, float>) {
       const float px = x + 0.5f;
       const float x_term = x_step * px;
       const float fast = x_term + row_offset;
@@ -1715,12 +1705,11 @@ struct MeshRowEdge {
   static constexpr float kError = 4 * std::numeric_limits<float>::epsilon();
   const TriangleEdge& edge;
   Scalar x_step;
-  Scalar value;
   float row_offset = 0;
   float row_error = 0;
 };
 
-template <typename Scalar, bool StepEdges>
+template <typename Scalar>
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
@@ -1730,18 +1719,13 @@ void DrawMeshTriangleRow(const RasterArea<false>& area, const MeshBlit& mesh,
                          bool clear_zero_mask, uint8_t* row, int first, int last, int y) {
   const auto& [edge0, edge1, edge2] = edges;
   const double py = y + 0.5;
-  MeshRowEdge<Scalar> row_e0(edge0, first, py);
-  MeshRowEdge<Scalar> row_e1(edge1, first, py);
-  MeshRowEdge<Scalar> row_e2(edge2, first, py);
+  MeshRowEdge<Scalar> row_e0(edge0, py);
+  MeshRowEdge<Scalar> row_e1(edge1, py);
+  MeshRowEdge<Scalar> row_e2(edge2, py);
   for (int x = first; x < last; ++x) {
-    const Scalar e0 = row_e0.template At<StepEdges>(x, py);
-    const Scalar e1 = row_e1.template At<StepEdges>(x, py);
-    const Scalar e2 = row_e2.template At<StepEdges>(x, py);
-    if constexpr (StepEdges) {
-      row_e0.value += row_e0.x_step;
-      row_e1.value += row_e1.x_step;
-      row_e2.value += row_e2.x_step;
-    }
+    const Scalar e0 = row_e0.At(x, py);
+    const Scalar e1 = row_e1.At(x, py);
+    const Scalar e2 = row_e2.At(x, py);
     if (!edge0.Covers(e0) || !edge1.Covers(e1) || !edge2.Covers(e2)) {
       continue;
     }
@@ -1784,11 +1768,6 @@ void DrawMeshTriangleWithPrecision(const RasterArea<false>& area, const MeshBlit
   const int top = limit(std::floor(std::min({a.y, b.y, c.y})), clip.y, clip.y + clip.height);
   const int bottom = limit(std::ceil(std::max({a.y, b.y, c.y})), clip.y, clip.y + clip.height);
 
-  const int max_x = std::max(std::abs(left), std::abs(right));
-  const int max_y = std::max(std::abs(top), std::abs(bottom));
-  const bool step_edges = std::is_same_v<Scalar, double> &&
-                          edges[0].CanStep(max_x, max_y) && edges[1].CanStep(max_x, max_y) &&
-                          edges[2].CanStep(max_x, max_y);
   const Scalar w_scale = mesh.perspective_correct ? std::max({a.w, b.w, c.w}) : Scalar{0};
   const MeshVaryings<Scalar> values[] = {
       {a, w_scale, a.u, a.v}, {second, w_scale, a.u, a.v}, {third, w_scale, a.u, a.v}};
@@ -1800,19 +1779,10 @@ void DrawMeshTriangleWithPrecision(const RasterArea<false>& area, const MeshBlit
   Color modulation = a.color;
   modulation.a = ScaleChannel(modulation.a, mesh.opacity);
   const bool clear_zero_mask = area.alpha_mask != nullptr && ClearsZeroMask(area.blend);
-  const auto draw_rows = [&]<bool StepEdges>() {
-    area.VisitRows(left, top, right, bottom, [&](uint8_t* row, int first, int last, int y) {
-      DrawMeshTriangleRow<Scalar, StepEdges>(area, mesh, edges, values, inv_area, a, modulation,
-                                            uniform_color, clear_zero_mask, row, first, last, y);
-    });
-  };
-  if constexpr (std::is_same_v<Scalar, double>) {
-    if (step_edges) {
-      draw_rows.template operator()<true>();
-      return;
-    }
-  }
-  draw_rows.template operator()<false>();
+  area.VisitRows(left, top, right, bottom, [&](uint8_t* row, int first, int last, int y) {
+    DrawMeshTriangleRow(area, mesh, edges, values, inv_area, a, modulation, uniform_color,
+                        clear_zero_mask, row, first, last, y);
+  });
 }
 
 void DrawMeshTriangle(const RasterArea<false>& area, const MeshBlit& mesh,
@@ -1965,6 +1935,9 @@ int32_t MeshFixed(float value) {
 }
 
 template <bool Bilinear>
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 MeshColumnSpan<Bilinear> MakeMeshColumnSpan(int first, int last, float anchor, float weight,
                                           std::conditional_t<Bilinear, float, double> slope,
                                           const MeshVertex& top,
@@ -1972,39 +1945,42 @@ MeshColumnSpan<Bilinear> MakeMeshColumnSpan(int first, int last, float anchor, f
   const float dy = first + 0.5f - anchor;
   const float alpha_slope = static_cast<float>(slope);
   const float fraction = std::clamp(weight + dy * alpha_slope, 0.0f, 1.0f);
-  const float da = (bottom.color.a - top.color.a) * alpha_slope;
   const bool multiple_rows = last - first > 1;
   // Keep the anchor independent of the strip clip. Nearest needs enough fractional bits
   // to keep rounding the step from moving a texel-row boundary on tall spans.
-  const auto v = [&]() -> MeshV<Bilinear> {
-    if constexpr (Bilinear) {
-      return MeshFixed(std::lerp(top.v, bottom.v, fraction) - 0.5f);
-    } else if (std::floor(top.v) == std::floor(bottom.v)) {
-      return static_cast<int64_t>(std::floor(top.v)) << kNearestMeshFixedShift;
+  MeshColumnSpan<Bilinear> span{static_cast<int16_t>(first), static_cast<int16_t>(last),
+                               0, 0, int32_t{top.color.a} * kMeshFixedOne, 0};
+  if (top.color.a != bottom.color.a) {
+    span.alpha = MeshFixed(std::lerp(static_cast<float>(top.color.a),
+                                    static_cast<float>(bottom.color.a), fraction));
+    if (multiple_rows) {
+      span.da = MeshFixed((bottom.color.a - top.color.a) * alpha_slope);
+    }
+  }
+  if constexpr (Bilinear) {
+    span.v = MeshFixed(std::lerp(top.v, bottom.v, fraction) - 0.5f);
+    if (multiple_rows) {
+      span.dv = MeshFixed((bottom.v - top.v) * slope);
+    }
+  } else {
+    const auto top_row = static_cast<int32_t>(std::floor(top.v));
+    if (top_row == static_cast<int32_t>(std::floor(bottom.v))) {
+      span.v = int64_t{top_row} << kNearestMeshFixedShift;
     } else {
       const double dy_precise = first + 0.5 - anchor;
       const double precise_fraction = std::clamp(weight + dy_precise * slope, 0.0, 1.0);
       // At an integral V, floor must select that texel even if fixed-point rounding errs low.
       const int64_t bias = multiple_rows ? (last - first + 2) >> 1 : 0;
-      return std::llround(std::lerp(static_cast<double>(top.v),
-                                   static_cast<double>(bottom.v), precise_fraction) *
-                          kNearestMeshFixedOne) + bias;
+      span.v = std::llround(std::lerp(static_cast<double>(top.v),
+                                     static_cast<double>(bottom.v), precise_fraction) *
+                            kNearestMeshFixedOne) + bias;
+      if (multiple_rows) {
+        const double step = (static_cast<double>(bottom.v) - top.v) * slope * kNearestMeshFixedOne;
+        span.dv = std::llround(step);
+      }
     }
-  }();
-  const auto dv = [&]() -> MeshV<Bilinear> {
-    if constexpr (Bilinear) {
-      return MeshFixed((bottom.v - top.v) * slope);
-    } else if (std::floor(top.v) == std::floor(bottom.v)) {
-      return int64_t{0};
-    } else {
-      const double step = (static_cast<double>(bottom.v) - top.v) * slope * kNearestMeshFixedOne;
-      return std::llround(step);
-    }
-  };
-  return {static_cast<int16_t>(first), static_cast<int16_t>(last), v, multiple_rows ? dv() : 0,
-          MeshFixed(std::lerp(static_cast<float>(top.color.a),
-                              static_cast<float>(bottom.color.a), fraction)),
-          multiple_rows ? MeshFixed(da) : 0};
+  }
+  return span;
 }
 
 bool MatchVerticalMeshSide(const MeshVertex& top, const MeshVertex& bottom, bool perspective) {
@@ -2013,97 +1989,68 @@ bool MatchVerticalMeshSide(const MeshVertex& top, const MeshVertex& bottom, bool
          top.color.g == bottom.color.g && top.color.b == bottom.color.b;
 }
 
-template <bool Rgb565>
-using MeshTexel = std::conditional_t<Rgb565, uint16_t, uint32_t>;
-
-template <bool Rgb565, bool Clamp>
-const MeshTexel<Rgb565>* MeshTexelRow(const SurfaceView& src, int y) {
-  if constexpr (!Clamp) {
-    if (y < 0 || y >= src.height) {
-      return nullptr;
-    }
-  }
-  const auto* row =
-      static_cast<const uint8_t*>(src.data) + static_cast<std::size_t>(y) * src.stride_bytes;
-  return reinterpret_cast<const MeshTexel<Rgb565>*>(row);
-}
-
-template <bool Rgb565, bool Clamp>
-MeshTexel<Rgb565> ReadMeshColumnTexel(const MeshTexel<Rgb565>* row, int x, int width) {
-  if constexpr (!Clamp) {
-    if (!row || x < 0 || x >= width) {
-      return 0;
-    }
-  }
-  return row[x];
-}
-
-template <bool Rgb565, bool Bilinear, bool Clamp>
-PremulPixel SampleMeshColumn(const SurfaceView& src, const MeshColumn<Bilinear>& col, int32_t v) {
-  if constexpr (Clamp) {
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+PremulPixel SampleMeshColumn(const SurfaceView& src, int u0, int u1, int fx, int32_t v,
+                             bool bilinear, bool clamp) {
+  if (clamp) {
     v = std::clamp<int32_t>(v, 0, (src.height - 1) * kMeshFixedOne);
   }
   const int y0 = v >> 16;
-  const auto* row0 = MeshTexelRow<Rgb565, Clamp>(src, y0);
-  const auto c00 = ReadMeshColumnTexel<Rgb565, Clamp>(row0, col.u0, src.width);
-  const auto unpack = [](MeshTexel<Rgb565> texel) -> PremulPixel {
-    if constexpr (Rgb565) {
-      const Color color = DecodeRgb565(texel);
-      return {color.r, color.g, color.b, 255};
-    } else {
-      return PremulPixel::FromPacked(texel);
-    }
-  };
-  const auto alpha_at = [&](const auto* row, int x) {
-    if constexpr (Rgb565 && !Clamp) {
-      return row && x >= 0 && x < src.width ? 255 : 0;
-    }
-    return 255;
-  };
-  auto p00 = unpack(c00);
-  if constexpr (Rgb565 && !Clamp) {
-    p00.a = alpha_at(row0, col.u0);
-  }
-  if constexpr (!Bilinear) {
+  const auto p00 = ReadTexel(src, u0, y0);
+  if (!bilinear) {
     return p00;
-  } else {
-    const int y1 = Clamp ? std::min(y0 + 1, src.height - 1) : y0 + 1;
-    const auto* row1 = MeshTexelRow<Rgb565, Clamp>(src, y1);
-    const auto c10 = ReadMeshColumnTexel<Rgb565, Clamp>(row0, col.u1, src.width);
-    const auto c01 = ReadMeshColumnTexel<Rgb565, Clamp>(row1, col.u0, src.width);
-    const auto c11 = ReadMeshColumnTexel<Rgb565, Clamp>(row1, col.u1, src.width);
-    if constexpr (Clamp || !Rgb565) {
-      if (c00 == c10 && c00 == c01 && c00 == c11) {
-        return p00;
-      }
-    }
-    const int fy = ((v & 0xffff) + 128) >> 8;
-    auto p10 = unpack(c10);
-    auto p01 = unpack(c01);
-    auto p11 = unpack(c11);
-    if constexpr (Rgb565 && !Clamp) {
-      p10.a = alpha_at(row0, col.u1);
-      p01.a = alpha_at(row1, col.u0);
-      p11.a = alpha_at(row1, col.u1);
-    }
-    const auto mix = [&](uint8_t PremulPixel::* channel) {
-      const int top = (p00.*channel << 8) + (p10.*channel - p00.*channel) * col.fx;
-      const int bottom = (p01.*channel << 8) + (p11.*channel - p01.*channel) * col.fx;
-      return static_cast<uint8_t>(((top << 8) + (bottom - top) * fy + 32768) >> 16);
-    };
-    const uint8_t alpha = Rgb565 && Clamp ? 255 : mix(&PremulPixel::a);
-    return {mix(&PremulPixel::r), mix(&PremulPixel::g), mix(&PremulPixel::b), alpha};
   }
+  const int y1 = clamp ? std::min(y0 + 1, src.height - 1) : y0 + 1;
+  const auto p10 = ReadTexel(src, u1, y0);
+  const auto p01 = ReadTexel(src, u0, y1);
+  const auto p11 = ReadTexel(src, u1, y1);
+  const int fy = ((v & 0xffff) + 128) >> 8;
+  const auto mix = [&](uint8_t PremulPixel::* channel) {
+    const int top = (p00.*channel << 8) + (p10.*channel - p00.*channel) * fx;
+    const int bottom = (p01.*channel << 8) + (p11.*channel - p01.*channel) * fx;
+    return static_cast<uint8_t>(((top << 8) + (bottom - top) * fy + 32768) >> 16);
+  };
+  return {mix(&PremulPixel::r), mix(&PremulPixel::g), mix(&PremulPixel::b), mix(&PremulPixel::a)};
 }
 
-template <bool Rgb565, bool Bilinear, bool Clamp, bool Opaque = false>
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+void PutMeshColumnPixel(const MeshBlit& mesh, uint16_t& output, int u0, int u1, int fx,
+                        int32_t v, Color tint, int32_t alpha, bool bilinear, bool clamp,
+                        bool opaque, bool swapped) {
+  auto pixel = SampleMeshColumn(mesh.src, u0, u1, fx, v, bilinear, clamp);
+  pixel.r = ScaleChannel(pixel.r, tint.r);
+  pixel.g = ScaleChannel(pixel.g, tint.g);
+  pixel.b = ScaleChannel(pixel.b, tint.b);
+  if (!opaque) {
+    alpha = std::clamp<int32_t>((alpha + 32768) >> 16, 0, 255);
+    if (alpha != 255 || mesh.opacity != 255) {
+      pixel = pixel.Scale(ScaleChannel(alpha, mesh.opacity));
+    }
+    if (pixel.a == 0) {
+      return;
+    }
+    if (pixel.a != 255) {
+      const Color dst = DecodeRgb565(swapped ? SwapBytes(output) : output);
+      pixel = pixel.Over({dst.r, dst.g, dst.b, 255});
+    }
+  }
+  const uint16_t packed = Color::FromRgb(pixel.r, pixel.g, pixel.b).ToRgb565();
+  output = swapped ? SwapBytes(packed) : packed;
+}
+
+template <bool Bilinear>
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
 void DrawMeshColumnTile(const RasterArea<false>& area, const MeshBlit& mesh,
-                        const MeshColumn<Bilinear>* cols, int left, int right, int top,
-                        int bottom) {
+                        const MeshColumn<Bilinear>* cols, int left, int right, int top, int bottom,
+                        bool opaque) {
   const bool swapped = area.Swapped();
+  const bool clamp = mesh.edge_mode == EdgeMode::kClamp;
   area.VisitRows(left, top, right, bottom, [&](uint8_t* row, int first, int last, int y) {
     auto* output = reinterpret_cast<uint16_t*>(row);
     for (int x = first; x < last; ++x, ++output) {
@@ -2114,36 +2061,12 @@ void DrawMeshColumnTile(const RasterArea<false>& area, const MeshBlit& mesh,
       }
       const int offset = y - span.first;
       const auto v = span.v + offset * span.dv;
-      const int32_t sample_v = Bilinear ? v : static_cast<int32_t>(v >> (kNearestMeshFixedShift - 16));
-      auto pixel = SampleMeshColumn<Rgb565, Bilinear, Clamp>(mesh.src, col, sample_v);
-      pixel.r = ScaleChannel(pixel.r, col.tint.r);
-      pixel.g = ScaleChannel(pixel.g, col.tint.g);
-      pixel.b = ScaleChannel(pixel.b, col.tint.b);
-      if constexpr (!Opaque) {
-        const int alpha = std::clamp<int32_t>((span.alpha + offset * span.da + 32768) >> 16,
-                                             0, 255);
-        if (alpha != 255 || mesh.opacity != 255) {
-          pixel = pixel.Scale(ScaleChannel(alpha, mesh.opacity));
-        }
-        if (pixel.a == 0) {
-          continue;
-        }
-        if (pixel.a != 255) {
-          const Color dst = DecodeRgb565(swapped ? SwapBytes(*output) : *output);
-          pixel = pixel.Over({dst.r, dst.g, dst.b, 255});
-        }
-      }
-      const uint16_t packed = Color::FromRgb(pixel.r, pixel.g, pixel.b).ToRgb565();
-      *output = swapped ? SwapBytes(packed) : packed;
+      const int32_t sample_v = Bilinear ? v : v >> (kNearestMeshFixedShift - 16);
+      const auto alpha = opaque ? 0 : span.alpha + offset * span.da;
+      PutMeshColumnPixel(mesh, *output, col.u0, col.u1, col.fx, sample_v, col.tint, alpha,
+                         Bilinear, clamp, opaque, swapped);
     }
   });
-}
-
-template <bool Rgb565, bool Bilinear>
-auto SelectMeshColumnTile(EdgeMode edge_mode) {
-  using enum EdgeMode;
-  return edge_mode == kClamp ? DrawMeshColumnTile<Rgb565, Bilinear, true>
-                             : DrawMeshColumnTile<Rgb565, Bilinear, false>;
 }
 
 constexpr uint32_t kRgb565Lanes = 0x07e0f81fu;
@@ -2212,7 +2135,9 @@ template <bool Bilinear, bool Opaque>
 __attribute__((noinline))
 #endif
 void DrawRgb565MeshTile(const RasterArea<false>& area, const MeshBlit& mesh,
-                        MeshColumn<Bilinear>* cols, int left, int right, int top, int bottom) {
+                        MeshColumn<Bilinear>* cols, int left, int right, int top, int bottom,
+                        bool opaque) {
+  const bool blend = Bilinear ? !opaque : !Opaque;
   if (!area.target.Valid()) {
     return;
   }
@@ -2244,7 +2169,8 @@ void DrawRgb565MeshTile(const RasterArea<false>& area, const MeshBlit& mesh,
     const int light = (col.tint.r + 4) >> 3;
     std::size_t dst_offset =
         static_cast<std::size_t>(first - area.origin.y) * dst_stride + (x - area.origin.x);
-    const int alpha_bias = (1 + 4 * (x & 1)) << 16;
+    // Anchor ordered alpha rounding in screen space so clips share the same pattern.
+    int alpha_bias = ((1 + 4 * (x & 1)) ^ ((first & 1) * 6)) << 16;
     const auto draw_span = [&]<bool CheckV, bool ApplyTint>() {
       for (int y = first; y < last; ++y, dst_offset += dst_stride) {
         const int32_t sample_v = [&] {
@@ -2261,10 +2187,9 @@ void DrawRgb565MeshTile(const RasterArea<false>& area, const MeshBlit& mesh,
           v += span.dv;
         }
         int opacity = 32;
-        if constexpr (!Opaque) {
-          // Anchor ordered alpha rounding in screen space so clips share the same pattern.
-          const int bias = alpha_bias ^ ((y & 1) * (6 << 16));
-          opacity = std::clamp<int32_t>((alpha + bias) >> 19, 0, 32);
+        if (blend) {
+          opacity = std::clamp<int32_t>((alpha + alpha_bias) >> 19, 0, 32);
+          alpha_bias ^= 6 << 16;
           alpha += span.da;
           if (opacity == 0) {
             continue;
@@ -2288,7 +2213,7 @@ void DrawRgb565MeshTile(const RasterArea<false>& area, const MeshBlit& mesh,
         if (ApplyTint && light < 32) {
           pixel = ((pixel * light + kRgb565Half) >> 5) & kRgb565Lanes;
         }
-        if constexpr (!Opaque) {
+        if (blend) {
           if (opacity < 32) {
             pixel = MixRgb565(ExpandRgb565(dest[dst_offset]), pixel, opacity);
           }
@@ -2347,6 +2272,8 @@ void BuildMeshColumns(const SurfaceView& source, const VerticalMeshGeometry& geo
                       MeshColumn<Bilinear>* cols, int tile_x, int end, int& top, int& bottom) {
   const auto& [tl, tr, bl, br, w_l, w_r, inv_width, inv_height_l, inv_height_r, texel_offset, clamp,
                one_span, diagonal_down_right] = geometry;
+  const bool grayscale = tl.color.r == tl.color.g && tl.color.g == tl.color.b &&
+                         tr.color.r == tr.color.g && tr.color.g == tr.color.b;
   for (int x = tile_x; x < end; ++x) {
     auto& col = cols[x - tile_x];
     const float t = std::clamp((x + 0.5f - tl.x) * inv_width, 0.0f, 1.0f);
@@ -2363,8 +2290,9 @@ void BuildMeshColumns(const SurfaceView& source, const VerticalMeshGeometry& geo
       return static_cast<uint8_t>(std::lerp(static_cast<float>(l), static_cast<float>(r), s) +
                                   0.5f);
     };
-    col.tint = {tint_channel(tl.color.r, tr.color.r), tint_channel(tl.color.g, tr.color.g),
-                tint_channel(tl.color.b, tr.color.b), 255};
+    const uint8_t red = tint_channel(tl.color.r, tr.color.r);
+    col.tint = {red, grayscale ? red : tint_channel(tl.color.g, tr.color.g),
+                grayscale ? red : tint_channel(tl.color.b, tr.color.b), 255};
 
     const float y_top = std::lerp(tl.y, tr.y, t);
     const float y_bottom = std::lerp(bl.y, br.y, t);
@@ -2424,10 +2352,7 @@ void DrawVerticalMeshTiles(const RasterArea<false>& area, const MeshBlit& mesh,
       mesh.opacity == 255 && geometry.tl.color.r == geometry.tl.color.g &&
       geometry.tl.color.g == geometry.tl.color.b && geometry.tr.color.r == geometry.tr.color.g &&
       geometry.tr.color.g == geometry.tr.color.b;
-  const auto draw_tile = opaque ? DrawMeshColumnTile<true, Bilinear, true, true>
-                         : rgb565 ? SelectMeshColumnTile<true, Bilinear>(mesh.edge_mode)
-                                  : SelectMeshColumnTile<false, Bilinear>(mesh.edge_mode);
-  constexpr int kTileCols = Bilinear ? kMeshTileCols : kMeshTileCols / 2;
+  constexpr int kTileCols = Bilinear ? 10 : 7;
   const int left = std::max<int>(MeshPixelBoundary(geometry.tl.x), area.clip.x);
   const int right = std::min<int>(MeshPixelBoundary(geometry.tr.x), area.clip.Right());
   for (int tile_x = left; tile_x < right; tile_x += kTileCols) {
@@ -2445,11 +2370,15 @@ void DrawVerticalMeshTiles(const RasterArea<false>& area, const MeshBlit& mesh,
       }
     }
     if (packed_rgb565) {
-      const auto draw_packed =
-          opaque ? DrawRgb565MeshTile<Bilinear, true> : DrawRgb565MeshTile<Bilinear, false>;
-      draw_packed(area, mesh, cols, tile_x, end, top, bottom);
+      if constexpr (Bilinear) {
+        DrawRgb565MeshTile<true, false>(area, mesh, cols, tile_x, end, top, bottom, opaque);
+      } else {
+        const auto draw_packed =
+            opaque ? DrawRgb565MeshTile<false, true> : DrawRgb565MeshTile<false, false>;
+        draw_packed(area, mesh, cols, tile_x, end, top, bottom, opaque);
+      }
     } else {
-      draw_tile(area, mesh, cols, tile_x, end, top, bottom);
+      DrawMeshColumnTile<Bilinear>(area, mesh, cols, tile_x, end, top, bottom, opaque);
     }
   }
 }
