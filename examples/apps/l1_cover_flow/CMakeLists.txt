@@ -1,4 +1,6 @@
 option(MCUI_EXAMPLE_FETCH_ASSETS "Download example assets at build time" ON)
+option(MCUI_COVER_FLOW_SHELL_CHROME "Render rounded metallic iPod shell chrome in portrait mode" OFF)
+option(MCUI_COVER_FLOW_SHELF_CACHE "Cache Cover Flow shelves, flip wings, and the open card" OFF)
 find_program(MCUI_COVER_FLOW_PYTHON NAMES python3 REQUIRED NO_CMAKE_FIND_ROOT_PATH)
 find_program(MCUI_COVER_FLOW_UV NAMES uv HINTS /opt/homebrew/bin NO_CMAKE_FIND_ROOT_PATH)
 
@@ -25,10 +27,18 @@ add_custom_command(
           "${asset_bakers}/bake_image.py"
   VERBATIM)
 
-add_library(mcui_example_l1_cover_flow STATIC app.cc "${asset_header}")
+add_library(mcui_example_l1_cover_flow STATIC app.cc click_wheel.cc "${asset_header}")
 target_include_directories(mcui_example_l1_cover_flow
   PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../.."
   PRIVATE "${asset_output}")
-target_link_libraries(mcui_example_l1_cover_flow PUBLIC mcui::core mcui::render)
+if(ESP_PLATFORM)
+  idf_component_get_property(mcui_component "${MCUI_COMPONENT_NAME}" COMPONENT_LIB)
+  target_link_libraries(mcui_example_l1_cover_flow PUBLIC "${mcui_component}")
+else()
+  target_link_libraries(mcui_example_l1_cover_flow PUBLIC mcui::core mcui::render)
+endif()
 target_compile_features(mcui_example_l1_cover_flow PUBLIC cxx_std_20)
 target_compile_options(mcui_example_l1_cover_flow PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
+target_compile_definitions(mcui_example_l1_cover_flow PRIVATE
+  MCUI_COVER_FLOW_SHELL_CHROME=$<BOOL:${MCUI_COVER_FLOW_SHELL_CHROME}>
+  MCUI_COVER_FLOW_SHELF_CACHE=$<BOOL:${MCUI_COVER_FLOW_SHELF_CACHE}>)

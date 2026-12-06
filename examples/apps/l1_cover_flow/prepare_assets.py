@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 import unicodedata
 from http.client import HTTPException
 from pathlib import Path
@@ -53,14 +54,17 @@ COVER_SIZE = 256
 MAX_TRACKS_PER_ALBUM = 16
 
 
+def write_cache(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_bytes(data)
+    temporary.replace(path)
+
+
 def download(url, path, timeout=10):
     if not path.is_file():
-        path.parent.mkdir(parents=True, exist_ok=True)
         with urlopen(url, timeout=timeout) as response:
-            data = response.read()
-        temporary = path.with_suffix(path.suffix + ".tmp")
-        temporary.write_bytes(data)
-        temporary.replace(path)
+            write_cache(path, response.read())
 
 
 def to_ascii(text):
@@ -142,6 +146,61 @@ def bake_fonts(args):
     return [], ""
 
 
+def has_complete_album_metadata(results):
+    collection = next((r for r in results if r.get("wrapperType") == "collection"), None)
+    if collection is None or not collection.get("artworkUrl100"):
+        return False
+    tracks = [r for r in results if r.get("wrapperType") == "track" and r.get("trackName")]
+    return len(tracks) >= 7
+
+
+def cached_metadata_complete(meta_path):
+    if not meta_path.is_file():
+        return False
+    try:
+        payload = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return has_complete_album_metadata(payload.get("results", []))
+
+
+def fetch_album_metadata(albums_dir):
+    missing = [cid for cid in ITUNES_ALBUM_IDS if not cached_metadata_complete(albums_dir / f"{cid}.json")]
+    if not missing:
+        return
+
+    ids = ",".join(map(str, missing))
+    url = f"https://itunes.apple.com/lookup?id={ids}&entity=song&country=US"
+    try:
+        with urlopen(url, timeout=15) as response:
+            payload = json.load(response)
+    except (HTTPException, OSError, ValueError) as error:
+        print(f"Cover Flow iTunes batch lookup unavailable: {error}")
+        return
+
+    grouped = {cid: [] for cid in missing}
+    for result in payload.get("results", []):
+        cid = result.get("collectionId")
+        if cid in grouped:
+            grouped[cid].append(result)
+
+    for cid, results in grouped.items():
+        if has_complete_album_metadata(results):
+            metadata = {"resultCount": len(results), "results": results}
+            write_cache(albums_dir / f"{cid}.json", json.dumps(metadata).encode("utf-8"))
+
+
+def fetch_artwork(url, path):
+    try:
+        download(url.replace("100x100bb", "300x300bb"), path, timeout=8)
+    except (HTTPException, OSError):
+        time.sleep(0.25)
+        try:
+            download(url, path, timeout=8)
+        except (HTTPException, OSError):
+            pass
+
+
 def bake_albums(args):
     from PIL import Image
 
@@ -150,16 +209,13 @@ def bake_albums(args):
     from bake_image import encode_pixels
 
     albums_dir = args.downloads / "albums"
+    if not args.offline:
+        fetch_album_metadata(albums_dir)
+
     albums = []
     for cid in ITUNES_ALBUM_IDS:
         meta_path = albums_dir / f"{cid}.json"
         img_path = albums_dir / f"{cid}.jpg"
-        if not args.offline and not meta_path.is_file():
-            try:
-                download(f"https://itunes.apple.com/lookup?id={cid}&entity=song&country=US",
-                         meta_path, timeout=8)
-            except (HTTPException, OSError):
-                continue
         if not meta_path.is_file():
             continue
         try:
@@ -173,14 +229,11 @@ def bake_albums(args):
         tracks = [r for r in results if r.get("wrapperType") == "track" and r.get("trackName")]
         if len(tracks) < 7:
             continue
-        artwork_url = collection.get("artworkUrl100", "").replace("100x100bb", "300x300bb")
+        artwork_url = collection.get("artworkUrl100", "")
         if not artwork_url:
             continue
         if not args.offline and not img_path.is_file():
-            try:
-                download(artwork_url, img_path, timeout=8)
-            except (HTTPException, OSError):
-                continue
+            fetch_artwork(artwork_url, img_path)
         if not img_path.is_file():
             continue
         try:
