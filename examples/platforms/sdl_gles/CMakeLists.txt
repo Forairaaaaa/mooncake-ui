@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 project(mcui_example_sdl_gles LANGUAGES CXX)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(supported_apps l1_cover_flow l1_benchmark l1_confetti l1_thinking_orb l3_settings l3_meters)
+set(supported_apps l1_cover_flow l1_m3_chat l1_benchmark l1_confetti l1_thinking_orb l3_settings l3_meters)
 set(MCUI_EXAMPLE_APP l1_benchmark CACHE STRING "Example app to build")
 set_property(CACHE MCUI_EXAMPLE_APP PROPERTY STRINGS ${supported_apps})
 if(NOT MCUI_EXAMPLE_APP IN_LIST supported_apps)

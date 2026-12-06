@@ -20,6 +20,14 @@ Pass `-DMCUI_EXAMPLE_APP=l3_settings` to build the touch settings demo, or `-DMC
 Pass `-DMCUI_EXAMPLE_APP=l1_thinking_orb` for the nine-state thinking orb.
 Use `-DMCUI_EXAMPLE_APP=l3_meters` for five auto-cycling gauges with animated readings.
 
+### Material 3 Expressive chat
+
+Build with `-DMCUI_EXAMPLE_APP=l1_m3_chat` and the stock `sdkconfig.defaults`. This demo
+uses the native `720×1280` portrait panel with touch enabled and requires only base L1 and
+L2. Tap to advance the conversation or drag vertically to revisit earlier messages. The
+asset baker uses Pillow. Add `-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` to bake installed fonts
+without network access.
+
 ### Portrait Cover Flow
 
 The Cover Flow demo uses the native `720×1280` panel at rotation `0` with capacitive touch,

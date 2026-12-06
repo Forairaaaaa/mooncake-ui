@@ -2,7 +2,7 @@ get_filename_component(MOONCAKE_UI_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../.." A
 get_filename_component(MCUI_COMPONENT_NAME "${MOONCAKE_UI_DIR}" NAME)
 
 set(app_sources main.cc)
-set(asset_apps l3_settings l1_thinking_orb l1_cover_flow l3_meters)
+set(asset_apps l3_settings l1_thinking_orb l1_cover_flow l1_m3_chat l3_meters)
 if(NOT MCUI_EXAMPLE_APP IN_LIST asset_apps)
   list(APPEND app_sources "../../../apps/${MCUI_EXAMPLE_APP}/app.cc")
 endif()
@@ -27,7 +27,7 @@ if(MCUI_EXAMPLE_APP IN_LIST asset_apps)
   target_link_libraries(${COMPONENT_LIB} PRIVATE mcui_example_${MCUI_EXAMPLE_APP})
 endif()
 
-if(MCUI_EXAMPLE_APP MATCHES "^(l3_settings|l1_cover_flow)$")
+if(MCUI_EXAMPLE_APP MATCHES "^(l3_settings|l1_cover_flow|l1_m3_chat)$")
   target_compile_definitions(${COMPONENT_LIB} PRIVATE MCUI_TAB5_TOUCH=1)
 endif()
 

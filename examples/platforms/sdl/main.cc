@@ -186,6 +186,13 @@ bool ForwardInput(IExampleApp& app, const SDL_Event& event, DisplayCaps caps) {
       input.pos = PointerPosition(event.motion.x, event.motion.y, caps);
       input.timestamp_ms = event.motion.timestamp;
       break;
+    case SDL_MOUSEWHEEL: {
+      const int delta = std::clamp(event.wheel.y, -INT16_MAX, INT16_MAX);
+      input.type = InputEventType::kEncoderDelta;
+      input.timestamp_ms = event.wheel.timestamp;
+      input.encoder_delta = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -delta : delta;
+      break;
+    }
     case SDL_KEYDOWN:
     case SDL_KEYUP:
       input.key = TranslateKey(event.key.keysym.sym);
