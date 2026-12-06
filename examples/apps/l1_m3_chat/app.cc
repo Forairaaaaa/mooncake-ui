@@ -616,6 +616,28 @@ class ChatApp final : public IExampleApp {
     return true;
   }
 
+  bool Resize(const ExampleHostContext& host) override {
+    const int saved_theme = theme_index_;
+    const std::size_t saved_beat = next_beat_;
+    const bool saved_paused = auto_paused_;
+    if (!Init(host)) {
+      return false;
+    }
+    if (saved_theme >= 0 && saved_theme < static_cast<int>(swatch_morph_.size())) {
+      theme_index_ = saved_theme;
+      for (auto& morph : swatch_morph_) {
+        morph.SnapTo(0.0f);
+      }
+      swatch_morph_[theme_index_].SnapTo(1.0f);
+      BakeTheme();
+    }
+    while (next_beat_ < saved_beat) {
+      Append(false);
+    }
+    auto_paused_ = saved_paused;
+    return true;
+  }
+
   void Shutdown() override {
     for (auto& bubble : bubbles_) {
       bubble = {};
@@ -1272,7 +1294,7 @@ class ChatApp final : public IExampleApp {
 
 }  // namespace
 
-IExampleApp& GetExampleApp() {
+IExampleApp& MCUI_EXAMPLE_ENTRY_FN() {
   static ChatApp app;
   return app;
 }

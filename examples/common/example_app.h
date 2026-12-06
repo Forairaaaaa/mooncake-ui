@@ -27,6 +27,10 @@ class IExampleApp {
   virtual ~IExampleApp() = default;
   virtual const char* Name() const = 0;
   virtual bool Init(const ExampleHostContext& host) = 0;
+  virtual bool Resize(const ExampleHostContext& host) {
+    Shutdown();
+    return Init(host);
+  }
   virtual void Update(uint32_t dt_ms, uint32_t now_ms) = 0;
   virtual void Render(mcui::render::Canvas& canvas) = 0;
   virtual void OnInput(const mcui::core::InputEvent& event) { (void)event; }
@@ -34,6 +38,10 @@ class IExampleApp {
   virtual bool NeedsRedraw() const { return true; }
   virtual void Shutdown() {}
 };
+
+#ifndef MCUI_EXAMPLE_ENTRY_FN
+#define MCUI_EXAMPLE_ENTRY_FN GetExampleApp
+#endif
 
 IExampleApp& GetExampleApp();
 

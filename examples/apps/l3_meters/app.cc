@@ -421,7 +421,7 @@ class MetersApp final : public IExampleApp {
 
 }  // namespace
 
-IExampleApp& GetExampleApp() {
+IExampleApp& MCUI_EXAMPLE_ENTRY_FN() {
   static MetersApp app;
   return app;
 }

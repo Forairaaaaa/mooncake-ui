@@ -11,9 +11,9 @@ Examples follow a decoupled `apps/` × `platforms/` layout:
 | App | Layer | Description |
 | :--- | :--- | :--- |
 | `l1_benchmark` | L1 (`mcui::render`) | 15 deterministic rasterization and dirty-region benchmarks with a timing and coverage report |
-| `l1_cover_flow` | L1 rendering with L2 input and motion | Perspective album sleeves, fading reflections, and a reversible flip to a tracklist (plus portrait Click Wheel mode on tall displays). Runs on `headless`, `sdl`, `sdl_gles`, `linux_drm_gles`, and `m5stack_tab5_esp32p4`. |
-| `l1_m3_chat` | L1 rendering with L2 input and motion | Material 3 Expressive three-speaker chat showcase with spring-morphed grouped bubbles/tails, inertial scrolling, and live floating theme switching. Runs on `headless`, `sdl`, `sdl_gles`, and `m5stack_tab5_esp32p4`. |
-| `l1_dynamic_island` | L1 rendering with L2 input | Music capsule with spring transitions, album-tinted waveform, and playback controls. Runs on `headless`, `sdl`, `sdl_gles`, and `m5stack_tab5_esp32p4`. |
+| `l1_cover_flow` | L1 rendering with L2 input and motion | Perspective album sleeves, fading reflections, and a reversible flip to a tracklist (plus portrait Click Wheel mode on tall displays). Runs on `headless`, `sdl`, `sdl_gles`, `linux_drm_gles`, `wasm`, and `m5stack_tab5_esp32p4`. |
+| `l1_m3_chat` | L1 rendering with L2 input and motion | Material 3 Expressive three-speaker chat showcase with spring-morphed grouped bubbles/tails, inertial scrolling, and live floating theme switching. Runs on `headless`, `sdl`, `sdl_gles`, `wasm`, and `m5stack_tab5_esp32p4`. |
+| `l1_dynamic_island` | L1 rendering with L2 input | Music capsule with spring transitions, album-tinted waveform, and playback controls. Runs on `headless`, `sdl`, `sdl_gles`, `wasm`, and `m5stack_tab5_esp32p4`. |
 | `l1_confetti` | L1 (`mcui::render`) | Falling confetti with tumbling paper pieces (inspired by [canvas-confetti](https://github.com/catdad/canvas-confetti)); no input required |
 | `l1_thinking_orb` | L1 (`mcui::render`) | Cycling dotted orb animations (inspired by [thinking-orbs](https://github.com/Jakubantalik/thinking-orbs)); no input required |
 | `l3_settings` | L2 + L3 (`mcui::core`, `mcui::kit`) | Touch settings with inertial scrolling, sliders, themes, and a reset dialog on rectangular and round displays |

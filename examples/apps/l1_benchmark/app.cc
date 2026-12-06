@@ -558,7 +558,7 @@ class BenchmarkApp final : public IExampleApp {
 
 }
 
-IExampleApp& GetExampleApp() {
+IExampleApp& MCUI_EXAMPLE_ENTRY_FN() {
   static BenchmarkApp app;
   return app;
 }

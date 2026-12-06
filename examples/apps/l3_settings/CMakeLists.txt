@@ -1,7 +1,7 @@
 option(MCUI_EXAMPLE_FETCH_ASSETS
        "Download and bake Inter Tight fonts and Tabler Icons at build time" ON)
 
-find_program(MCUI_SETTINGS_PYTHON python3 REQUIRED)
+find_program(MCUI_SETTINGS_PYTHON python3 REQUIRED NO_CMAKE_FIND_ROOT_PATH)
 set(asset_mode --fallback)
 if(MCUI_EXAMPLE_FETCH_ASSETS)
   execute_process(COMMAND "${MCUI_SETTINGS_PYTHON}" -c "import PIL"
@@ -9,7 +9,7 @@ if(MCUI_EXAMPLE_FETCH_ASSETS)
   if(pillow_status EQUAL 0)
     set(asset_mode "")
   else()
-    find_program(UV_EXECUTABLE uv)
+    find_program(UV_EXECUTABLE uv HINTS /opt/homebrew/bin NO_CMAKE_FIND_ROOT_PATH)
     if(UV_EXECUTABLE)
       set(asset_mode --uv "${UV_EXECUTABLE}")
     else()

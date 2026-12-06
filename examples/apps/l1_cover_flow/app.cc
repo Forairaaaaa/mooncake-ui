@@ -603,6 +603,34 @@ class CoverFlow final : public IExampleApp {
     return true;
   }
 
+  bool Resize(const ExampleHostContext& host) override {
+    const int saved_item = selected_item_;
+    const int saved_flip = flip_item_;
+    const int saved_track = selected_track_;
+    const FlowState saved_state = state_;
+    const bool saved_playing = playing_;
+    const bool saved_interactive = interactive_;
+    const uint32_t saved_demo_ms = demo_ms_;
+    const bool saved_burst = demo_burst_triggered_;
+    Shutdown();
+    if (!Init(host)) {
+      return false;
+    }
+    selected_item_ = saved_item;
+    flip_item_ = saved_flip;
+    selected_track_ = saved_track;
+    state_ = saved_state;
+    playing_ = saved_playing;
+    interactive_ = saved_interactive;
+    demo_ms_ = saved_demo_ms;
+    demo_burst_triggered_ = saved_burst;
+    position_ = static_cast<double>(saved_item);
+    flip_.SnapTo(saved_state == FlowState::kOpen ? 1.0f : 0.0f);
+    SyncSlots(true);
+    (void)PrepareStatusBar();
+    return true;
+  }
+
   void Shutdown() override {
 #if MCUI_COVER_FLOW_SHELF_CACHE
     ClearShelfCache();
@@ -1987,7 +2015,7 @@ class CoverFlow final : public IExampleApp {
 
 }
 
-IExampleApp& GetExampleApp() {
+IExampleApp& MCUI_EXAMPLE_ENTRY_FN() {
   static CoverFlow app;
   return app;
 }

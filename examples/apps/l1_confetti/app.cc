@@ -207,7 +207,7 @@ class ConfettiApp final : public IExampleApp {
 
 }
 
-IExampleApp& GetExampleApp() {
+IExampleApp& MCUI_EXAMPLE_ENTRY_FN() {
   static ConfettiApp app;
   return app;
 }

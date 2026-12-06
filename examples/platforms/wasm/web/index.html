@@ -1,51 +1,663 @@
 <!doctype html>
 <html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mooncake UI</title>
-<style>
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #10141c; }
-  mcui-screen { width: 320px; max-width: 100vw; }
-</style>
-<mcui-screen id="screen" width="320" height="240"></mcui-screen>
-<script src="./mcui-screen.js"></script>
-<script>
-  var Module = {
-    onRuntimeInitialized() {
-      if (!Module._mcui_init(320, 240)) throw new Error("Display initialization failed");
-      const screen = document.getElementById("screen");
-      const types = { down: 0, move: 1, up: 2 };
-      screen.addEventListener("mcui-pointer", ({ detail: { type, x, y } }) => {
-        Module._mcui_pointer(types[type], x, y);
-      });
-      let previous;
-      function frame(now) {
-        const dt = previous === undefined ? 0 : Math.max(0, Math.floor(now) - previous);
-        previous = Math.floor(now);
-        if (Module._mcui_step(dt)) {
-          const ptr = Module._mcui_rgba_ptr();
-          const len = Module._mcui_rgba_len();
-          const dirty = [];
-          const savedStack = Module.stackSave();
-          try {
-            const out = Module.stackAlloc(16);
-            const xywh = new Int32Array(Module.HEAPU8.buffer, out, 4);
-            for (let i = 0, count = Module._mcui_dirty_count(); i < count; ++i) {
-              if (Module._mcui_dirty_rect(i, out)) {
-                const [x, y, width, height] = xywh;
-                dirty.push({ x, y, width, height });
-              }
-            }
-          } finally {
-            Module.stackRestore(savedStack);
-          }
-          screen.updateFrame(new Uint8ClampedArray(Module.HEAPU8.buffer, ptr, len), dirty);
-        }
-        requestAnimationFrame(frame);
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MooncakeUI · WASM Workbench</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0a0a0b;
+      --stage: #111113;
+      --sidebar: #141416;
+      --sidebar-foot: #121214;
+      --surface: #1c1c1f;
+      --surface-hover: #242428;
+      --surface-active: #2c2c32;
+      --border: #26262a;
+      --border-strong: #3a3a42;
+      --text: #f4f4f5;
+      --text-muted: #9898a0;
+      --handle: #7a7a84;
+      --accent: #f4f4f5;
+      --accent-fg: #0a0a0b;
+      --display-bg: #0a0a0b;
+      --display-ring: rgb(255 255 255 / 12%);
+      --stage-glow: rgb(255 255 255 / 3%);
+      --hud-bg: rgb(20 20 22 / 92%);
+      --grip-shadow: rgb(0 0 0 / 50%);
+      --shadow: rgb(0 0 0 / 48%);
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      transition: background-color 180ms ease, color 180ms ease;
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #e8e8ec;
+      --stage: #f2f2f5;
+      --sidebar: #f8f8fa;
+      --sidebar-foot: #f4f4f7;
+      --surface: #ffffff;
+      --surface-hover: #ececf0;
+      --surface-active: #e4e4ea;
+      --border: #dedee4;
+      --border-strong: #c8c8d2;
+      --text: #111113;
+      --text-muted: #666670;
+      --handle: #72727c;
+      --accent: #141416;
+      --accent-fg: #ffffff;
+      --display-bg: #ffffff;
+      --display-ring: rgb(0 0 0 / 10%);
+      --stage-glow: rgb(0 0 0 / 2%);
+      --hud-bg: rgb(255 255 255 / 92%);
+      --grip-shadow: rgb(0 0 0 / 22%);
+      --shadow: rgb(0 0 0 / 14%);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+
+    .app {
+      display: flex;
+      width: 100vw;
+      height: 100dvh;
+      background: var(--stage);
+    }
+
+    .sidebar {
+      width: 260px;
+      flex: 0 0 260px;
+      display: flex;
+      flex-direction: column;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      transition: margin-left 180ms ease, opacity 160ms ease, background-color 180ms ease, border-color 180ms ease;
+      z-index: 10;
+    }
+
+    .app[data-sidebar="collapsed"] .sidebar {
+      margin-left: -260px;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .sb-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 14px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      color: inherit;
+      text-decoration: none;
+      transition: opacity 120ms ease;
+    }
+
+    .brand:hover {
+      opacity: 0.78;
+    }
+
+    .brand-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .icon-btn {
+      width: 28px;
+      height: 28px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--surface);
+      color: var(--text-muted);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      padding: 0;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .icon-btn:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    .sb-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .section-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      padding: 0 6px 5px;
+    }
+
+    .app-list {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .app-item {
+      width: 100%;
+      border: 1px solid transparent;
+      border-radius: 9px;
+      background: transparent;
+      color: inherit;
+      text-align: left;
+      padding: 8px 10px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+
+    .app-item:hover {
+      background: var(--surface);
+    }
+
+    .app-item[aria-current="true"] {
+      background: var(--surface-active);
+      border-color: var(--border-strong);
+    }
+
+    .app-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .app-name {
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+
+    .layer-pill {
+      font-size: 9.5px;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 999px;
+      background: var(--surface);
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+    }
+
+    .app-item[aria-current="true"] .layer-pill {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border-color: transparent;
+    }
+
+    .app-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .presets {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px;
+    }
+
+    .presets[data-disabled="true"] {
+      opacity: 0.42;
+      pointer-events: none;
+    }
+
+    .preset-btn {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 11.5px;
+      padding: 6px 8px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 1px;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+
+    .preset-btn:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+
+    .preset-meta {
+      font-size: 10px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sb-foot {
+      padding: 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      background: var(--sidebar-foot);
+      transition: background-color 180ms ease, border-color 180ms ease;
+    }
+
+    .seg {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 3px;
+      padding: 3px;
+      border-radius: 9px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      transition: background-color 180ms ease, border-color 180ms ease;
+    }
+
+    .seg-3 {
+      grid-template-columns: repeat(3, 1fr);
+    }
+
+    .seg button {
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 5px 6px;
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .seg button[aria-pressed="true"] {
+      background: var(--accent);
+      color: var(--accent-fg);
+    }
+
+    .seg button:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-muted);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .toggle-row[data-disabled="true"] {
+      opacity: 0.42;
+      pointer-events: none;
+    }
+
+    .toggle-row input {
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 3px 8px;
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-muted);
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+    }
+
+    .stats strong {
+      color: var(--text);
+      font-weight: 500;
+    }
+
+    .stage {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 50% 45%, var(--stage-glow), transparent 60%),
+        var(--stage);
+      transition: background-color 180ms ease;
+    }
+
+    .open-sb {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      z-index: 8;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 150ms ease;
+    }
+
+    .app[data-sidebar="collapsed"] .open-sb {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .frame {
+      --screen-w: 500px;
+      --screen-h: 800px;
+      --screen-r: 64px;
+      --radius-grip: calc(20px + var(--screen-r) * 0.293);
+      position: relative;
+      width: var(--screen-w);
+      height: var(--screen-h);
+      touch-action: none;
+    }
+
+    .frame[data-locked="true"] .handle {
+      display: none;
+    }
+
+    .display {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      border-radius: var(--screen-r);
+      background: var(--display-bg);
+      box-shadow: 0 0 0 1px var(--display-ring), 0 20px 60px var(--shadow);
+      transition: box-shadow 180ms ease, background-color 180ms ease;
+    }
+
+    .display:has(canvas:focus-visible) {
+      box-shadow: 0 0 0 1.5px var(--handle), 0 20px 60px var(--shadow);
+    }
+
+    .display canvas {
+      position: absolute;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+      touch-action: none;
+    }
+
+    #canvas-dirty {
+      pointer-events: none;
+    }
+
+    .display[data-renderer="webgl2"] #canvas-2d,
+    .display[data-renderer="webgl2"] #canvas-dirty {
+      display: none;
+    }
+
+    .display[data-renderer="cpu"] #canvas-gl {
+      display: none;
+    }
+
+    .display:not([data-show-dirty="true"]) #canvas-dirty {
+      display: none;
+    }
+
+    .hud {
+      position: absolute;
+      left: 50%;
+      bottom: -36px;
+      transform: translateX(-50%);
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--hud-bg);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 120ms ease, background-color 180ms ease, color 180ms ease;
+    }
+
+    .frame[data-resizing] .hud {
+      opacity: 1;
+    }
+
+    .handle {
+      position: absolute;
+      display: grid;
+      place-items: center;
+      padding: 0;
+      border: 0;
+      outline: none;
+      color: var(--handle);
+      background: transparent;
+      opacity: 0;
+      touch-action: none;
+      transition: opacity 140ms ease, color 140ms ease;
+    }
+
+    .handle:disabled { pointer-events: none; }
+    .handle:focus-visible, .handle[data-dragging] {
+      color: var(--text);
+      opacity: 1;
+    }
+
+    @media (hover: hover) {
+      .handle:hover { opacity: 1; }
+    }
+
+    .frame[data-resizing] .handle:not([data-dragging]) { opacity: 0; }
+
+    .handle::after {
+      content: "";
+      pointer-events: none;
+    }
+
+    .edge::after {
+      width: 30px;
+      height: 3px;
+      border-radius: 3px;
+      background: currentColor;
+    }
+
+    [data-handle="n"], [data-handle="s"] {
+      inset-inline: 20px;
+      height: 28px;
+      cursor: ns-resize;
+    }
+
+    [data-handle="n"] { top: -14px; }
+    [data-handle="s"] { bottom: -14px; }
+
+    [data-handle="w"], [data-handle="e"] {
+      inset-block: 20px;
+      width: 28px;
+      cursor: ew-resize;
+    }
+
+    [data-handle="w"] { left: -14px; }
+    [data-handle="e"] { right: -14px; }
+    [data-handle="w"]::after, [data-handle="e"]::after { rotate: 90deg; }
+
+    .corner { z-index: 2; width: 36px; height: 36px; }
+
+    .corner::after {
+      width: 12px;
+      height: 12px;
+      border: 2px solid currentColor;
+      border-right: 0;
+      border-bottom: 0;
+      border-top-left-radius: 4px;
+    }
+
+    [data-handle="nw"] { top: -18px; left: -18px; cursor: nwse-resize; }
+    [data-handle="ne"] { top: -18px; right: -18px; cursor: nesw-resize; }
+    [data-handle="sw"] { bottom: -18px; left: -18px; cursor: nesw-resize; }
+    [data-handle="se"] { bottom: -18px; right: -18px; cursor: nwse-resize; }
+    [data-handle="ne"]::after { rotate: 90deg; }
+    [data-handle="se"]::after { rotate: 180deg; }
+    [data-handle="sw"]::after { rotate: -90deg; }
+
+    [data-handle="r"] {
+      z-index: 3;
+      top: var(--radius-grip);
+      left: var(--radius-grip);
+      width: 32px;
+      height: 32px;
+      transform: translate(-50%, -50%);
+      cursor: nwse-resize;
+    }
+
+    [data-handle="r"]::after {
+      width: 10px;
+      height: 10px;
+      border: 1.5px solid currentColor;
+      border-radius: 50%;
+      background: var(--surface);
+      box-shadow: 0 1px 4px var(--grip-shadow);
+    }
+
+    .status {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-content: center;
+      margin: 0;
+      padding: 24px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+
+    .status:empty { display: none; }
+
+    @media (max-width: 720px) {
+      .sidebar {
+        position: fixed;
+        inset-block: 0;
+        left: 0;
+        box-shadow: 12px 0 36px var(--shadow);
       }
-      requestAnimationFrame(frame);
-    },
-  };
-</script>
-<script src="./mcui_example.js"></script>
+    }
+  </style>
+  <script type="module" src="./workbench.js"></script>
+</head>
+<body>
+  <div class="app" id="app">
+    <aside class="sidebar" id="sidebar" aria-label="Workbench controls">
+      <div class="sb-head">
+        <a class="brand" href="https://github.com/Forairaaaaa/mooncake-ui" target="_blank" rel="noopener noreferrer" title="View MooncakeUI on GitHub">
+          <span class="brand-title">MooncakeUI</span>
+          <span class="brand-sub">WASM Workbench</span>
+        </a>
+        <button class="icon-btn" id="collapse-sb" type="button" title="Hide sidebar" aria-label="Hide sidebar">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 3L5 8l5 5"/></svg>
+        </button>
+      </div>
+
+      <div class="sb-scroll">
+        <div id="examples-section">
+          <div class="section-label">Examples</div>
+          <div class="app-list" id="app-list"></div>
+        </div>
+
+        <div>
+          <div class="section-label">Viewport Presets</div>
+          <div class="presets" id="presets">
+            <button class="preset-btn" type="button" data-preset="390,750,60"><span>Phone</span><span class="preset-meta">390×750 · r60</span></button>
+            <button class="preset-btn" type="button" data-preset="360,360,180"><span>Watch</span><span class="preset-meta">360×360 · round</span></button>
+            <button class="preset-btn" type="button" data-preset="480,320,18"><span>Landscape</span><span class="preset-meta">480×320 · r18</span></button>
+            <button class="preset-btn" type="button" data-preset="320,240,12"><span>Compact</span><span class="preset-meta">320×240 · r12</span></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sb-foot">
+        <div class="seg seg-3" role="group" aria-label="Workbench theme">
+          <button type="button" id="btn-theme-auto" aria-pressed="true" title="Follow system light/dark appearance">Auto</button>
+          <button type="button" id="btn-theme-light" aria-pressed="false">Light</button>
+          <button type="button" id="btn-theme-dark" aria-pressed="false">Dark</button>
+        </div>
+
+        <div class="seg" role="group" aria-label="Renderer backend">
+          <button type="button" id="btn-webgl" aria-pressed="true">WebGL2 GPU</button>
+          <button type="button" id="btn-cpu" aria-pressed="false">CPU Software</button>
+        </div>
+
+        <label class="toggle-row" id="lock-row" title="Keep current viewport resolution and corner radius fixed">
+          <span>Lock viewport</span>
+          <input type="checkbox" id="toggle-lock">
+        </label>
+
+        <label class="toggle-row" id="dirty-row">
+          <span>Show dirty rects</span>
+          <input type="checkbox" id="toggle-dirty">
+        </label>
+
+        <div class="stats" id="stats">
+          <span>Canvas</span><strong id="st-size">—</strong>
+          <span>FPS / Frame</span><strong id="st-fps">—</strong>
+          <span>Backend</span><strong id="st-backend">—</strong>
+        </div>
+      </div>
+    </aside>
+
+    <section class="stage" id="stage">
+      <button class="icon-btn open-sb" id="open-sb" type="button" title="Show sidebar" aria-label="Show sidebar">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M6 3l5 5-5 5"/></svg>
+      </button>
+
+      <main class="frame" id="frame" aria-label="Simulated embedded display">
+        <div class="display" id="display" data-renderer="cpu">
+          <canvas id="canvas-gl" tabindex="0" aria-label="WebGL2 simulated display"></canvas>
+          <canvas id="canvas-2d" tabindex="0" aria-label="CPU simulated display"></canvas>
+          <canvas id="canvas-dirty" aria-hidden="true"></canvas>
+          <p class="status" id="status" role="alert">Loading WebAssembly…</p>
+        </div>
+        <button class="handle edge" type="button" data-handle="n" aria-label="Resize from top" disabled></button>
+        <button class="handle edge" type="button" data-handle="e" aria-label="Resize from right" disabled></button>
+        <button class="handle edge" type="button" data-handle="s" aria-label="Resize from bottom" disabled></button>
+        <button class="handle edge" type="button" data-handle="w" aria-label="Resize from left" disabled></button>
+        <button class="handle corner" type="button" data-handle="nw" aria-label="Resize from top left" disabled></button>
+        <button class="handle corner" type="button" data-handle="ne" aria-label="Resize from top right" disabled></button>
+        <button class="handle corner" type="button" data-handle="sw" aria-label="Resize from bottom left" disabled></button>
+        <button class="handle corner" type="button" data-handle="se" aria-label="Resize from bottom right" disabled></button>
+        <button class="handle" type="button" data-handle="r" aria-label="Adjust corner radius" disabled></button>
+        <div class="hud" id="hud"></div>
+      </main>
+    </section>
+  </div>
+</body>
 </html>

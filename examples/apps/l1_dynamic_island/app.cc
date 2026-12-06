@@ -217,6 +217,48 @@ class App final : public IExampleApp {
     return true;
   }
 
+  bool Resize(const ExampleHostContext& host) override {
+    const State saved_state = state_;
+    const bool saved_dark = dark_mode_;
+    const float saved_theme_t = theme_t_;
+    const int saved_track = track_;
+    const bool saved_playing = playing_;
+    const bool saved_favorite = favorite_;
+    const bool saved_route = route_;
+    const float saved_elapsed = elapsed_;
+    const bool saved_manual = manual_;
+    const uint32_t saved_demo_ms = demo_ms_;
+    const size_t saved_demo_step = demo_step_;
+    if (!Init(host)) {
+      return false;
+    }
+    state_ = saved_state;
+    dark_mode_ = saved_dark;
+    theme_t_ = saved_theme_t;
+    track_ = saved_track;
+    playing_ = saved_playing;
+    favorite_ = saved_favorite;
+    route_ = saved_route;
+    elapsed_ = saved_elapsed;
+    manual_ = saved_manual;
+    demo_ms_ = saved_demo_ms;
+    demo_step_ = saved_demo_step;
+    accent_ = Color::FromHex(assets::kTracks[track_].accent);
+    old_accent_ = accent_;
+    accent_t_ = 1.0f;
+    const float target_w = state_ == State::kExpanded ? kExpandedWidth
+                           : state_ == State::kCompact ? kCompactWidth
+                                                       : kIdleWidth;
+    const float target_h = state_ == State::kExpanded ? kExpandedHeight : kCompactHeight;
+    const float target_c = state_ == State::kExpanded ? kExpandedCorner : kCompactCorner;
+    width_ = Spring{target_w};
+    height_ = Spring{target_h};
+    top_ = Spring{kTop};
+    corner_ = Spring{target_c};
+    BakeEndpoints();
+    return true;
+  }
+
   void Shutdown() override {
     if (storage_ != nullptr) {
       allocator_->Deallocate(storage_, request_);
@@ -231,7 +273,6 @@ class App final : public IExampleApp {
       manual_ = false;
       demo_ms_ = 0;
       demo_step_ = 0;
-      dark_mode_ = false;
       SetState(State::kIdle);
     }
     if (!manual_) {
@@ -719,8 +760,8 @@ class App final : public IExampleApp {
   }
 
   void RunDemo() {
-    constexpr std::array<uint32_t, 12> times{700,   2200,  4600,  5800,  7100,  8200,
-                                             9200,  10200, 11400, 13200, 14400, 15400};
+    constexpr std::array<uint32_t, 11> times{700,  2200, 4600,  5800,  7100, 8200,
+                                             9200, 10400, 12200, 13400, 14400};
     while (demo_step_ < times.size() && demo_ms_ >= times[demo_step_]) {
       switch (demo_step_++) {
         case 0:
@@ -741,27 +782,23 @@ class App final : public IExampleApp {
           MicroBreath(24.0f, 14.0f);
           break;
         case 5:
-          dark_mode_ = true;
+          TogglePlay();
           break;
         case 6:
           TogglePlay();
           break;
         case 7:
-          TogglePlay();
-          break;
-        case 8:
           route_ = false;
           favorite_ = false;
           SetState(State::kCompact);
           break;
-        case 9:
-          dark_mode_ = false;
+        case 8:
           SetState(State::kIdle);
           break;
-        case 10:
+        case 9:
           Skip(1);
           break;
-        case 11:
+        case 10:
           demo_ms_ -= times.back();
           demo_step_ = 0;
           break;
@@ -1305,7 +1342,7 @@ class App final : public IExampleApp {
 }  // namespace
 }  // namespace island
 
-IExampleApp& GetExampleApp() {
+IExampleApp& MCUI_EXAMPLE_ENTRY_FN() {
   static island::App app;
   return app;
 }

@@ -358,7 +358,7 @@ class ThinkingOrbApp final : public IExampleApp {
 }  // namespace
 }  // namespace l1_thinking_orb
 
-IExampleApp& GetExampleApp() {
+IExampleApp& MCUI_EXAMPLE_ENTRY_FN() {
   static l1_thinking_orb::ThinkingOrbApp app;
   return app;
 }

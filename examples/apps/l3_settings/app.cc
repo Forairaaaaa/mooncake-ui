@@ -187,6 +187,18 @@ class SettingsApp final : public IExampleApp {
     return true;
   }
 
+  bool Resize(const ExampleHostContext& host) override {
+    const Settings saved_settings = settings_;
+    const Page saved_page = page_;
+    if (!Init(host)) {
+      return false;
+    }
+    settings_ = saved_settings;
+    page_ = saved_page;
+    redraw_ = true;
+    return true;
+  }
+
   void Shutdown() override {
     transition_.Cancel();
     from_snapshot_ = {};
@@ -364,8 +376,17 @@ class SettingsApp final : public IExampleApp {
     kit_state_.BeginFrame(frame_);
   }
 
+  bool IsRoundDisplay() const {
+    if (mask_ == nullptr || viewport_.width <= 0 ||
+        std::abs(viewport_.width - viewport_.height) > 4) {
+      return false;
+    }
+    const auto span = mask_->RowSpan(0);
+    return (span.x_max - span.x_min) * 2 < viewport_.width;
+  }
+
   Rect HeaderBounds(Page page) const {
-    const bool round = mask_ != nullptr;
+    const bool round = IsRoundDisplay();
     const bool compact = viewport_.height < 300;
     const bool home = page == Page::kHome;
     const int round_top = home ? std::clamp(viewport_.height / 16, 12, 24)
@@ -383,7 +404,7 @@ class SettingsApp final : public IExampleApp {
         Coordinate(std::min(header.Bottom() + (home ? kGroupGap : 4), viewport_.height - 1));
     const int16_t y = home ? 0 : content_y;
     const auto height = Coordinate(viewport_.height - y);
-    if (mask_ == nullptr) {
+    if (!IsRoundDisplay()) {
       const auto inset = Coordinate(std::min((width - 1) / 2, std::clamp(width / 24, 4, 24)));
       return {inset, y, Coordinate(width - inset), height};
     }
@@ -412,13 +433,14 @@ class SettingsApp final : public IExampleApp {
   }
 
   int16_t ContentWidth(Rect scroll) const {
-    return mask_ == nullptr ? Coordinate(scroll.width - scroll.x) : scroll.width;
+    return !IsRoundDisplay() ? Coordinate(scroll.width - scroll.x) : scroll.width;
   }
 
   Rect DialogBounds() const {
     const auto body = ScrollBounds(page_, HeaderBounds(page_));
     const int width = std::min<int>(ContentWidth(body), 272);
-    const int height = std::min<int>(128, viewport_.height * (mask_ == nullptr ? 88 : 60) / 100);
+    const int height =
+        std::min<int>(128, viewport_.height * (!IsRoundDisplay() ? 88 : 60) / 100);
     return {Coordinate((viewport_.width - width) / 2), Coordinate((viewport_.height - height) / 2),
             Coordinate(width), Coordinate(height)};
   }
@@ -465,7 +487,7 @@ class SettingsApp final : public IExampleApp {
   }
 
   Action BuildPageHeader(Page page, kit::PageContext context, Rect header, Rect body) {
-    const bool round = mask_ != nullptr;
+    const bool round = IsRoundDisplay();
     header.width = body.width;
     header.x = body.x;
     if (round) {
@@ -488,7 +510,7 @@ class SettingsApp final : public IExampleApp {
   }
 
   Action DrawContents(Page page, kit::PageContext context, Rect view, Rect header) {
-    const bool round = mask_ != nullptr;
+    const bool round = IsRoundDisplay();
     const int16_t width = ContentWidth(view);
     const bool compact = viewport_.height < 300;
     const auto& metrics = compact ? kCompactDetail : kTallDetail;
@@ -635,8 +657,8 @@ class SettingsApp final : public IExampleApp {
       builder.ListItem({.title = "Frame mode", .trailing_text = "Direct",
                         .height = metrics.value, .interactive = false});
       builder.Divider(kRowDivider);
-      builder.ListItem({.title = "Display", .trailing_text = mask_ == nullptr ? "Rectangular"
-                                                                            : "Round",
+      builder.ListItem({.title = "Display", .trailing_text = IsRoundDisplay() ? "Round"
+                                                                              : "Rectangular",
                         .height = metrics.value, .interactive = false});
     });
   }
@@ -680,7 +702,7 @@ class SettingsApp final : public IExampleApp {
       color.a = static_cast<uint8_t>(std::lround(color.a * scrollbar_opacity_));
       return color;
     };
-    if (mask_ == nullptr) {
+    if (!IsRoundDisplay()) {
       constexpr int16_t kWidth = 3;
       const auto length = Coordinate(std::clamp<int>(std::lround(viewport.height * fraction),
                                                     std::min<int>(12, viewport.height),
@@ -837,7 +859,7 @@ class SettingsApp final : public IExampleApp {
 }  // namespace
 }  // namespace l3_settings
 
-IExampleApp& GetExampleApp() {
+IExampleApp& MCUI_EXAMPLE_ENTRY_FN() {
   static l3_settings::SettingsApp app;
   return app;
 }
