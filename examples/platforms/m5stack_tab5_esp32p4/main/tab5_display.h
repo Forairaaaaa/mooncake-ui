@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cinttypes>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 #include <M5GFX.h>
@@ -180,6 +182,8 @@ class Tab5DisplayBackend final : public render::IDisplayBackend {
   static constexpr uint8_t kPpaAlignment = 16;
   static constexpr std::size_t kStripAlignBytes = 128;
   static constexpr std::size_t kMinFreeInternalAfterStrips = 48 * 1024;
+  static constexpr uint32_t kPpaWaitLogIntervalMs = 500;
+  static constexpr uint32_t kPpaFatalTimeoutMs = 5000;
 
   static bool IRAM_ATTR OnPpaTransDone(ppa_client_handle_t, ppa_event_data_t*, void* user_data) {
     BaseType_t woken = pdFALSE;
@@ -299,16 +303,24 @@ class Tab5DisplayBackend final : public render::IDisplayBackend {
     return true;
   }
 
+  // Never return while a PPA transaction is still in flight: Compositor immediately reuses
+  // strip_buffers_[slot] on return, and ~Tab5DisplayBackend destroys strip_sem_storage_.
   void WaitSlot(int slot) {
     if (!strip_in_flight_[slot]) {
       return;
     }
     const int64_t wait_start = esp_timer_get_time();
-    if (xSemaphoreTake(strip_sem_[slot], pdMS_TO_TICKS(500)) != pdTRUE) {
-      ESP_LOGE(kTag, "PPA strip timeout (slot=%d)", slot);
-      present_ok_ = false;
-      strip_in_flight_[slot] = false;
-      return;
+    uint32_t waited_ms = 0;
+    while (xSemaphoreTake(strip_sem_[slot], pdMS_TO_TICKS(kPpaWaitLogIntervalMs)) != pdTRUE) {
+      waited_ms += kPpaWaitLogIntervalMs;
+      if (waited_ms >= kPpaFatalTimeoutMs) {
+        ESP_LOGE(kTag,
+                 "PPA strip hung for %" PRIu32 " ms (slot=%d); aborting to protect DMA buffer",
+                 waited_ms, slot);
+        std::abort();
+      }
+      ESP_LOGW(kTag, "PPA strip wait pending %" PRIu32 " ms (slot=%d); holding buffer", waited_ms,
+               slot);
     }
     strip_in_flight_[slot] = false;
     present_us_ += esp_timer_get_time() - wait_start;
