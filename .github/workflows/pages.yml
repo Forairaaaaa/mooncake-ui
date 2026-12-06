@@ -1,0 +1,108 @@
+name: Deploy WASM Workbench
+
+on:
+  workflow_dispatch:
+    inputs:
+      fetch_assets:
+        description: Download online artwork, icons, and fonts
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build WASM Workbench
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-pil fonts-dejavu-core ninja-build
+
+      - name: Cache Emscripten SDK
+        id: emsdk-cache
+        uses: actions/cache@v4
+        with:
+          path: .tools/emsdk
+          key: emsdk-${{ runner.os }}-${{ hashFiles('tools/setup_emsdk.sh') }}
+
+      - name: Setup Emscripten SDK
+        if: steps.emsdk-cache.outputs.cache-hit != 'true'
+        run: ./tools/setup_emsdk.sh
+
+      - name: Build all-examples WASM bundle (WebGL 2.0 + CPU)
+        shell: bash
+        env:
+          FETCH_ASSETS: ${{ inputs.fetch_assets && 'ON' || 'OFF' }}
+        run: |
+          set -euo pipefail
+          source .tools/emsdk/emsdk_env.sh
+          emcmake cmake -G Ninja \
+            -S examples/platforms/wasm \
+            -B build/examples/wasm \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMCUI_EXAMPLE_APP=all \
+            -DMCUI_WASM_WEBGL=ON \
+            -DMCUI_EXAMPLE_FETCH_ASSETS="$FETCH_ASSETS"
+          cmake --build build/examples/wasm -j
+
+      - name: Stage static site and smoke test WASM
+        shell: bash
+        run: |
+          set -euo pipefail
+          source .tools/emsdk/emsdk_env.sh
+          mkdir -p dist
+          cp build/examples/wasm/index.html \
+             build/examples/wasm/workbench.js \
+             build/examples/wasm/mcui_example.js \
+             build/examples/wasm/mcui_example.wasm \
+             dist/
+          touch dist/.nojekyll
+          "$EMSDK_NODE" --input-type=module -e '
+            import createMcuiWasm from "./dist/mcui_example.js";
+            const wasm = await createMcuiWasm();
+            const apps = JSON.parse(wasm.UTF8ToString(wasm._mcui_app_info_json()));
+            if (apps.length !== 8) throw new Error(`Expected 8 apps, got ${apps.length}`);
+            if (!wasm._mcui_init(apps[0].width, apps[0].height, apps[0].radius, 0, 0)) {
+              throw new Error("WASM init failed");
+            }
+            for (let i = 0; i < apps.length; ++i) {
+              const a = apps[i];
+              if (!wasm._mcui_select_app(i, a.width, a.height, a.radius)) {
+                throw new Error(`select_app(${a.id}) failed`);
+              }
+              wasm._mcui_step(16);
+            }
+            console.log(`Verified ${apps.length} WASM apps cleanly.`);
+          '
+          ls -lh dist/
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
