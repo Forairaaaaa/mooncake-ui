@@ -49,7 +49,8 @@ def write_header(path, baked):
     lines = ["#pragma once", ""]
     if baked is not None:
         license_text, definitions = baked
-        lines.extend([f"/*\n{license_text}\n*/", ""])
+        safe = license_text.replace("*/", "* /").replace("/*", "/ *").strip()
+        lines.extend([f"/*\n{safe}\n*/", ""])
     lines.extend(['#include "mooncake_ui/render/font.h"', "",
                   "namespace mcui::examples::l3_meters::assets {", ""])
     flag = "true" if baked is not None else "false"

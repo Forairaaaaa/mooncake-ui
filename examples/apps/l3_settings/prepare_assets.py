@@ -167,7 +167,10 @@ def bake(args, directory):
             check=True,
         )
         definitions.append(header.read_text(encoding="utf-8").split("\n\n", 2)[2])
-    licenses = [path.read_text(encoding="utf-8").strip() for path in (font_license, icon_license)]
+    licenses = [
+        path.read_text(encoding="utf-8").replace("*/", "* /").replace("/*", "/ *").strip()
+        for path in (font_license, icon_license)
+    ]
     return "\n".join(f"/*\n{license_text}\n*/" for license_text in licenses), definitions
 
 

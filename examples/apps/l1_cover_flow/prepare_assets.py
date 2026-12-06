@@ -279,7 +279,8 @@ def write_header(output, font_defs, license_text, albums):
         "",
     ]
     if license_text:
-        lines.extend(("/*", license_text.strip(), "*/", ""))
+        safe = license_text.replace("*/", "* /").replace("/*", "/ *").strip()
+        lines.extend(("/*", safe, "*/", ""))
     lines.extend((
         "namespace mcui::examples::cover_flow::assets {",
         "",

@@ -100,7 +100,7 @@ def resolve_font(args, role, directory, filename):
 
 
 def sanitize_comment(text):
-    return text.replace("*/", "* /").strip()
+    return text.replace("*/", "* /").replace("/*", "/ *").strip()
 
 
 def bake(args):
