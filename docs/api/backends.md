@@ -134,26 +134,31 @@ class WasmBackend : public render::IDisplayBackend {
 
 ---
 
-## OpenGL ES / desktop OpenGL DisplayList renderer
+## 4. OpenGL ES 3.0 / OpenGL 3.3 Core / WebGL 2.0 DisplayList Renderer (`GlesRenderer`)
 
 Enable `MCUI_BUILD_GLES` and link `mcui_gles`. Include `gles_backend.h` and `gl_api.h` from
-the target's public include path. Supply a current OpenGL ES 3.0 or OpenGL 3.3 Core context
-and a platform procedure callback to `LoadGlApi(loader, user_data, api)`. Initialize
-`GlesRenderer` with the matching profile and pass a recorded list and `GlesFrameTarget` to
-`RenderDisplayList`. The target supplies framebuffer, dimensions, clear options, and optional
-round-screen clipping. Keep the context current through invalidation and teardown.
+the target's public include path. Supply a current OpenGL ES 3.0, OpenGL 3.3 Core, or WebGL 2.0
+(Emscripten `<GLES3/gl3.h>`) context and either pass a platform procedure callback to
+`LoadGlApi(loader, user_data, api)` or populate `GlApi` directly with `<GLES3/gl3.h>` function
+pointers on Emscripten. Initialize `GlesRenderer` with the matching profile (`GlProfile::kGles300`
+for OpenGL ES 3.0 and WebGL 2.0, `GlProfile::kGl330Core` for desktop OpenGL 3.3 Core) and pass a
+recorded list and `GlesFrameTarget` to `RenderDisplayList`. The target supplies framebuffer,
+dimensions, clear options, and optional round-screen clipping. Keep the context current through
+invalidation and teardown.
 
 The renderer uses premultiplied RGBA8 textures and replays commands in layer and submission
-order. It shades primitives, transformed blits, and Effects meshes and backdrop blur. Text,
-packed masks, and optional vector draws use cached software rasterization. A nonzero surface
-version tracks cache invalidation directly. For version zero, including `Canvas::Blit`, the
-cache hashes the visible pixels of each row. `kCustomPass` causes preflight rejection.
-`RenderDisplayList` performs no CPU readback.
+order. It shades primitives, transformed blits, and Effects 2.5D perspective meshes (`BlitMesh` /
+`BlitQuad`) and Dual-Kawase `BackdropBlur`. Text, packed masks, and optional vector draws use
+cached software rasterization. A nonzero surface version tracks cache invalidation directly. For
+version zero, including `Canvas::Blit`, the cache hashes the visible pixels of each row.
+`kCustomPass` causes preflight rejection. `RenderDisplayList` performs no CPU readback.
 
 Replay owns the raster and unpack state. It leaves the draw and read framebuffer bound to
 the target with its viewport. It unbinds program, VAO, array buffer, and texture and sampler
 bindings on units 0–3, selects texture unit 0, and disables scissor and blending. Re-establish
 any GL state needed by subsequent host rendering.
 
-The `sdl_gles` example host can capture a final offscreen frame and run the Effects pixel
-self-test. The Linux `linux_drm_gles` example host uses DRM/KMS, GBM, EGL, and evdev.
+Reference GPU hosts: `examples/platforms/sdl_gles/` (desktop GL 3.3 Core, offscreen capture, and
+Effects pixel self-test), `examples/platforms/linux_drm_gles/` (Linux DRM/KMS + GBM + EGL +
+GLES 3.0 + evdev), and `examples/platforms/wasm/` (browser WebGL 2.0 via `GlProfile::kGles300`
+with live toggle and automatic fallback to CPU `WasmBackend`).

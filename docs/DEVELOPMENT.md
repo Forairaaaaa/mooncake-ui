@@ -38,7 +38,7 @@ cmake --preset wasm
 cmake --build --preset wasm
 ```
 
-This builds `mcui_wasm` and the core libraries for WebAssembly. To build and run the interactive browser example, see [`examples/platforms/wasm/README.md`](../examples/platforms/wasm/README.md).
+This builds `mcui_wasm` and the core libraries for WebAssembly. To build and run the interactive browser workbench (default `MCUI_EXAMPLE_APP=all` bundling all examples, resizable viewport and corner radius, and live WebGL 2.0 GPU / CPU switching — also hosted live at <https://forairaaaaa.github.io/mooncake-ui/>), see [`examples/platforms/wasm/README.md`](../examples/platforms/wasm/README.md).
 
 ## 3. Cross-compile with the Docker toolchain (optional)
 

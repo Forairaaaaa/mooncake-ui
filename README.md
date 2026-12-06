@@ -7,13 +7,19 @@ An Agent-native C++20 graphics engine and UI development toolkit for embedded de
 Designed to work with AI agents: it gives them as much freedom over UI and motion as possible while staying lightweight and fast, and pairs well with UI/UX design skills such as [impeccable](https://github.com/pbakaus/impeccable).
 
 <p align="center">
-  <a href="examples/apps">
+  <a href="https://forairaaaaa.github.io/mooncake-ui/">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/0b21a162-04c9-4341-afae-90e6f3a401d2">
-      <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/d8c527cc-55df-4899-93a7-b3ad5a5a7cbf">
-      <img alt="MooncakeUI demos — L3 Settings, L3 Meters, and L1 Thinking Orb" src="https://github.com/user-attachments/assets/d8c527cc-55df-4899-93a7-b3ad5a5a7cbf" width="960">
+      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/05fe8501-6d3c-448f-955a-06f7c112e371">
+      <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/2e9eee73-212a-48e3-ad0c-f293d5e17125">
+      <img alt="MooncakeUI interactive demos" src="https://github.com/user-attachments/assets/2e9eee73-212a-48e3-ad0c-f293d5e17125" width="960">
     </picture>
   </a>
+</p>
+
+<p align="center">
+  <a href="https://forairaaaaa.github.io/mooncake-ui/"><strong>Live WASM Workbench (WebGL 2.0 / CPU)</strong></a>
+  ·
+  <a href="examples/apps">Example Sources</a>
 </p>
 
 ## Agent-native Development Experience
@@ -31,10 +37,10 @@ Read these three MooncakeUI documents (no need to crawl the rest of the repo):
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/skills/mooncake-ui/SKILL.md
 
-Explain MooncakeUI in plain language in 3 short paragraphs (under 220 words):
+Explain MooncakeUI in plain language in 3 short paragraphs (under 250 words):
 
 1. What it actually is, why it is designed this way (high UI freedom for agent-driven work while staying lightweight and fast), and how its three layers fit together — focus on how a real product mixes them instead of reciting L1/L2/L3 like a spec sheet.
-2. What you gain in rendering efficiency, memory control, and the Agent-native workflow, and what trade-offs or integration work stay on your side.
+2. What it gives you in rendering capability and backend scalability (from CPU/DMA MCUs to GPU/WebGL2 `DisplayList` replay and opt-in visual extensions), memory control, and the Agent-native workflow — and what trade-offs or integration work stay on your side.
 3. When it is worth adopting and when you should skip it.
 
 Stick strictly to what these docs support — no API lists, no marketing fluff, and no invented benchmarks.
@@ -45,7 +51,7 @@ Stick strictly to what these docs support — no API lists, no marketing fluff, 
 Paste the prompt below into a coding agent with access to your repository to assess MooncakeUI's integration value and adoption path under real engineering constraints.
 
 ```text
-Read these three MooncakeUI documents, then inspect the relevant parts of my project (hardware, display driver, memory limits, and current UI):
+Read these three MooncakeUI documents, then inspect the relevant parts of my project (hardware/MCU/GPU, display driver, memory limits, and current UI):
 
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
@@ -78,8 +84,8 @@ Built on fast 2D compositing with flexible visual and motion customization, pair
 * **Opt-in rendering extensions**: Provides vector paths, 2.5D perspective mesh blitting (`BlitMesh` / `BlitQuad`), declarative rounded `BackdropBlur`, blur and shadow filters, runtime TTF rendering (with lazy validation and per-glyph overflow skip), and QOI / PNG / JPEG / GIF decoding. All extensions default to `OFF` and compile in only when enabled to keep resource usage controlled.
 * **Style-agnostic interaction core (`mcui::core`)**: Unifies touch, physical key, and rotary encoder focus navigation, with a modal layer stack, zero-copy snapshot transitions, zero-heap reactive bindings, and spring and inertial physics. Imposes no visual styles and no layout tree, leaving visual design unconstrained.
 * **Lightweight widget kit (`mcui::kit`)**: Provides a single-pass `PageBuilder` and common widgets to simplify settings pages, lists, and dialogs on fixed-size small screens. Avoids a heavy multi-pass layout engine while exposing lower L1/L2 layers through `CustomCanvas` and `CustomInteractive`.
-* **Pluggable display backends and open hooks**: Supports LovyanGFX, M5GFX, dual-profile OpenGL ES 3.0 / OpenGL 3.3 Core (`GlesRenderer` directly replaying `DisplayList` with zero per-frame readback), Linux DRM/KMS, SDL, and custom display backends, exposing `IRasterizer::FinishSurface` and `IBlitFillAccelerator` for 2D hardware synchronization and acceleration, plus `StyleHooks` for custom draw overrides.
-* **Cross-platform simulation and observability**: Ships a zero-dependency `HeadlessBackend` and a browser-based `WasmBackend` workbench exporting rendered PNGs, dirty-rect overlays, and JSON stats. Explicit diagnostic counters (`TruncatedTextCount`, `IgnoredTransformCount`, `LastTtfDroppedGlyphs`, `FrameStats`) support a tight build-verify-iterate loop.
+* **Pluggable display backends and open hooks**: Supports LovyanGFX, M5GFX, OpenGL ES 3.0 / OpenGL 3.3 Core / WebGL 2.0 GPU rendering (`GlesRenderer` directly replaying `DisplayList` with zero per-frame readback), Linux DRM/KMS, SDL, and custom display backends, exposing `IRasterizer::FinishSurface` and `IBlitFillAccelerator` for 2D hardware synchronization and acceleration, plus `StyleHooks` for custom draw overrides.
+* **Cross-platform simulation and observability**: Ships a zero-dependency `HeadlessBackend` and a [browser-based WASM workbench](https://forairaaaaa.github.io/mooncake-ui/) (with resizable viewport/corner radius and live WebGL 2.0 GPU / CPU switching) exporting rendered PNGs, dirty-rect overlays, and JSON stats. Explicit diagnostic counters (`TruncatedTextCount`, `IgnoredTransformCount`, `LastTtfDroppedGlyphs`, `FrameStats`) support a tight build-verify-iterate loop.
 * **Multi-ecosystem integration and permissive licensing**: Works with CMake, ESP-IDF, and PlatformIO under MIT and compatible permissive open-source licenses across the library and bundled dependencies.
 
 ## Documentation

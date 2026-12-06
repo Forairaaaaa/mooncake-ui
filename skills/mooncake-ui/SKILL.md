@@ -1,6 +1,6 @@
 ---
 name: mooncake-ui
-description: Design, architect, build, simulate, and optimize embedded C++20 graphics and UI applications with MooncakeUI (mcui::render, mcui::core, mcui::kit). Use when building interfaces for embedded color displays (wearables, control panels, portable instruments, handhelds, audio gear, smart devices) on MCUs (ESP32, STM32, RP2350) or Embedded Linux / SBCs (such as Raspberry Pi); integrating LovyanGFX/M5GFX/esp_lcd or Linux fbdev/DRM/SDL backends; optimizing SRAM/PSRAM/DMA performance; setting up Headless/WASM simulation; or crafting intentional embedded visuals and motion.
+description: Design, architect, build, simulate, and optimize embedded C++20 graphics and UI applications with MooncakeUI (mcui::render, mcui::core, mcui::kit). Use when building interfaces for embedded color displays (wearables, control panels, portable instruments, handhelds, audio gear, smart devices) on MCUs (ESP32, STM32, RP2350) or Embedded Linux / SBCs (such as Raspberry Pi); integrating LovyanGFX/M5GFX/esp_lcd, Linux fbdev/DRM/SDL, or GPU backends (OpenGL ES 3.0 / OpenGL 3.3 Core / WebGL 2.0 GlesRenderer); using opt-in 2.5D perspective meshes (BlitMesh/BlitQuad) or declarative frosted glass (BackdropBlur); optimizing SRAM/PSRAM/DMA performance; setting up Headless/WASM simulation; or crafting intentional embedded visuals and motion.
 license: MIT
 ---
 
@@ -12,7 +12,7 @@ Build fast, expressive, hardware-grade embedded C++20 interfaces on `mooncake-ui
 
 MooncakeUI is centered on a 2D compositing engine with two optional upper layers:
 
-- **L1 (`mcui::render`)**: Standalone 2D compositing renderer with zero UI concepts. Primary surface for custom visuals and motion — dashboards, instruments, waveforms, vector/GIF animations, and camera overlays.
+- **L1 (`mcui::render`)**: Standalone 2D compositing renderer with zero UI concepts. Primary surface for custom visuals and motion — dashboards, instruments, waveforms, vector/GIF animations, camera overlays, plus opt-in **2.5D perspective-correct textured meshes** (`ProjectQuad3D` / `BlitMesh` / `BlitQuad`) and **declarative rounded frosted glass** (`BackdropBlur`). The same recorded `DisplayList` runs on CPU (`SoftwareRasterizer` with dirty-rect diffing and optional 2D DMA/PPA acceleration) or replays directly on GPU via `GlesRenderer` (OpenGL ES 3.0 / OpenGL 3.3 Core / WebGL 2.0, zero per-frame readback).
 - **L2 (`mcui::core`)**: Zero-style, zero-layout-tree interaction and physics core (`WidgetId`, `Observable<T>`, `Binding<T>`, `GestureRecognizer`, `HitRegistry`, `FocusManager`, `LayerStack`, `SpringState`, `ScrollState`, `SnapshotTransition`, headless behaviors). Pair L2 + L1 when interaction is structured and visuals are custom.
 - **L3 (`mcui::kit`)**: Single-pass `PageBuilder` (`VStack`/`HStack`/`ZStack`/`Card`/`ScrollView`), built-in widgets, `StyleHooks`, `KitStateStore`, and `CustomCanvas`/`CustomInteractive` escape hatches. Use for routine fixed-size settings, lists, and dialogs; compute complex multi-pass layouts in the host app and render through L1/L2.
 
@@ -28,7 +28,7 @@ Before designing layouts, map the real target hardware:
 
 1. **Display & Bus**: Resolution, aspect ratio or circular mask (`IMaskSpanProvider`), bus type (command-mode SPI/QSPI vs video-mode RGB/MIPI-DSI), hardware window alignment (`DisplayCaps::align_x/align_y`), and whether a tear-effect (TE) signal exists.
 2. **Input Modalities**: Touch, rotary encoder, physical keys, or mixed navigation (which determines focus-ring design and key/encoder bindings).
-3. **Memory & Acceleration**: Internal SRAM vs external PSRAM/SDRAM bandwidth, and whether a 2D accelerator (PPA, DMA2D, PXP) or CPU SIMD is available.
+3. **Memory & Acceleration**: Internal SRAM vs external PSRAM/SDRAM bandwidth, and whether a 2D MCU accelerator (PPA, DMA2D, PXP), CPU SIMD, or a 3D GPU (`GlesRenderer` on OpenGL ES 3.0 Linux SBCs, OpenGL 3.3 desktop, or WebGL 2.0 browser) is available.
 
 Read [references/hardware-and-acceleration.md](references/hardware-and-acceleration.md) first: it routes directly to verified typical board profiles (`references/hardware/boards/`) when your target matches a known or similar board, or to the matching bus/platform/acceleration module (`references/hardware/*.md`) alongside shared memory-domain rules.
 
@@ -64,11 +64,11 @@ Before writing any C++ includes, type names, enum values, or method signatures, 
 - [references/api/render-extensions.md](references/api/render-extensions.md): Vector engine, blends/filters/`CustomPixelPass`, declarative `BackdropBlur`, 2.5D `BlitMesh`/`BlitQuad`, TTF, and QOI/PNG/JPEG/GIF codecs.
 - [references/api/core.md](references/api/core.md): `WidgetId`, `Observable`/`Binding`, input/gestures, `HitRegistry`/`FocusManager`/`LayerStack`, animators, transitions, behaviors.
 - [references/api/kit.md](references/api/kit.md): `Theme`, `PageBuilder`, 14 widgets, `KitStateStore`, `StyleHooks`.
-- [references/api/backends.md](references/api/backends.md): `M5GfxBackend`, `GlesRenderer`/`GlApi` (GLES 3.0 / GL 3.3 Core), `HeadlessBackend`, `WasmBackend`/`ChannelBus`.
+- [references/api/backends.md](references/api/backends.md): `M5GfxBackend`, `GlesRenderer`/`GlApi` (GLES 3.0 / GL 3.3 Core / WebGL 2.0), `HeadlessBackend`, `WasmBackend`/`ChannelBus`.
 
 ### Phase 5: Simulate, Profile & Apply Targeted Optimizations
 
-1. **Host simulation first**: Verify pixel-exact incremental vs full-frame CRCs, zero-commit idle frames, dirty-rect overlays, and multi-state screenshots in `HeadlessBackend`; iterate interactively in `WasmBackend`. Read [references/simulator-and-hil-testing.md](references/simulator-and-hil-testing.md).
+1. **Host simulation first**: Verify pixel-exact incremental vs full-frame CRCs, zero-commit idle frames, dirty-rect overlays, and multi-state screenshots in `HeadlessBackend`; iterate interactively in the browser WASM workbench (resizable viewport/corner radius, live WebGL 2.0 GPU / CPU `WasmBackend` toggle). Read [references/simulator-and-hil-testing.md](references/simulator-and-hil-testing.md).
 2. **Profile the three bottlenecks on hardware**: Split frame time into CPU rasterization (`render_us`), bus/wait (`present_wait_us`), and trailing flush (`end_frame_us`) using deterministic scripted inputs before optimizing. Read [references/performance-and-caching.md](references/performance-and-caching.md).
 3. **Apply controlled rendering techniques when budgets require**: Use static/dynamic separation, offscreen snapshot transitions, viewport virtualization, and reversible motion-phase proxies where justified by measurements. Read [references/rendering-tricks.md](references/rendering-tricks.md).
 

@@ -17,7 +17,7 @@ Related documentation:
 
 ### Layer roles
 
-* **L1 (`mcui::render`)**: Standalone 2D compositing renderer and the primary surface for custom visuals and motion — dashboards, live waveforms, gauges, animations, vector paths, filters, and transitions.
+* **L1 (`mcui::render`)**: Standalone 2D compositing renderer and the primary surface for custom visuals and motion — dashboards, live waveforms, gauges, animations, vector paths, filters, transitions, plus opt-in **2.5D perspective-correct textured meshes** (`ProjectQuad3D` / `BlitMesh` / `BlitQuad`) and **declarative rounded frosted glass** (`BackdropBlur`). Because UI frames are recorded into a backend-agnostic `DisplayList`, the same UI code runs on CPU (`SoftwareRasterizer` with dirty-rect diffing and optional 2D DMA/PPA acceleration) or replays directly on GPU (`backends/gles/`).
 * **L2 (`mcui::core`)**: Headless interaction and physics core — unified touch, key, and encoder input, gestures, focus navigation, modal layer stacks, zero-copy page transitions, spring/inertial motion, and zero-heap `Observable<T>`/`Binding<T>`. Contains no visual styling and no layout tree.
 * **L3 (`mcui::kit`)**: Lightweight, single-pass widget collection for straightforward small-screen settings, lists, and dialogs. It deliberately omits a multi-pass Flexbox/Grid layout engine; when a screen needs complex responsive layout, compute rectangles in the host application and render them through L1/L2.
 
@@ -25,9 +25,9 @@ Related documentation:
 
 The core library has no OS or bus dependencies and outputs standard pixel formats including little-endian `kArgb8888`, `kRgb565`, `kRgb565Swapped`, and `kAlpha8`.
 
-* The repository ships CPU display adapters for `backends/m5gfx/` (generic [LovyanGFX](https://github.com/lovyan03/LovyanGFX) / M5GFX adapter), `backends/headless/` (zero-dependency CLI simulation), and `backends/wasm/` (browser interactive workbench). The opt-in `backends/gles/` renderer consumes the same `DisplayList` directly on OpenGL ES 3.0 or desktop OpenGL 3.3 Core.
+* The repository ships CPU display adapters for `backends/m5gfx/` (generic [LovyanGFX](https://github.com/lovyan03/LovyanGFX) / M5GFX adapter), `backends/headless/` (zero-dependency CLI simulation), and `backends/wasm/` (browser interactive workbench). The opt-in `backends/gles/` GPU renderer (`GlesRenderer`) consumes the same `DisplayList` directly on **OpenGL ES 3.0**, **desktop OpenGL 3.3 Core**, and **WebGL 2.0** (browser WASM) with zero per-frame readback, accelerating 2.5D perspective meshes and Dual-Kawase `BackdropBlur` on GPU shaders.
 * On MCUs, `mooncake-ui` sits on top of existing display drivers such as LovyanGFX or M5GFX, or connects to a custom `IDisplayBackend` (for example, internal-SRAM dual-strip async DMA with TE synchronization) and optional 2D hardware acceleration via `IRasterizer::FinishSurface` or `SoftwareRasterizer::SetAccelerator(IBlitFillAccelerator*)`.
-* On Embedded Linux and SBCs such as Raspberry Pi, the `linux_drm` example host connects `IDisplayBackend` to DRM/KMS and translates evdev events into `InputEvent`. The `linux_drm_gles` host uses GBM and EGL to render directly to the display. On desktop, `sdl_gles` supports interactive windows and offscreen captures. Both GPU hosts run `l1_cover_flow`, the perspective mesh carousel. See the [example hosts](../examples/README.md).
+* On Embedded Linux and SBCs such as Raspberry Pi, the `linux_drm` example host connects `IDisplayBackend` to DRM/KMS and translates evdev events into `InputEvent`, while `linux_drm_gles` uses GBM + EGL + GLES 3.0 to render directly to the display. On desktop, `sdl_gles` supports interactive windows and offscreen captures; in the browser, `examples/platforms/wasm/` bundles all examples into a resizable viewport/corner-radius workbench that toggles live between WebGL 2.0 GPU (`GlesRenderer`) and CPU (`WasmBackend`). See the [example hosts](../examples/README.md).
 
 ### Pragmatic layered memory model
 
@@ -74,16 +74,17 @@ Dependencies are strictly one-way: **`mcui::kit` -> `mcui::core` -> `mcui::rende
 |      - kDirectBuffer / kPartialStrip (async dual-strip) /             |
 |        RenderToSurface                                                |
 |      - Multi-format Surface / SDF AA / transform stack / Alpha8 mask  |
-|      - Optional extensions (Vector / Effects / TTF / QOI/PNG/JPG/GIF) |
+|      - Optional extensions (Vector / Effects: 2.5D Mesh & BackdropBlur  |
+|        / TTF / QOI, PNG, JPG, GIF)                                    |
 +-----------------------------------------------------------------------+
-                      | BeginFrame / WaitSurfaceReady / Present / EndFrame
+                      | DisplayList replay (CPU Compositor or GPU GlesRenderer)
                       v
 +-----------------------------------------------------------------------+
-|  HAL / Backends : Pluggable display and dual-track simulation         |
+|  HAL / Backends : Pluggable CPU/GPU display & dual-track simulation   |
 |      - backends/m5gfx/    : C++20 concepts M5GFX / LovyanGFX adapter  |
 |      - backends/headless/ : Zero-dep CLI (PNG + dirty overlay + JSON) |
 |      - backends/wasm/     : RGBA8888 + ChannelBus + browser workbench |
-|      - backends/gles/     : OpenGL ES 3.0 / GL 3.3 DisplayList replay |
+|      - backends/gles/     : GLES 3.0 / GL 3.3 / WebGL 2.0 GPU replay  |
 +-----------------------------------------------------------------------+
 ```
 

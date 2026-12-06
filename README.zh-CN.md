@@ -7,13 +7,19 @@
 为配合 AI Agent 开发而设计：在保持轻量和渲染性能的同时，尽量给 Agent 留出界面与动效的自由度，适合搭配 [impeccable](https://github.com/pbakaus/impeccable) 等 UI/UX 设计 skill 使用。
 
 <p align="center">
-  <a href="examples/apps">
+  <a href="https://forairaaaaa.github.io/mooncake-ui/">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/0b21a162-04c9-4341-afae-90e6f3a401d2">
-      <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/d8c527cc-55df-4899-93a7-b3ad5a5a7cbf">
-      <img alt="MooncakeUI 示例预览 — L3 Settings、L3 Meters 与 L1 Thinking Orb" src="https://github.com/user-attachments/assets/d8c527cc-55df-4899-93a7-b3ad5a5a7cbf" width="960">
+      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/05fe8501-6d3c-448f-955a-06f7c112e371">
+      <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/2e9eee73-212a-48e3-ad0c-f293d5e17125">
+      <img alt="MooncakeUI 交互示例预览" src="https://github.com/user-attachments/assets/2e9eee73-212a-48e3-ad0c-f293d5e17125" width="960">
     </picture>
   </a>
+</p>
+
+<p align="center">
+  <a href="https://forairaaaaa.github.io/mooncake-ui/"><strong>在线 WASM 工作台体验（WebGL 2.0 / CPU）</strong></a>
+  ·
+  <a href="examples/apps">示例源码</a>
 </p>
 
 ## Agent-native 开发体验
@@ -31,10 +37,10 @@
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/skills/mooncake-ui/SKILL.md
 
-用直白的话，分 3 个短自然段讲清 MooncakeUI（350 字以内）：
+用直白的话，分 3 个短自然段讲清 MooncakeUI（380 字以内）：
 
 1. 它到底是什么、为什么这样设计（配合 Agent 做高自由度 UI，同时保持轻量与性能），三层之间怎么配合——讲清真实项目里怎么按需组合，不要按 L1/L2/L3 报菜名。
-2. 它在渲染效率、内存控制和 Agent-native 工作流上真正带来了什么价值，又把哪些取舍和集成工作留给了应用侧。
+2. 它在渲染能力与后端扩展性（从 MCU 软渲/DMA 到 GPU/WebGL2 `DisplayList` 重放及按需视觉扩展）、内存控制和 Agent-native 工作流上真正带来了什么价值，又把哪些取舍和集成工作留给了应用侧。
 3. 什么项目值得用，什么情况直接劝退。
 
 严格基于这三份文档回答，不罗列 API，不写空泛宣传语，不编造性能数据。
@@ -45,7 +51,7 @@
 将以下提示词交给能够访问当前项目仓库的编码 Agent，结合实际工程约束，评估 MooncakeUI 的集成价值与实施路径。
 
 ```text
-先阅读以下三份 MooncakeUI 文档，再查看我当前项目的硬件平台、显示驱动、资源约束和现有 UI 实现：
+先阅读以下三份 MooncakeUI 文档，再查看我当前项目的硬件平台（MCU/SBC/GPU）、显示驱动、资源约束和现有 UI 实现：
 
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
 - https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
@@ -78,8 +84,8 @@ npx skills add Forairaaaaa/mooncake-ui --skill mooncake-ui
 * **按需集成的渲染扩展**：提供矢量路径、2.5D 透视网格贴图（`BlitMesh` / `BlitQuad`）、声明式圆角背景模糊（`BackdropBlur`）、模糊与阴影滤镜、运行时 TTF 字体渲染（支持懒校验与单字形降级跳过），以及 QOI / PNG / JPEG / GIF 图像解码。所有扩展默认关闭，仅在显式启用后编入产物，按需控制资源开销。
 * **视觉无关的交互框架（`mcui::core`）**：统一管理触摸、按键与旋钮焦点导航，提供模态图层栈、零拷贝快照转场、零堆分配的响应式绑定，以及弹簧与惯性物理机制。不预设视觉样式，不引入布局树，为界面设计保留充分的自由度。
 * **轻量化控件集（`mcui::kit`）**：提供单遍 `PageBuilder` 与常用基础控件，简化固定尺寸小屏上的设置页、列表及弹窗开发。无需重型多遍布局引擎，并通过 `CustomCanvas` / `CustomInteractive` 开放底层 L1/L2 能力，兼顾开发效率与定制自由度。
-* **可插拔显示后端与开放式扩展接口**：支持 LovyanGFX、M5GFX、双 Profile OpenGL ES 3.0 / OpenGL 3.3 Core GPU 后端（`GlesRenderer` 零每帧回读直接重放 `DisplayList`）、Linux DRM/KMS、SDL 及自定义显示后端，通过 `IRasterizer::FinishSurface` 与 `IBlitFillAccelerator` 提供 2D 硬件同步与加速钩子，并支持基于 `StyleHooks` 的自定义绘制覆写。
-* **跨平台仿真与可观测性**：提供零依赖的 `HeadlessBackend` 与基于浏览器的 `WasmBackend` 工作台，支持渲染结果 PNG、脏区标注图及 JSON 统计数据导出。通过 `TruncatedTextCount`、`IgnoredTransformCount`、`LastTtfDroppedGlyphs` 和 `FrameStats` 等显式诊断指标，辅助构建开发、验证与迭代闭环。
+* **可插拔显示后端与开放式扩展接口**：支持 LovyanGFX、M5GFX、OpenGL ES 3.0 / OpenGL 3.3 Core / WebGL 2.0 GPU 后端（`GlesRenderer` 零每帧回读直接重放 `DisplayList`）、Linux DRM/KMS、SDL 及自定义显示后端，通过 `IRasterizer::FinishSurface` 与 `IBlitFillAccelerator` 提供 2D 硬件同步与加速钩子，并支持基于 `StyleHooks` 的自定义绘制覆写。
+* **跨平台仿真与可观测性**：提供零依赖的 `HeadlessBackend` 与[在线 WASM 浏览器工作台](https://forairaaaaa.github.io/mooncake-ui/)（支持动态拖拽分辨率/圆角以及 WebGL 2.0 GPU / CPU 实时切换），支持渲染结果 PNG、脏区标注图及 JSON 统计数据导出。通过 `TruncatedTextCount`、`IgnoredTransformCount`、`LastTtfDroppedGlyphs` 和 `FrameStats` 等显式诊断指标，辅助构建开发、验证与迭代闭环。
 * **多生态集成与宽松开源许可**：兼容 CMake、ESP-IDF 与 PlatformIO 构建生态，库本体及内置依赖均采用 MIT 等宽松开源许可证。
 
 ## 文档
