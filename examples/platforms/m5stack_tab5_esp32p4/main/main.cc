@@ -1,4 +1,5 @@
 #include "tab5_display.h"
+#include "tab5_dual_core.h"
 
 #include <algorithm>
 #include <cinttypes>
@@ -80,7 +81,8 @@ void RunApp(Tab5DisplayBackend& backend) {
     return;
   }
 
-  render::SoftwareRasterizer rasterizer;
+  Tab5DualCoreRasterizer rasterizer;
+  rasterizer.Init(kTag);
   render::CompositorConfig config{};
 #if MCUI_RENDER_VECTOR
   constexpr std::size_t kVectorBytes = 64 * 1024;
@@ -89,7 +91,7 @@ void RunApp(Tab5DisplayBackend& backend) {
     ESP_LOGE(kTag, "Vector scratch allocation failed");
     return;
   }
-  rasterizer.SetVectorScratch({vector_storage.AllocRaw(kVectorBytes), kVectorBytes});
+  rasterizer.Primary().SetVectorScratch({vector_storage.AllocRaw(kVectorBytes), kVectorBytes});
 #endif
 #if MCUI_RENDER_EFFECTS
   constexpr std::size_t kEffectsBytes = 128 * 1024;
@@ -110,8 +112,9 @@ void RunApp(Tab5DisplayBackend& backend) {
   static render::StaticDisplayList<kDisplayListCapacity> current;
   static render::StaticDisplayList<kDisplayListCapacity> history;
   auto& list = current.List();
-  config.mode = render::RenderMode::kDirectBuffer;
-  config.primary_surface = backend.FrameSurface();
+  config.mode = render::RenderMode::kPartialStrip;
+  config.primary_surface = backend.PrimaryStripSurface();
+  config.secondary_surface = backend.SecondaryStripSurface();
   config.prev_cmd_storage = history.List().MutableData();
   config.prev_cmd_capacity = history.List().Capacity();
   config.dirty_config.full_frame_threshold_percent = 85;
@@ -120,6 +123,7 @@ void RunApp(Tab5DisplayBackend& backend) {
   int64_t telemetry_start = esp_timer_get_time();
   uint32_t last_ms = static_cast<uint32_t>(telemetry_start / 1'000);
   uint32_t last_touch_ms = last_ms;
+  uint32_t last_yield_ms = last_ms;
   render::Point touch_position{};
   bool touched = false;
   const bool touch_ready = kEnableTouch && backend.has_touch();
@@ -146,6 +150,7 @@ void RunApp(Tab5DisplayBackend& backend) {
     }
     app.Update(now_ms - last_ms, now_ms);
     last_ms = now_ms;
+    bool rendered_frame = false;
     if (app.NeedsRedraw()) {
       const int64_t start_us = esp_timer_get_time();
       render::Canvas canvas(list, {0, 0, caps.width, caps.height}, &arena);
@@ -164,6 +169,7 @@ void RunApp(Tab5DisplayBackend& backend) {
       }
       int64_t submit_us = 0;
       if (status == render::RenderStatus::kOk) {
+        rendered_frame = true;
         submit_us = backend.present_us();
         telemetry.Record(stats, elapsed_us, submit_us);
       }
@@ -180,7 +186,11 @@ void RunApp(Tab5DisplayBackend& backend) {
       telemetry_start = now_us;
       telemetry = {};
     }
-    vTaskDelay(1);
+    const uint32_t post_ms = static_cast<uint32_t>(now_us / 1'000);
+    if (!rendered_frame || post_ms - last_yield_ms >= 25) {
+      last_yield_ms = post_ms;
+      vTaskDelay(1);
+    }
   }
   app.Shutdown();
 }
