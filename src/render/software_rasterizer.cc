@@ -2272,11 +2272,21 @@ void BuildMeshColumns(const SurfaceView& source, const VerticalMeshGeometry& geo
                       MeshColumn<Bilinear>* cols, int tile_x, int end, int& top, int& bottom) {
   const auto& [tl, tr, bl, br, w_l, w_r, inv_width, inv_height_l, inv_height_r, texel_offset, clamp,
                one_span, diagonal_down_right] = geometry;
+  const int clip_top = bottom;
+  const int clip_bottom = top;
   const bool grayscale = tl.color.r == tl.color.g && tl.color.g == tl.color.b &&
                          tr.color.r == tr.color.g && tr.color.g == tr.color.b;
   for (int x = tile_x; x < end; ++x) {
     auto& col = cols[x - tile_x];
     const float t = std::clamp((x + 0.5f - tl.x) * inv_width, 0.0f, 1.0f);
+    const float y_top = std::lerp(tl.y, tr.y, t);
+    const float y_bottom = std::lerp(bl.y, br.y, t);
+    const int first = MeshPixelBoundary(y_top);
+    const int last = MeshPixelBoundary(y_bottom);
+    if (first >= last || last <= clip_top || first >= clip_bottom) {
+      col.upper = col.lower = {};
+      continue;
+    }
     const float inv_w = 1.0f / std::lerp(w_r, w_l, t);
     const float s = t * w_l * inv_w;
     float u = std::lerp(tl.u, tr.u, s) - texel_offset;
@@ -2294,14 +2304,6 @@ void BuildMeshColumns(const SurfaceView& source, const VerticalMeshGeometry& geo
     col.tint = {red, grayscale ? red : tint_channel(tl.color.g, tr.color.g),
                 grayscale ? red : tint_channel(tl.color.b, tr.color.b), 255};
 
-    const float y_top = std::lerp(tl.y, tr.y, t);
-    const float y_bottom = std::lerp(bl.y, br.y, t);
-    const int first = MeshPixelBoundary(y_top);
-    const int last = MeshPixelBoundary(y_bottom);
-    if (first >= last) {
-      col.upper = col.lower = {};
-      continue;
-    }
     top = std::min(top, first);
     bottom = std::max(bottom, last);
     const float slope_l = w_r * inv_w * inv_height_l;
@@ -2361,6 +2363,9 @@ void DrawVerticalMeshTiles(const RasterArea<false>& area, const MeshBlit& mesh,
     int top = area.clip.Bottom();
     int bottom = area.clip.y;
     BuildMeshColumns<Bilinear>(mesh.src, geometry, cols, tile_x, end, top, bottom);
+    if (top >= bottom) {
+      continue;
+    }
     if constexpr (Bilinear) {
       if (packed_rgb565 && opaque && geometry.tl.color.r == 255 && geometry.tr.color.r == 255 &&
           geometry.tl.y == geometry.tr.y && geometry.bl.y == geometry.br.y &&
