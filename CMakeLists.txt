@@ -163,35 +163,43 @@ mcui_media_sources("" mcui_media_srcs)
 target_sources(mcui_render PRIVATE ${mcui_media_srcs})
 mcui_media_settings(mcui_render "")
 
-add_library(mcui_core STATIC
-  src/core/id.cc
-  src/core/observable.cc
-  src/core/gesture.cc
-  src/core/hit_test.cc
-  src/core/focus.cc
-  src/core/layer_stack.cc
-  src/core/transition.cc
-  src/core/animator.cc
-  src/core/state_store.cc
-  src/core/behaviors.cc
-)
-add_library(mcui::core ALIAS mcui_core)
-target_include_directories(mcui_core PUBLIC include)
-target_link_libraries(mcui_core PUBLIC mcui::render)
-mcui_compile_settings(mcui_core)
+include(CMakeDependentOption)
+option(MCUI_ENABLE_CORE "Build the interaction core" ON)
+cmake_dependent_option(MCUI_ENABLE_KIT "Build the widget kit" ON "MCUI_ENABLE_CORE" OFF)
 
-add_library(mcui_kit STATIC
-  src/kit/theme.cc
-  src/kit/default_styles.cc
-  src/kit/builder.cc
-  src/kit/state_store.cc
-  src/kit/roller.cc
-  src/kit/number_flow.cc
-)
-add_library(mcui::kit ALIAS mcui_kit)
-target_include_directories(mcui_kit PUBLIC include)
-target_link_libraries(mcui_kit PUBLIC mcui::core mcui::render)
-mcui_compile_settings(mcui_kit)
+if(MCUI_ENABLE_CORE)
+  add_library(mcui_core STATIC
+    src/core/id.cc
+    src/core/observable.cc
+    src/core/gesture.cc
+    src/core/hit_test.cc
+    src/core/focus.cc
+    src/core/layer_stack.cc
+    src/core/transition.cc
+    src/core/animator.cc
+    src/core/state_store.cc
+    src/core/behaviors.cc
+  )
+  add_library(mcui::core ALIAS mcui_core)
+  target_include_directories(mcui_core PUBLIC include)
+  target_link_libraries(mcui_core PUBLIC mcui::render)
+  mcui_compile_settings(mcui_core)
+endif()
+
+if(MCUI_ENABLE_KIT)
+  add_library(mcui_kit STATIC
+    src/kit/theme.cc
+    src/kit/default_styles.cc
+    src/kit/builder.cc
+    src/kit/state_store.cc
+    src/kit/roller.cc
+    src/kit/number_flow.cc
+  )
+  add_library(mcui::kit ALIAS mcui_kit)
+  target_include_directories(mcui_kit PUBLIC include)
+  target_link_libraries(mcui_kit PUBLIC mcui::core mcui::render)
+  mcui_compile_settings(mcui_kit)
+endif()
 
 option(MCUI_BUILD_HEADLESS "Build the headless backend" ${PROJECT_IS_TOP_LEVEL})
 if(MCUI_BUILD_HEADLESS)
@@ -243,19 +251,23 @@ if(PROJECT_IS_TOP_LEVEL)
     target_link_libraries(test_gles_backend PRIVATE mcui_gles)
     target_link_libraries(test_raster_quality PRIVATE mcui_headless)
 
-    foreach(test IN ITEMS observable input_gesture focus_hit animator_behaviors layer_transition)
-      add_executable(test_${test} tests/unit/test_main.cc tests/unit/test_${test}.cc)
-      target_link_libraries(test_${test} PRIVATE mcui::core)
-      mcui_compile_settings(test_${test})
-      add_test(NAME test_${test} COMMAND test_${test})
-    endforeach()
+    if(TARGET mcui::core)
+      foreach(test IN ITEMS observable input_gesture focus_hit animator_behaviors layer_transition)
+        add_executable(test_${test} tests/unit/test_main.cc tests/unit/test_${test}.cc)
+        target_link_libraries(test_${test} PRIVATE mcui::core)
+        mcui_compile_settings(test_${test})
+        add_test(NAME test_${test} COMMAND test_${test})
+      endforeach()
+    endif()
 
-    foreach(test IN ITEMS kit_core kit_scroll kit_widgets kit_stateful)
-      add_executable(test_${test} tests/unit/test_main.cc tests/unit/test_${test}.cc)
-      target_link_libraries(test_${test} PRIVATE mcui::kit)
-      mcui_compile_settings(test_${test})
-      add_test(NAME test_${test} COMMAND test_${test})
-    endforeach()
+    if(TARGET mcui::kit)
+      foreach(test IN ITEMS kit_core kit_scroll kit_widgets kit_stateful)
+        add_executable(test_${test} tests/unit/test_main.cc tests/unit/test_${test}.cc)
+        target_link_libraries(test_${test} PRIVATE mcui::kit)
+        mcui_compile_settings(test_${test})
+        add_test(NAME test_${test} COMMAND test_${test})
+      endforeach()
+    endif()
     if(MCUI_RENDER_VECTOR)
       add_executable(test_vector tests/unit/test_main.cc tests/unit/test_vector.cc)
       target_link_libraries(test_vector PRIVATE mcui_headless)

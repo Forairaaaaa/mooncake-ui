@@ -24,6 +24,10 @@ Public C++20 API reference for `mooncake-ui` (`-fno-exceptions -fno-rtti`), orga
 | `MCUI_ENABLE_KIT` / `CONFIG_MCUI_ENABLE_KIT` | `ON` | Enables L3 `mcui::kit` (depends on L2) |
 | `MCUI_BUILD_GLES` (CMake) | `OFF` | Optional GPU `DisplayList` renderer (`mcui_gles` / `GlesRenderer`: OpenGL ES 3.0, OpenGL 3.3 Core, WebGL 2.0; zero per-frame readback; GPU-accelerated 2.5D meshes and Dual-Kawase `BackdropBlur`) |
 
+For a render-only CMake build, set `-DMCUI_ENABLE_CORE=OFF`. This also disables the kit.
+To keep interaction without widgets, set `-DMCUI_ENABLE_KIT=OFF` with core enabled.
+Re-enabling core restores the saved kit selection. Disabled layers have no targets or tests.
+
 ### L1 Independent Optional Extensions (All `OFF` by Default)
 
 Disabled modules are physically excluded from compilation with zero residual symbols.
