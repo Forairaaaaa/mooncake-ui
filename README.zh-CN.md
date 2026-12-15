@@ -85,11 +85,12 @@ npx skills add Forairaaaaa/mooncake-ui --skill mooncake-ui
 * **视觉无关的交互框架（`mcui::core`）**：统一管理触摸、按键与旋钮焦点导航，提供模态图层栈、零拷贝快照转场、零堆分配的响应式绑定，以及弹簧与惯性物理机制。不预设视觉样式，不引入布局树，为界面设计保留充分的自由度。
 * **轻量化控件集（`mcui::kit`）**：提供单遍 `PageBuilder` 与常用基础控件，简化固定尺寸小屏上的设置页、列表及弹窗开发。无需重型多遍布局引擎，并通过 `CustomCanvas` / `CustomInteractive` 开放底层 L1/L2 能力，兼顾开发效率与定制自由度。
 * **可插拔显示后端与开放式扩展接口**：支持 LovyanGFX、M5GFX、OpenGL ES 3.0 / OpenGL 3.3 Core / WebGL 2.0 GPU 后端（`GlesRenderer` 零每帧回读直接重放 `DisplayList`）、Linux DRM/KMS、SDL 及自定义显示后端，通过 `IRasterizer::FinishSurface` 与 `IBlitFillAccelerator` 提供 2D 硬件同步与加速钩子，并支持基于 `StyleHooks` 的自定义绘制覆写。
-* **跨平台仿真与可观测性**：提供零依赖的 `HeadlessBackend` 与[在线 WASM 浏览器工作台](https://forairaaaaa.github.io/mooncake-ui/)（支持动态拖拽分辨率/圆角以及 WebGL 2.0 GPU / CPU 实时切换），支持渲染结果 PNG、脏区标注图及 JSON 统计数据导出。通过 `TruncatedTextCount`、`IgnoredTransformCount`、`LastTtfDroppedGlyphs` 和 `FrameStats` 等显式诊断指标，辅助构建开发、验证与迭代闭环。
+* **跨平台仿真与可观测性**：无头仿真命令行工具可导出 PNG、脏区标注图和 JSON 统计数据。[在线 WASM 工作台](https://forairaaaaa.github.io/mooncake-ui/)支持拖拽调整分辨率和圆角，以及在 WebGL 2.0 与 CPU 渲染之间实时切换。通过 `TruncatedTextCount`、`IgnoredTransformCount`、`LastTtfDroppedGlyphs` 和 `FrameStats` 等显式诊断指标，辅助构建开发、验证与迭代闭环。
 * **多生态集成与宽松开源许可**：兼容 CMake、ESP-IDF 与 PlatformIO 构建生态，库本体及内置依赖均采用 MIT 等宽松开源许可证。
 
 ## 文档
 
+* [示例与平台支持](examples/README.md)
 * [API 参考索引](docs/api/index.md) — L1 / L2 / L3 与后端公开 C++20 接口速查
 * [架构设计总览](docs/ARCHITECTURE.md) — 分层职责、边界与仓库目录结构
 * [L1 渲染引擎参考](docs/L1_ARCHITECTURE.md) — 渲染管线、内存模型与硬件加速钩子

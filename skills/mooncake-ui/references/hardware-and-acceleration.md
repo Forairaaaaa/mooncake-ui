@@ -8,8 +8,8 @@ Many embedded boards share the same MCU, display bus, RAM tier, and driver stack
 
 | Board / Archetype | MCU & Display Bus | Driver Stack | Core Strategy | Reference Host | Recipe |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **M5Stack StopWatch (C152)** *(round QSPI AMOLED watches/wearables)* | ESP32-S3 + 80 MHz Octal PSRAM + CO5300 QSPI AMOLED (`468×466`, TE) | ESP-IDF + M5GFX / custom `DmaStripBackend` | `kPartialStrip`, `2×32`-row internal DMA SRAM strips, `align_x/y=2`, `kRgb565Swapped`, TE scanline `380`, off-core I2C touch task | `examples/platforms/m5stack_stopwatch_c152/` | [m5stack-stopwatch-c152.md](hardware/boards/m5stack-stopwatch-c152.md) |
-| **M5Stack Tab5** *(high-res MIPI-DSI tablets/wall panels)* | ESP32-P4 (360 MHz) + 200 MHz Hex PSRAM + MIPI-DSI (`720×1280` / `1280×720`) | ESP-IDF 5.4/5.5+ + M5GFX (`Panel_DSI`) + PPA SRM | `kDirectBuffer` offscreen 128B-aligned canvas, DPI single/double-buffer, PPA 32B burst + 16-px align (or direct `memcpy` in portrait), `kRgb565`, `full_frame_threshold=85%`, L2 256K/128B + XIP | `examples/platforms/m5stack_tab5_esp32p4/` | [m5stack-tab5-esp32p4.md](hardware/boards/m5stack-tab5-esp32p4.md) |
+| **M5Stack StopWatch (C152)** *(round QSPI AMOLED watches/wearables)* | ESP32-S3 + 80 MHz Octal PSRAM + CO5300 QSPI AMOLED (`468×466`, TE) | ESP-IDF + M5GFX / custom `DmaStripBackend` | `kPartialStrip`, `2×32`-row internal DMA SRAM strips, `align_x/y=2`, `kRgb565Swapped`, TE scanline `380`, main-loop CST820B polling for `l3_settings` | `examples/platforms/m5stack_stopwatch_c152/` | [m5stack-stopwatch-c152.md](hardware/boards/m5stack-stopwatch-c152.md) |
+| **M5Stack Tab5** *(high-res MIPI-DSI tablets/wall panels)* | ESP32-P4 + Hex PSRAM + MIPI-DSI (default `720×1280`) | ESP-IDF 5.4+ + M5GFX (`Panel_DSI`) + PPA SRM | `kPartialStrip`, dual RGB565 strips, CPU1 raster worker, asynchronous PPA SRM (64-byte burst) or CPU fallback into one scanout destination | `examples/platforms/m5stack_tab5_esp32p4/` | [m5stack-tab5-esp32p4.md](hardware/boards/m5stack-tab5-esp32p4.md) |
 | *(Add new verified boards here)* | — | — | — | — | [Template](hardware/boards/_template.md) |
 
 When adding a newly tuned board, copy [hardware/boards/_template.md](hardware/boards/_template.md), keep it concise and delta-focused (link back to the bus modules below instead of repeating general theory), and register a one-line row in the table above.
@@ -21,7 +21,7 @@ If no board profile matches your hardware, load only the module(s) that match yo
 | Target Display / Platform / Goal | Recommended `RenderMode` | Read |
 | :--- | :--- | :--- |
 | **Command-mode SPI / QSPI panels** (OLED / IPS / AMOLED) | `RenderMode::kPartialStrip` | [hardware/spi-qspi-cmd.md](hardware/spi-qspi-cmd.md) |
-| **Video-mode RGB / MIPI-DSI panels** (high-res, external RAM) | `RenderMode::kDirectBuffer` | [hardware/rgb-dsi-video.md](hardware/rgb-dsi-video.md) |
+| **Video-mode RGB / MIPI-DSI panels** (high-res, external RAM) | `kDirectBuffer` or `kPartialStrip` with a scanout destination | [hardware/rgb-dsi-video.md](hardware/rgb-dsi-video.md) |
 | **LovyanGFX / M5GFX quick bring-up** (`M5GfxBackend`) | `kPartialStrip` or `kDirectBuffer` | [hardware/m5gfx-lovyangfx.md](hardware/m5gfx-lovyangfx.md) |
 | **Embedded Linux / SBC** (Raspberry Pi, DRM/KMS, GLES 3.0 `GlesRenderer`, fbdev, SDL2) | `RenderMode::kDirectBuffer` or `GlesRenderer` | [hardware/linux-sbc.md](hardware/linux-sbc.md) |
 | **Zero-fork 2D HW acceleration & SIMD** (PPA, DMA2D, PXP, NEON, Helium, PIE) | Any | [hardware/hw-accel-simd.md](hardware/hw-accel-simd.md) |
@@ -52,7 +52,7 @@ Implement a host `mcui::render::IAllocator` mapping `MemoryDomain` to your platf
 
 When integrating a board not covered by an existing profile in `hardware/boards/`:
 
-1. **Classify the display pipeline**: Command-mode SPI/QSPI -> `kPartialStrip` with dual internal-SRAM strips; video-mode RGB/DSI or Linux -> `kDirectBuffer` with double-buffer swap.
+1. **Classify the display pipeline**. For command-mode SPI/QSPI, start with dual SRAM strips. For video-mode RGB/DSI, choose strip or full-surface rendering separately from scanout buffering. Check the Linux guide for DRM and GPU paths.
 2. **Audit the real pixel path**: Inspect the underlying panel driver to verify there is no hidden intermediate PSRAM framebuffer copy or unconditional blocking DMA wait.
 3. **Set exact `DisplayCaps`**: Match `width`/`height`, `format` (`kRgb565` vs `kRgb565Swapped`), hardware window alignment (`align_x`/`align_y`), and circular/bezel `IMaskSpanProvider` if applicable.
 4. **Wire `IDisplayBackend` & `IAllocator`**: Follow the matching module under `hardware/` for DMA synchronization, TE/VSYNC handoff, and memory tiering.

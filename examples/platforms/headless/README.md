@@ -10,16 +10,7 @@ cmake -S examples/platforms/headless -B build/examples/headless
 cmake --build build/examples/headless --config Release
 ```
 
-`MCUI_EXAMPLE_APP` defaults to `l1_benchmark`. To build the falling confetti
-demo, add `-DMCUI_EXAMPLE_APP=l1_confetti` to the configure command.
-Use `-DMCUI_EXAMPLE_APP=l3_settings` for the touch settings demo.
-Use `-DMCUI_EXAMPLE_APP=l1_thinking_orb` for the nine-state thinking orb.
-Use `-DMCUI_EXAMPLE_APP=l1_cover_flow` for a five-album perspective carousel with
-fading reflections and a frosted-glass overlay. This app enables Effects and Vector
-for its build.
-Use `-DMCUI_EXAMPLE_APP=l1_m3_chat` for the Material 3 Expressive multi-speaker chat
-showcase with spring-morphed bubbles and live theme switching.
-Use `-DMCUI_EXAMPLE_APP=l3_meters` for five auto-cycling gauges with animated readings.
+Set `-DMCUI_EXAMPLE_APP=<name>` to select an [app](../../README.md#apps) (default `l1_benchmark`).
 Single-configuration generators default to `Release`.
 
 ## Run example app
@@ -43,7 +34,7 @@ To capture Cover Flow in strip mode after building with `l1_cover_flow`:
 
 ```sh
 ./build/examples/headless/mcui_example_headless --width 480 --height 320 \
-  --strip-rows 16 --frames 60 --verify-pixels --save-png /tmp/cover_flow.png \
+  --strip-rows 16 --frames 180 --verify-pixels --save-png /tmp/cover_flow.png \
   --save-dirty-png /tmp/cover_flow_dirty.png --json /tmp/cover_flow.json
 ```
 

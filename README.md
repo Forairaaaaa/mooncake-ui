@@ -85,11 +85,12 @@ Built on fast 2D compositing with flexible visual and motion customization, pair
 * **Style-agnostic interaction core (`mcui::core`)**: Unifies touch, physical key, and rotary encoder focus navigation, with a modal layer stack, zero-copy snapshot transitions, zero-heap reactive bindings, and spring and inertial physics. Imposes no visual styles and no layout tree, leaving visual design unconstrained.
 * **Lightweight widget kit (`mcui::kit`)**: Provides a single-pass `PageBuilder` and common widgets to simplify settings pages, lists, and dialogs on fixed-size small screens. Avoids a heavy multi-pass layout engine while exposing lower L1/L2 layers through `CustomCanvas` and `CustomInteractive`.
 * **Pluggable display backends and open hooks**: Supports LovyanGFX, M5GFX, OpenGL ES 3.0 / OpenGL 3.3 Core / WebGL 2.0 GPU rendering (`GlesRenderer` directly replaying `DisplayList` with zero per-frame readback), Linux DRM/KMS, SDL, and custom display backends, exposing `IRasterizer::FinishSurface` and `IBlitFillAccelerator` for 2D hardware synchronization and acceleration, plus `StyleHooks` for custom draw overrides.
-* **Cross-platform simulation and observability**: Ships a zero-dependency `HeadlessBackend` and a [browser-based WASM workbench](https://forairaaaaa.github.io/mooncake-ui/) (with resizable viewport/corner radius and live WebGL 2.0 GPU / CPU switching) exporting rendered PNGs, dirty-rect overlays, and JSON stats. Explicit diagnostic counters (`TruncatedTextCount`, `IgnoredTransformCount`, `LastTtfDroppedGlyphs`, `FrameStats`) support a tight build-verify-iterate loop.
+* **Cross-platform simulation and observability**: The headless CLI exports PNGs, dirty-rect overlays and JSON statistics. The [WASM workbench](https://forairaaaaa.github.io/mooncake-ui/) supports live resizing, corner-radius adjustment and switching between WebGL 2.0 and CPU rendering. Explicit diagnostic counters (`TruncatedTextCount`, `IgnoredTransformCount`, `LastTtfDroppedGlyphs`, `FrameStats`) support a tight build-verify-iterate loop.
 * **Multi-ecosystem integration and permissive licensing**: Works with CMake, ESP-IDF, and PlatformIO under MIT and compatible permissive open-source licenses across the library and bundled dependencies.
 
 ## Documentation
 
+* [Example apps and platform support](examples/README.md)
 * [API Reference Index](docs/api/index.md) — Public C++20 API reference for L1, L2, L3, and backends
 * [Architecture Overview](docs/ARCHITECTURE.md) — Layer responsibilities, boundaries, and repository structure
 * [L1 Render Engine Reference](docs/L1_ARCHITECTURE.md) — Rendering pipeline, memory model, and hardware acceleration hook

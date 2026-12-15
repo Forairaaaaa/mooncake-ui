@@ -10,8 +10,7 @@ cmake --build build/examples/sdl-gles --parallel
 ./build/examples/sdl-gles/mcui_example_sdl_gles --width 480 --height 320
 ```
 
-Set `MCUI_EXAMPLE_APP` to `l1_cover_flow`, `l1_m3_chat`, `l1_benchmark` (default),
-`l1_confetti`, `l1_thinking_orb`, `l3_settings`, or `l3_meters`.
+Set `MCUI_EXAMPLE_APP` to any [app](../../README.md#apps) (default `l1_benchmark`).
 Set `MCUI_SDL_GLES_PROFILE=gles3` for an SDL2 setup providing OpenGL ES 3.0.
 The default `gl330` uses a desktop core context. Arrow keys, Enter, Backspace,
 mouse drag, and wheel events are forwarded to the app. Escape closes the window

@@ -13,7 +13,7 @@ Related documentation:
 
 ## 1. Core design: 2D engine with optional upper layers
 
-`mooncake-ui` ships as three independent libraries rather than a monolithic GUI framework, leaving application architecture (state machine, Mooncake, MVP, MVVM, or event loop) to the host.
+`mooncake-ui` provides a standalone renderer and two optional layers. The host owns the application architecture and event loop.
 
 ### Layer roles
 
@@ -25,7 +25,7 @@ Related documentation:
 
 The core library has no OS or bus dependencies and outputs standard pixel formats including little-endian `kArgb8888`, `kRgb565`, `kRgb565Swapped`, and `kAlpha8`.
 
-* The repository ships CPU display adapters for `backends/m5gfx/` (generic [LovyanGFX](https://github.com/lovyan03/LovyanGFX) / M5GFX adapter), `backends/headless/` (zero-dependency CLI simulation), and `backends/wasm/` (browser interactive workbench). The opt-in `backends/gles/` GPU renderer (`GlesRenderer`) consumes the same `DisplayList` directly on **OpenGL ES 3.0**, **desktop OpenGL 3.3 Core**, and **WebGL 2.0** (browser WASM) with zero per-frame readback, accelerating 2.5D perspective meshes and Dual-Kawase `BackdropBlur` on GPU shaders.
+* The repository ships CPU display adapters for `backends/m5gfx/` (generic [LovyanGFX](https://github.com/lovyan03/LovyanGFX) / M5GFX adapter), `backends/headless/` (CPU capture for the [CLI](../examples/platforms/headless/README.md)), and `backends/wasm/` (CPU rendering for the [browser workbench](../examples/platforms/wasm/README.md)). The opt-in `backends/gles/` GPU renderer (`GlesRenderer`) consumes the same `DisplayList` directly on **OpenGL ES 3.0**, **desktop OpenGL 3.3 Core**, and **WebGL 2.0** (browser WASM) with zero per-frame readback, accelerating 2.5D perspective meshes and Dual-Kawase `BackdropBlur` on GPU shaders.
 * On MCUs, `mooncake-ui` sits on top of existing display drivers such as LovyanGFX or M5GFX, or connects to a custom `IDisplayBackend` (for example, internal-SRAM dual-strip async DMA with TE synchronization) and optional 2D hardware acceleration via `IRasterizer::FinishSurface` or `SoftwareRasterizer::SetAccelerator(IBlitFillAccelerator*)`.
 * On Embedded Linux and SBCs such as Raspberry Pi, the `linux_drm` example host connects `IDisplayBackend` to DRM/KMS and translates evdev events into `InputEvent`, while `linux_drm_gles` uses GBM + EGL + GLES 3.0 to render directly to the display. On desktop, `sdl_gles` supports interactive windows and offscreen captures; in the browser, `examples/platforms/wasm/` bundles all examples into a resizable viewport/corner-radius workbench that toggles live between WebGL 2.0 GPU (`GlesRenderer`) and CPU (`WasmBackend`). See the [example hosts](../examples/README.md).
 
@@ -71,10 +71,10 @@ Dependencies are strictly one-way: **`mcui::kit` -> `mcui::core` -> `mcui::rende
 +-----------------------------------------------------------------------+
 |  L1  mcui::render : Core 2D compositing renderer                      |
 |      - DisplayList + O(N) deterministic DirtyTracker + Z-order cull   |
-|      - kDirectBuffer / kPartialStrip (async dual-strip) /             |
-|        RenderToSurface                                                |
+|      - Compositor modes: kDirectBuffer and kPartialStrip              |
+|      - Offscreen rendering: RenderToSurface                           |
 |      - Multi-format Surface / SDF AA / transform stack / Alpha8 mask  |
-|      - Optional extensions (Vector / Effects: 2.5D Mesh & BackdropBlur  |
+|      - Optional extensions (Vector / Effects: Mesh & BackdropBlur     |
 |        / TTF / QOI, PNG, JPG, GIF)                                    |
 +-----------------------------------------------------------------------+
                       | DisplayList replay (CPU Compositor or GPU GlesRenderer)
@@ -82,7 +82,7 @@ Dependencies are strictly one-way: **`mcui::kit` -> `mcui::core` -> `mcui::rende
 +-----------------------------------------------------------------------+
 |  HAL / Backends : Pluggable CPU/GPU display & dual-track simulation   |
 |      - backends/m5gfx/    : C++20 concepts M5GFX / LovyanGFX adapter  |
-|      - backends/headless/ : Zero-dep CLI (PNG + dirty overlay + JSON) |
+|      - backends/headless/ : CPU capture backend (PNG, overlay, JSON)  |
 |      - backends/wasm/     : RGBA8888 + ChannelBus + browser workbench |
 |      - backends/gles/     : GLES 3.0 / GL 3.3 / WebGL 2.0 GPU replay  |
 +-----------------------------------------------------------------------+
@@ -100,11 +100,12 @@ Dependencies are strictly one-way: **`mcui::kit` -> `mcui::core` -> `mcui::rende
 
 `mcui::render` contains zero `Widget`, gesture, or application-state concepts. It provides deterministic 2D compositing and rasterization:
 
-* Core rendering pipeline: four-format `Surface`/`SurfaceView` (`kRgb565`, `kRgb565Swapped`, premultiplied `kArgb8888`, `kAlpha8`), fixed-capacity `DisplayList` (with optional zero-heap O(1) open-addressing ID index and `StaticDisplayList<N>`), O(N) steady-frame and per-layer monotonic `DirtyTracker` (clipping automatic damage and order-change intersections to each command's visible `bounds ∩ clip`, plus lossless incremental delta-sector dirty tracking for same-geometry `kArc` sweep updates), three scheduling modes (`kDirectBuffer` with optional `M5GfxBackend` DMA staging for narrow dirty rects, `kPartialStrip` async dual-strip, `RenderToSurface`) plus O(1) `Compositor::RenderFrameSwap` Ping-Pong history swap, `IMaskSpanProvider` circular-display row masking, `IRasterizer::FinishSurface` synchronization, and `SoftwareRasterizer::SetAccelerator(IBlitFillAccelerator*)` fine-grained 2D hardware delegation.
+* Core rendering pipeline: four-format `Surface`/`SurfaceView` (`kRgb565`, `kRgb565Swapped`, premultiplied `kArgb8888`, `kAlpha8`), fixed-capacity `DisplayList` (with optional zero-heap O(1) open-addressing ID index and `StaticDisplayList<N>`), O(N) steady-frame and per-layer monotonic `DirtyTracker` (clipping automatic damage and order-change intersections to each command's visible `bounds ∩ clip`, plus lossless incremental delta-sector dirty tracking for same-geometry `kArc` sweep updates), and `IMaskSpanProvider` circular-display row masking. `Compositor::RenderFrameSwap` can exchange separate, equal-capacity command buffers in O(1).
+* `Compositor` renders to a full surface (`kDirectBuffer`) or one or two reusable strips (`kPartialStrip`). `RenderToSurface` draws offscreen.
 * Core drawing and convenience utilities: single-precision SDF anti-aliased primitives (including conservative solid-span and straight-edge fast paths for opaque and translucent RGB565 rounded rectangles, plus scanline radial solid-span and half-plane ray-clipped fast paths for thick and partial arcs), 1/4-bit `BitmapFont` and zero-heap multi-line `TextLayout`, UTF-8 boundary-safe truncation and optional `Canvas` `FrameArena*` text ownership (`Text` / `TextTtf` / `TextTtfN`), 1/4/8-bit `AlphaMaskAsset`, an 8-level `Matrix2D` transform stack (with pure integer translations applied to core primitives and `IgnoredTransformCount()` diagnostics for unsupported affine calls), atomic `BlitNineSlice`, core general-purpose `Alpha8` masking, plus `IAllocator`, `FrameArena`, `OwnedSurface`, `DrawIdGen`, and `ReadStream`.
 * 7 default-off optional extensions: `MCUI_RENDER_VECTOR` (bounded 8x sub-scanline vector engine and SVG 1.1), `MCUI_RENDER_EFFECTS` (extended blends, perspective-correct textured meshes, rounded backdrop blur, filters, and `CustomPixelPass`), `MCUI_RENDER_TTF` (runtime TTF with lazy per-glyph outline validation, RGB565 fast blending, LRU glyph cache, `TtfFont::PixelHeightForEm`, `TtfOverflowPolicy` defaulting to `kSkipGlyph`, and `SoftwareRasterizer::LastTtfDiag()` structured failure diagnostics), and four independent image codecs (`QOI`, `PNG`, `JPEG`, `GIF`, where `PNG` and `JPEG` support single-pass `ReadStream` decoding and zero-scratch `Probe*Header`).
 
-See [`docs/L1_ARCHITECTURE.md`](L1_ARCHITECTURE.md) for the full 6D pipeline, transform scope matrix, ABI sizes, and hardware benchmarks.
+See [`docs/L1_ARCHITECTURE.md`](L1_ARCHITECTURE.md) for the rendering pipeline, transform support, build flags and `DrawCmd` sizes.
 
 ### 3.2 L2: `mcui::core`
 
@@ -119,7 +120,7 @@ See [`docs/L1_ARCHITECTURE.md`](L1_ARCHITECTURE.md) for the full 6D pipeline, tr
 `mcui::kit` composes L1 and L2 into a lightweight widget kit for fixed-size small-screen pages without adding a multi-pass layout engine, bypassing lower public APIs, or pushing L3 state into L2:
 
 * Declarative layout and scopes (`builder.h`): single-pass `PageBuilder` (`VStack`, `HStack`, `ZStack`, `Card`, `ScrollView` with opt-in `ScrollViewProps::immediate_focus_reveal` zero-side-effect measurement pre-pass to eliminate 1-frame focus reveal lag, `Spacer`), `min_z_layer` modal isolation, RAII scoped overrides (`WithTheme`, `WithStyles`, `WithAlphaMask`, `WithAccent`, `WithRadius`, `WithMotion`), `PageContext::frame_arena` RAII forwarding to `Canvas`, `PageDiagnostics` (with opt-in duplicate `WidgetId` detection via caller-supplied `PageContext::seen_id_buffer` / `seen_id_capacity`, zero stack overhead when omitted), and `CustomCanvas` / `CustomInteractive` escape hatches.
-* Widgets and state (`roller.h`, `number_flow.h`, `state_store.h`): 14 built-in widgets (`Label`, `Image`, `Backdrop`, `Divider`, `ProgressBar`, `ProgressArc`, `Icon`, `ListItem`, `Button`, `SegmentedControl`, `Switch`, `Slider`, `Roller`, `NumberFlow`). `KitStateStore` uses `KitStateOps` type erasure with a `WidgetId`-sorted array (O(log N) binary search, order-preserving `PruneStale`, failure rollback, and reentrancy guards) for both built-in and custom widget states, while `Roller` and `NumberFlow` live in dedicated translation units with their `KitStateStore` wrappers for link-time stripping.
+* Widgets and state (`roller.h`, `number_flow.h`, `state_store.h`). See the [built-in widgets](api/kit.md#3-built-in-widgets). `KitStateStore` uses `KitStateOps` type erasure with a `WidgetId`-sorted array (O(log N) binary search, order-preserving `PruneStale`, failure rollback, and reentrancy guards) for both built-in and custom widget states, while `Roller` and `NumberFlow` live in dedicated translation units with their `KitStateStore` wrappers for link-time stripping.
 * Replaceable default themes (`theme.h`, `style.h`): built-in neutral dark and light themes plus per-widget `StyleHooks` draw overrides, optional TTF typography, and nine-slice card backgrounds. See [`docs/L3_DEFAULT_THEME.md`](L3_DEFAULT_THEME.md) for default visual tokens and widget geometry.
 
 ## 4. Packaging and repository layout
@@ -150,6 +151,6 @@ mooncake-ui/
 ├── backends/                     # Display & simulation backends: m5gfx/, headless/, wasm/, gles/
 ├── docker/                       # Unified ESP-IDF + PlatformIO Docker environment
 ├── tools/                        # check_gates / emsdk / dev_shell / flash_host / pio_build / asset_baker
-├── examples/                     # Decoupled apps/ x platforms/ examples (common/ contract; desktop, web & board hosts)
+├── examples/                     # Apps, shared contract and platform hosts including the headless CLI
 └── tests/unit/                   # Zero-dependency C++ unit tests and Python tool tests
 ```

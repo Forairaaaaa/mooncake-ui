@@ -3,8 +3,8 @@
 Examples follow a decoupled `apps/` × `platforms/` layout:
 
 - `apps/` — platform-independent example apps with no board or bus code.
-- `platforms/` — independently buildable platform hosts. Each host declares the apps it supports, selects one via `-DMCUI_EXAMPLE_APP=<name>` (default: `l1_benchmark`), and documents its build and run steps in its own `README.md`.
-- `common/example_app.h` — host/app interface (`Init`, `Update`, `Render`, `OnInput`, `OnFrameComplete`, `NeedsRedraw`, `Shutdown`).
+- `platforms/` — independently buildable platform hosts. Choose an app with `-DMCUI_EXAMPLE_APP=<name>`. The default is `l1_benchmark` except on WASM, where `all` bundles every app and the workbench opens Cover Flow first.
+- `common/example_app.h` — host/app interface (`Init`, `Resize`, `Update`, `Render`, `OnInput`, `OnFrameComplete`, `NeedsRedraw`, `Shutdown`).
 
 ## Apps
 
@@ -19,13 +19,14 @@ Examples follow a decoupled `apps/` × `platforms/` layout:
 | `l3_settings` | L2 + L3 (`mcui::core`, `mcui::kit`) | Touch settings with inertial scrolling, sliders, themes, and a reset dialog on rectangular and round displays |
 | `l3_meters` | L3 (`mcui::kit`) | Five auto-cycling gauges with spring motion and rolling `NumberFlow` readings |
 
-For `l1_thinking_orb`, `l1_m3_chat`, `l1_dynamic_island`, `l3_settings`, and `l3_meters`, the build uses Python 3 with Pillow (or `uv` to supply Pillow) to
-bake fonts (and [Tabler Icons](https://github.com/tabler/tabler-icons) for `l3_settings`).
-Pass `-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` to use local or built-in font fallbacks and skip downloads.
+## Assets
 
-Cover Flow builds with Effects and Vector enabled. With `-DMCUI_EXAMPLE_FETCH_ASSETS=OFF`
-it uses procedural sleeves and local or built-in font fallbacks. To verify the flipped tracklist,
-run the headless host with `--width 480 --height 320 --strip-rows 16 --frames 180 --verify-pixels`.
+`-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` skips asset downloads. All apps except
+`l1_benchmark` and `l1_confetti` use Python 3. Offline, `l1_m3_chat` and
+`l1_dynamic_island` still need Pillow and suitable fonts (e.g. DejaVu Sans
+Regular and Bold). The other apps have built-in or generated fallbacks.
+
+Cover Flow requires Effects and Vector. See the [Tab5 build](platforms/m5stack_tab5_esp32p4/README.md#portrait-cover-flow).
 
 ## Platforms
 

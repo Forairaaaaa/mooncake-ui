@@ -13,7 +13,7 @@
 
 ### Five engineering principles
 
-1. Zero implicit heap on hot paths, explicit domain allocation for setup and convenience layers. Per-frame recording, `PrepareFrame`, strip replay, rasterization, and GIF playback perform zero implicit heap allocations. Across all 128 feature-flag combinations, `libmcui_render.a` and `libmcui_core.a` contain zero implicit heap allocation symbols (`malloc`, `calloc`, `realloc`, `free`, and `operator new` are all 0; compiler-emitted deleting destructors on virtual base classes may retain an uncalled `operator delete` reference). Initialization, asset loading, and managed convenience types (`FrameArena`, `OwnedSurface`, `OwnedPath`, `GifPlayer`) allocate by domain through an externally injected `IAllocator` (a header-only `StdHeapAllocator` is provided separately).
+1. Per-frame recording, `PrepareFrame`, strip replay, rasterization and GIF playback perform no implicit heap allocations. Initialization and managed resources use an explicit `IAllocator`. The [release gates](DEVELOPMENT.md#build-and-test) check both core archives for default heap allocation symbols.
 2. Stable IDs and value-hash diffing prevent pointer dereferencing and false redraws. `DrawIdGen` generates scope-stable integer hashes, and managed resources maintain automatic version counters. `DisplayList::TryPush` distinguishes `kFull` from `kDuplicateId`. `DrawCmdContentEquals` and `EqualPaint` compare value hashes (`paint_hash`, `alpha_mask_hash`, `text_hash`) and presence flags rather than dereferencing prior-frame descriptor pointers, so unchanged descriptors moved to a new address still return `RenderStatus::kIdle`.
 3. Minimal invariant comments. Following `AGENTS.md` §3.1, non-`examples/` code avoids redundant comments, TODOs, and commented-out code, allowing only 1-2 verifiable sentences beside non-obvious math conventions, lifetime boundaries, or hardware synchronization points.
 4. Physical stripping across 7 independent module flags and a permissive license allowlist. CMake, ESP-IDF `Kconfig`, and PlatformIO (`library.json` + `tools/pio_build.py`) physically exclude disabled optional modules with zero residual symbols. Every bundled third-party source file is audited in `third_party/THIRD_PARTY_LICENSES.md` and restricted to MIT, Apache-2.0, BSD, Zlib, or Public Domain.
@@ -48,13 +48,12 @@ Output = Geometry / Source  (Rect / RoundRect / Line / Arc / Text / TextLayout /
 +-----------------------------------------------------------------------------+
 |  DirtyTracker  -->  Compositor (returns RenderStatus + FrameStats)          |
 |    - kDirectBuffer   : Direct dirty-rect rendering to target buffer         |
-|    - kPartialStrip   : Dual-SRAM async DMA strips + tight narrow-rect pack  |
-|    - RenderToSurface : Explicit offscreen target (blocks read/write alias)  |
+|    - kPartialStrip   : Reuse one or two buffers for dirty tiles             |
 +--------------------------------------+--------------------------------------+
                                        | Pre-flight PrepareFrame + Z-order occlusion cull + replay
                                        v
 +-----------------------------------------------------------------------------+
-|  Core Rasterizer + 7 Independent Optional Modules (128 combos, 0 heap syms) |
+|  Core Rasterizer + 7 Independent Optional Modules                           |
 |  +------------------+ +------------------+ +----------------+ +-----------+ |
 |  | Core Fast 2D     | | MCUI_RENDER_     | | MCUI_RENDER_   | | 4 Codecs  | |
 |  | RGB565/Swapped   | | VECTOR           | | EFFECTS        | | QOI / PNG | |
@@ -96,8 +95,10 @@ Output = Geometry / Source  (Rect / RoundRect / Line / Arc / Text / TextLayout /
 * `DisplayList::TryPush` and O(1) open-addressing index: returns exact `PushStatus::kOk`, `kFull`, or `kDuplicateId`. Callers may attach a caller-supplied power-of-two `int32_t` index table strictly larger than `capacity` (or use `StaticDisplayList<N>`) for amortized O(1) `TryPush` and `FindIndexById` with zero heap allocation.
 * `DirtyTracker`: takes an O(N) steady-frame fast path when command index and ID match, and tracks per-`z_layer` `old_index` monotonicity in `AddChanges()` to skip `AddOrderChanges()` on pure head/middle/tail insertions or deletions (amortized O(N) when both lists are indexed). Standard primitives with a non-empty `dirty_hint` and local content changes may emit only `dirty_hint`. When `dirty_hint` is empty, the command is vector/TTF/post-process (`UsesCompleteBounds`), or `content_version`, `blend_mode`, `dither`, or `alpha_mask` changes, `DirtyTracker` forces full old-and-new bounding-box invalidation plus bidirectional filter propagation.
 * `Compositor` pre-flight validation and Ping-Pong swap: history table overflow (`curr.Count() > prev_.Capacity()`), vector or TTF scratch exhaustion during `PrepareFrame`, or Effects tile pre-flight failure all return `RenderStatus::kScratchExhausted` **before the first `BeginFrame` or `Present`** (zero hardware calls and zero partial-frame corruption). `Compositor::RenderFrameSwap(DisplayList&)` swaps equal-capacity `prev_` and `curr` buffers (and optional history index tables) in O(1) and clears `curr` for the next frame, eliminating per-frame `memmove`.
+* `RenderToSurface` replays a list into a caller-provided surface without a backend or frame history.
 * Core rasterization fast paths and occlusion culling:
-  * `Covers()` activates only when a command is opaque, uses `kSrcOver` or `kSrc`, has no active `Alpha8` mask, and fully covers the dirty rect. `kPartialStrip` packs narrow dirty rects tightly so backends can issue a single `pushImageDMA` synchronized on the underlying buffer base address; in `kDirectBuffer`, `M5GfxBackend` also supports optional single/dual DMA staging buffers (`dma_staging_pixels` / `dma_staging_pixels_alt`) to pack strided narrow dirty rects into async DMA bursts.
+  * `Covers()` activates only when a command is opaque, uses `kSrcOver` or `kSrc`, has no active `Alpha8` mask, and fully covers the dirty rect.
+  * For tightly packed strip buffers, `kPartialStrip` draws narrow tiles at the buffer base with a stride of `tile.width × bytes_per_pixel`. The regular tile path preserves a padded surface's stride. In `kDirectBuffer`, `M5GfxBackend` can use one or two DMA staging buffers (`dma_staging_pixels` / `dma_staging_pixels_alt`) for strided narrow rectangles.
   * `DrawArc` computes inner and outer ring intervals per scanline to skip zero-coverage spans. Opaque, unstroked RGB565 and RGB565Swapped `DrawRoundRect` fills interior solid spans in bulk using a conservative coverage margin while keeping the exact SDF formula at edges, matching full-pixel SDF output bit-for-bit. Across compilers, results can still differ by 1 LSB per channel at SDF edges: GCC (including the xtensa and riscv ESP-IDF toolchains) contracts `a*b+c` into FMA by default and Clang does not, so do not expect pixel hashes to match between targets built with different floating-point contraction.
   * Transformed blits and alpha masks (`BlitSurface`, `BlitTransform`, `BlitNineSlice`, `AlphaMaskTransform`) route through `DrawTranslatedSurface` whenever `IsIntegerTranslation(transform)` holds, bypassing inverse-matrix resampling (useful for 1:1 cached corner quadrants such as continuous-corner / squircle caps). Axis-aligned positive-scale 16-bit RGB565 blits (`kRgb565` / `kRgb565Swapped` source and target, `opacity == 255`, `EdgeMode::kClamp`, `kSrcOver` / `kSrc`, no active `AlphaMaskDesc` or dithering) hit the fixed-point `DrawAxisAlignedRgb565Surface` fast path; scaled `kAlpha8` masks, translucent scaled blits, and rotated/skewed transforms use the general float inverse-matrix resampler `DrawTransformedSurface`.
 * Strip row masks. `IMaskSpanProvider` lets the rasterizer skip physically invisible regions such as circular-panel corners. Pixels outside `RowSpan(y)` have undefined contents in reused `kPartialStrip` buffers. `M5GfxBackend` presents the entire rectangular tile and submits a tightly packed tile in one DMA transfer when DMA is enabled and supported. For software clipping on a rectangular panel, use an [`Alpha8` mask](#34-general-purpose-alpha8-mask-transform-stack-nine-slice-and-text-layout) or clip each row to its span in a custom `IDisplayBackend::Present()`.
@@ -129,7 +130,7 @@ Output = Geometry / Source  (Rect / RoundRect / Line / Arc / Text / TextLayout /
 * Fine-grained delegation via `IBlitFillAccelerator` (`SoftwareRasterizer::SetAccelerator`): callers can attach an optional `IBlitFillAccelerator*` (default `nullptr`, zero overhead) instead of subclassing `IRasterizer`. When no row mask, `Alpha8` mask, or dithering is active and the clipped rectangle fits without `int16_t` truncation, `SoftwareRasterizer` delegates `FillRectRaw`, `kFillRect`, the opaque interior solid block of `kRoundRect` (after CPU draws the mutually exclusive corners and borders), equivalent non-overlapping `kBlit`, and `kBlitSurface` (including `BlitNineSlice` patches) via `TryFillRect` / `TryBlitSurface`. Returning `false` falls back cleanly to software; `SoftwareRasterizer` automatically calls `accelerator->FinishSurface(target)` before any CPU write to `target` and forwards `SoftwareRasterizer::FinishSurface(target)`.
 * Five-tuple view matching and three-party cache/ownership split: view equivalence compares `(BytesData(), width, height, EffectiveStrideBytes(), format)`. Idle views may complete in O(1) as a no-op; overlapping views must flush prior work before conflicting access, and required D-Cache invalidation must never be skipped.
   * Rasterizer owns source and old-destination visibility before launching 2D DMA, prevents stale dirty cache-line writeback on overwrite-only targets, and completes hardware wait plus D-Cache invalidate in `FinishSurface`.
-  * Display backend owns display-DMA visibility and strip ownership return in `Present` and `WaitSurfaceReady`.
+  * `Present` makes completed pixels visible to display DMA. Before reusing a strip, `WaitSurfaceReady` waits for any transfer still reading it.
   * Caller owns exclusive writable access to the entry surface (`clear=false` requires prior pixel data to be CPU-readable).
 * External decorator rules and strong postcondition: decorators must enqueue commands by value in fixed-capacity storage (never storing `&cmd`, because clear paths pass stack-temporary `DrawCmd` objects), forward `PrepareFrame`, call `FinishSurface` on the same `target` before falling back to `SoftwareRasterizer` to preserve strict draw order, and never round DMA or cache operations blindly up to cache-line multiples on derived `SubSurface` views or Effects dual-plane buffers. `CustomPixelPass` bypasses `IRasterizer::Draw`; callbacks that invoke hardware must synchronize before returning. Normal return from `void FinishSurface` guarantees a strong postcondition: pixels are accurate, CPU-readable, and hardware access has finished; unrecoverable partial-write failures must never pass silently to `Present`.
 
@@ -157,9 +158,9 @@ interpolation at rounded corners. The GLES renderer handles the same command usi
 and Dual-Kawase passes. Positive-radius output varies with the kernel. See the
 [Effects API](api/render-extensions.md) and [backend API](api/backends.md).
 
-## 5. Multi-ecosystem stripping, ABI, and hardware benchmarks
+## 5. Build-time feature selection and ABI
 
-* Three-ecosystem stripping: CMake (`MCUI_RENDER_*`), ESP-IDF (`CONFIG_MCUI_RENDER_*`), and PlatformIO (`library.json` excludes all 7 module sources by default while `tools/pio_build.py` appends sources, include paths, and `Z_SOLO` + `Z_PREFIX` from `CPPDEFINES`) isolate all 7 flags physically. All **128/128 flag combinations** build with zero disabled symbols and zero implicit heap symbols.
+* CMake (`MCUI_RENDER_*`) and ESP-IDF (`CONFIG_MCUI_RENDER_*`) compile only the selected extension sources. For PlatformIO, `library.json` excludes all seven extensions by default. `tools/pio_build.py` reads `CPPDEFINES`, adds the selected sources and include paths, and defines `Z_SOLO` and `Z_PREFIX` for PNG.
 * Header macro compatibility: public headers use `#if MCUI_RENDER_*`, supporting undefined macros, `-DMACRO`, `-DMACRO=1`, and PlatformIO `-DMACRO=0`.
 
 ### `sizeof(DrawCmd)` by platform
@@ -169,17 +170,3 @@ and Dual-Kawase passes. Positive-radius output varies with the kernel. See the
 | arm64 (64-bit) | 120 B | 168 B | 168 B |
 | wasm32 (32-bit) | 104 B | 144 B | 144 B |
 | ESP32 Xtensa (32-bit) | 104 B | 144 B | 144 B |
-
-### Measured hardware footprint and performance
-
-* **ESP-IDF 5.4 `esp32` (no PSRAM) footprint**: Flash (`.flash.text + .flash.rodata`) is **153,308 B** with ALL OFF and **269,868 B** with ALL ON; static RAM (`.data + .bss`) stays at **10,820 B** across all configurations (**0 B** delta).
-* **M5Stack Core2 (ESP32 standard SPI panel, internal-SRAM dual strips)**:
-  * Base L3 settings UI: **48.3-50.4 FPS**, **1.3-2.8 ms** per frame.
-  * L3 settings UI + concurrent `72x24` GIF playback: **43.4-43.7 FPS**, **3.76 ms** median frame time, **214 KiB** free internal RAM.
-  * 160 MHz `96x96` offscreen `ConicGradient` (with `atan2f`) delta vs solid fill: **+4.79 ms/frame**.
-* **M5Stack Tab5 (ESP32-P4 360 MHz, 1280x720 MIPI-DSI, zero-fork PPA decorator in `examples/tab5_ppa_benchmark/`)**:
-  * `fill_heavy` (`strict_exact`, bit-exact): full frame **4.19x** (55.6 -> 13.3 ms), dirty rect **4.12x** (18.4 -> 4.5 ms, **67.5 FPS**).
-  * `srm_transform` orthogonal rotation (`strict_exact`, bit-exact): full frame **7.44x** (68.4 -> 9.2 ms), dirty rect **9.10x** (38.6 -> 4.2 ms, **133.7 FPS**).
-  * `blit_blend` (`experimental_approx`, max 1/1/1 LSB): full frame **4.85x** (120.7 -> 24.9 ms), dirty rect **7.70x** (74.9 -> 9.7 ms, **50.2 FPS**).
-  * `srm_transform` bilinear scaling (`experimental_approx`, max 1/1/1 LSB): full frame **78.68x** (1,044.2 -> 13.3 ms), dirty rect **100.98x** (1,018.1 -> 10.1 ms, **54.3 FPS**).
-  * `mixed_ui_effects` dirty-rect bypass (`strict_exact`, bit-exact): **338.9 FPS**, **19.5 MB** free PSRAM, **545 KB** free internal SRAM.

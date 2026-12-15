@@ -45,6 +45,6 @@ Disabled modules are physically excluded from compilation with zero residual sym
 ## 3. Related Architecture Docs
 
 * [Architecture Overview](../ARCHITECTURE.md) — Layered dependency rules, layer selection, and repository layout
-* [L1 Render Engine Reference](../L1_ARCHITECTURE.md) — 6D orthogonal pipeline, HW 2D sync hook, and hardware benchmarks
+* [L1 Render Engine Reference](../L1_ARCHITECTURE.md) — Rendering pipeline, hardware acceleration and buffer ownership
 * [L3 Default Theme Guide](../L3_DEFAULT_THEME.md) — Default visual tokens and widget geometry for `mcui::kit`
 * [Development & Simulation Guide](../DEVELOPMENT.md) — Headless CLI, WASM workbench, Docker, and flashing workflows
