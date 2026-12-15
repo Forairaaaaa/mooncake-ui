@@ -1,6 +1,7 @@
 # M5GFX / LovyanGFX Adapter (`M5GfxBackend`)
 
-Use this guide for rapid bring-up on LovyanGFX or M5GFX displays via the built-in header-only adapter `#include "backends/m5gfx/m5gfx_backend.h"`.
+For LovyanGFX or M5GFX displays, put `backends/m5gfx` on the include path and use
+`#include "m5gfx_backend.h"`. The ESP-IDF component already exports this path.
 
 > See [../api/backends.md](../api/backends.md) for the exact `M5GfxBackend` and `M5GfxBackendConfig` signatures.
 

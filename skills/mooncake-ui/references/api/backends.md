@@ -6,7 +6,9 @@
 
 ## 1. M5GFX / LovyanGFX Adapter (`M5GfxBackend`)
 
-**Header**: `#include "backends/m5gfx/m5gfx_backend.h"` (header-only, C++20 Concepts)
+Include `"m5gfx_backend.h"` with `backends/m5gfx` on the include path. The ESP-IDF
+component exports this directory. For native CMake, add it to the consuming target
+alongside the device library. The adapter is header-only and uses C++20 concepts.
 
 ```cpp
 struct M5GfxBackendConfig {
@@ -50,7 +52,8 @@ class M5GfxBackend : public render::IDisplayBackend {
 
 ## 2. Zero-Dependency Headless Backend (`HeadlessBackend`)
 
-**Header**: `#include "backends/headless/headless_backend.h"`
+Link `mcui_headless` and use `#include "headless_backend.h"`. When including MooncakeUI via
+`add_subdirectory`, set `MCUI_BUILD_HEADLESS=ON` before adding the library.
 
 Used for native host unit tests, pixel-exact regression comparisons, dirty-rect overlays, and JSON diagnostics.
 
@@ -87,7 +90,8 @@ before `"dirty_rects"`.
 
 ## 3. Browser WASM Workbench Backend (`WasmBackend` & `ChannelBus`)
 
-**Header**: `#include "backends/wasm/wasm_backend.h"`
+Link `mcui_wasm` and use `#include "wasm_backend.h"`. When including MooncakeUI via
+`add_subdirectory`, set `MCUI_BUILD_WASM=ON` before adding the library.
 
 Converts rendered frames into an RGBA8888 buffer for browser Canvas display and provides a bounded, zero-heap bidirectional `ChannelBus` for host/UI messaging.
 

@@ -37,7 +37,7 @@ MooncakeUI does not dictate your app loop, routing, or state management.
   4. Record frame: DisplayList::Clear() -> Canvas / PageBuilder
   5. Submit: Compositor::RenderFrame(list)
   6. Reset FrameArena
-  7. If !HasActiveAnimations() and no pending input -> sleep / wait for event
+  7. Wait for input, a model change or the next scheduled update when all motion settles
 ```
 
 ### Choosing a Host Pattern
@@ -50,25 +50,49 @@ MooncakeUI does not dictate your app loop, routing, or state management.
   - **ViewModel** holds zero-heap `mcui::core::Observable<T>` properties.
   - **View** binds controls directly via `Binding<T>::FromObservable(vm.target_temp)` and attaches `ObserverNode` only for side effects.
 
-### Mandatory Concurrency Boundary
+### Keep slow work outside frame recording
 
-**Never poll slow I2C/SPI peripherals, flash filesystems, or network sockets synchronously inside the UI render loop.** Offload touch controllers, encoders, IMUs, audio DSP, and storage I/O to dedicated tasks or DMA interrupts and pass timestamped atomic snapshots or bounded queues to the UI thread. On dual-core MCUs (e.g. ESP32-S3), pin the peripheral polling task to the **other** CPU core from the UI task, expire stale touch samples (e.g. older than ~50 ms), and keep a synchronous fallback only if task creation fails.
+Use the host's existing event loop, tasks or DMA to keep blocking peripheral, network and
+storage operations off the render path. Coalesce sensor values when only the latest sample
+matters. Preserve pointer transitions and their timestamps. Choose task affinity and queue
+limits from measured latency and the board's scheduling constraints.
 
-### Input Coalescing, Stack-Scope Hygiene, Idle-Skip & Screen-Off Wake Discipline
+### Input, state and frame lifetime
 
-- **Coalesce input backlogs without dropping gesture paths**: When multiple pointer samples arrive during a slow frame, feed every queued sample in order into `GestureRecognizer` / `PageBuilder` logic (preserving intermediate points so drags are not lost), but compose and `Present()` **once** at the end of the batch rather than rendering stale intermediate frames.
-- **Clear `next_hits` before every page rebuild**: Always call `next_hits.Clear()` before recording a frame (especially inside scrolled lists or modal menus) so stale pre-scroll hit regions cannot continue receiving taps.
-- **End `PageBuilder` scope before `Compositor::RenderFrame()`**: On MCUs with tight FreeRTOS task stacks (8–10 KiB), wrap `PageBuilder` recording in an inner `{ ... }` block so its stack frame is reclaimed before `Compositor::RenderFrame()` / `DirtyTracker::Compute()` runs. If you enable opt-in duplicate-ID diagnostics (`PageContext::seen_id_buffer`), keep that buffer in static/member storage (reusable across sequential builders) rather than on the UI task stack.
-- **Skip idle frame building**: When no input arrived, no model snapshot changed, and `!HasActiveAnimations()`, skip `DisplayList` recording and `RenderFrame()` altogether.
-- **Guard screen-off wake gestures**: During sleep/screen-off states, halt UI presents and cut backlight/amp power while keeping touch/key polling active; consume the **entire** first wake gesture inside the protection state machine so releasing a wake tap never clicks an underlying control.
+- Preserve gesture order during slow frames. Process pending samples before submitting the
+  latest scene. One frame can issue several `Present()` calls for different rectangles or strips.
+- For L3, hit-test against the previous registry. Clear the next registry once before rebuilding
+  the page and its overlays. Swap registries after the complete build.
+- Read `PageBuilder::Diagnostics()` before leaving builder scope. On a tight task stack, keep
+  large buffers in host-owned storage and measure peak stack use on the target.
+- Before sleeping, check both state stores when present, transitions, app motion, timers,
+  model changes and pending invalidations. Schedule long-press ticks even while a held pointer
+  is stationary. Submit the final settled pose.
+- If a press only wakes the display, consume the corresponding release too.
 
-### Single-Source Multi-Target Layout (Firmware + Headless + WASM)
+### Sharing views between firmware and simulation
 
-Keep all platform-independent UI views, state machines, and assets in one shared directory (e.g. `main/ui/`) compiled identically across MCU firmware and host simulators:
+Keep view code, state and assets shared. The firmware host owns panel setup, I/O and timing.
+A desktop test can call the same view with recorded inputs and a `HeadlessBackend`.
 
-- **MCU firmware**: Integrate `mooncake-ui` as an ESP-IDF component (`idf_component.yml` / `components/mooncake-ui`) or PlatformIO library, keeping board HAL, DMA/DSI buffers, and audio/I2C drivers outside the shared UI library.
-- **Host Headless & WASM simulator (`simu/CMakeLists.txt`)**: Pull in `mooncake-ui` via `add_subdirectory(<path-to-mooncake-ui> mooncake-ui EXCLUDE_FROM_ALL)` and link the shared UI static library against `mcui::kit` (or `mcui::core` / `mcui::render`) plus `mcui_headless` (native CTest) or `mcui_wasm` (Emscripten).
-- **Subproject CMake gotchas**: When `mooncake-ui` is included as a subproject (`PROJECT_IS_TOP_LEVEL` is `FALSE`), `MCUI_BUILD_HEADLESS` and `MCUI_BUILD_WASM` default to `OFF`—explicitly `set(MCUI_BUILD_HEADLESS ON)` for native builds or `set(MCUI_BUILD_WASM ON)` under `if(EMSCRIPTEN)`, enable only the needed `MCUI_RENDER_*` flags, and preload large runtime TTF assets in WASM via `"SHELL:--preload-file <font>@/<name>.ttf"`.
+In a CMake subproject both simulator backends default off. Set the needed options **before**
+`add_subdirectory`. This example assumes a render-only test with a local library checkout.
+Adapt the path and sources to the consuming project.
+
+```cmake
+cmake_minimum_required(VERSION 3.21)
+project(ui_check LANGUAGES CXX)
+set(MCUI_ENABLE_CORE OFF)
+set(MCUI_BUILD_HEADLESS ON)
+add_subdirectory(vendor/mooncake-ui mooncake-ui EXCLUDE_FROM_ALL)
+add_executable(ui_check main.cc)
+target_link_libraries(ui_check PRIVATE mcui::render mcui_headless)
+```
+
+The backend target exports `#include "headless_backend.h"`. For a shared view library,
+link it publicly to the highest layer it uses and link the host to the view and backend.
+Keep core enabled for `mcui::core` and both layers enabled for `mcui::kit`. For a browser
+host set `MCUI_BUILD_WASM` and link `mcui_wasm`. See [simulation checks](simulator-and-hil-testing.md).
 
 ## 3. Third-Party Libraries & License Hygiene
 
@@ -87,4 +111,4 @@ MooncakeUI is **MIT License** and bundles only permissive kernels (`stb_truetype
 
 ### License Red Line
 
-Never statically link GPL, LGPL, or AGPL libraries into MIT-licensed firmware or MooncakeUI extensions. External host CLI tools (`esptool`, `idf.py`, `pio`, `docker`) run as separate processes and do not affect target firmware licensing.
+MooncakeUI requires permissive licenses for library code, backends and bundled dependencies. Keep external development tools separate. Check host dependencies and asset redistribution terms against the application’s own requirements.

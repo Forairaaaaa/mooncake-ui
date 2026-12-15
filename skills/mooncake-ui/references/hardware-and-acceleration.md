@@ -4,7 +4,7 @@ Start here whenever bringing up MooncakeUI on a new board, tuning display throug
 
 ## 1. Fast Path: Verified Board & Archetype Profiles
 
-Many embedded boards share the same MCU, display bus, RAM tier, and driver stack. Before designing a backend from scratch, check `hardware/boards/` for an exact or structurally similar board (same MCU family + bus class + driver stack), reuse its verified settings, and adjust only pins, resolution, and panel init.
+Many embedded boards share the same MCU, display bus, RAM tier, and driver stack. Before designing a backend from scratch, check `hardware/boards/` for an exact or structurally similar board (same MCU family + bus class + driver stack), then compare the actual panel, clock limits, memory layout and driver behavior. Treat values from a similar board as starting points and verify them on the target.
 
 | Board / Archetype | MCU & Display Bus | Driver Stack | Core Strategy | Reference Host | Recipe |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -32,7 +32,7 @@ These rules apply across all MCU and SBC targets regardless of bus type.
 
 ### Host Ownership Boundary
 
-Keep all board-specific pins, bus initialization, panel init commands, and tear-effect (TE) / VSYNC interrupts in the host project, exposed to MooncakeUI strictly through `mcui::render::IDisplayBackend`. Never fork `mooncake-ui` to embed board drivers.
+Keep board-specific display initialization, pins and synchronization in the host. CPU hosts implement `mcui::render::IDisplayBackend`. GPU hosts own the graphics context and present the output of `GlesRenderer::RenderDisplayList`.
 
 ### Partitioning MCU Memory Domains (`IAllocator`)
 

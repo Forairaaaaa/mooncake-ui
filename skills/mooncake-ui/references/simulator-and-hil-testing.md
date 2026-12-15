@@ -1,35 +1,80 @@
-# Host Simulation & Hardware-in-the-Loop (HIL) Testing
+# Host simulation and hardware verification
 
-Validate layout, dirty-rect correctness, and visual polish on the host before flashing hardware. Run a tight two-stage loop: **Host Simulation (seconds) -> Deterministic On-Device Profiling (minutes)**.
+Choose the check that exercises the code you changed. Run the commands below from a
+MooncakeUI source checkout. In an application repository, use its own simulator or link
+the same UI sources into a host test as described in [host integration](architecture-and-layering.md).
 
-## 1. Zero-Dependency Headless Verification (Host)
-
-Build and run native tests on macOS/Linux with no MCU toolchain required:
+## 1. Library tests
 
 ```sh
 cmake --preset headless
-cmake --build --preset headless
+cmake --build --preset headless --parallel
 ctest --preset headless --output-on-failure
 ```
 
-### Mandatory Headless Checks Before Flashing
+Use `headless-all` in all three commands to include all seven rendering extensions.
+Both presets enable core and kit. For a reduced build, use a separate build directory and
+the [layer flags](api/index.md). CTest runs the library tests. It does not build the example CLI.
 
-1. **Incremental vs full-frame pixel equivalence**: Replay scripted input sequences through `Compositor` in your target `RenderMode` and `PixelFormat` (including `kRgb565Swapped` if your hardware uses SPI/QSPI), asserting that every incremental frame matches a forced `InvalidateAll()` full-frame render bit-for-bit.
-2. **Idle zero-commit verification**: After all animations settle (`!HasActiveAnimations()`), step additional frames and assert `stats.status == RenderStatus::kIdle` with zero additional `Present()` calls.
-3. **Visual & dirty-rect inspection**: Export diagnostics from `HeadlessBackend`:
-   - `backend.SavePng("frame.png")` for visual review and external design critique.
-   - `backend.SaveDirtyOverlayPng("dirty.png")` to verify only genuinely modified regions repaint.
-   - `backend.ExportStatsJson(stats)` to audit `dirty_rect_count`, `dirty_pixels`, `replayed_pixels`, and `culled_cmds`.
-4. **Feature-flag build hygiene**: Verify clean zero-warning compilation under the exact subset of L1 optional flags (`VECTOR`, `EFFECTS`, `TTF`, `CODEC_*`) enabled by your product.
+## 2. Capture a repository example
 
-## 2. Standalone Host Simulators & Benchmarks (`examples/platforms/`)
+This self-contained benchmark exercises CPU rendering without downloaded assets.
 
-The repository ships decoupled `examples/apps/ × examples/platforms/` hosts you can reuse directly as simulation, pixel-verification, and benchmark harnesses:
+```sh
+cmake -S examples/platforms/headless -B build/skill-bench -DMCUI_EXAMPLE_APP=l1_benchmark
+cmake --build build/skill-bench --target mcui_example_headless --parallel 8
+build/skill-bench/mcui_example_headless --width 320 --height 240 --frames 670 \
+  --strip-rows 16 --verify-pixels --save-png build/skill-bench/frame.png \
+  --save-dirty-png build/skill-bench/dirty.png --json build/skill-bench/report.json
+cat build/skill-bench/report.json
+```
 
-- **Headless CLI host + pixel gate (`examples/platforms/headless/`)**: Zero external dependencies; runs `IExampleApp` apps (including `l1_benchmark`) with `--verify-pixels` (bit-exact incremental vs forced-full `RenderToSurface` check on every frame), `--save-png`, and `--json`, plus `mcui_l1_microbench` for `N = 16..1024` `DisplayList` Record / O(1) Swap / `DirtyTracker` Diff scaling.
-- **Desktop SDL2 & GPU hosts (`examples/platforms/sdl/`, `examples/platforms/sdl_gles/`, `examples/platforms/linux_drm_gles/`)**: `sdl/` provides a CPU desktop window with `--width`/`--height` overrides; `sdl_gles/` (OpenGL 3.3 Core) and `linux_drm_gles/` (Linux DRM/KMS + GBM + EGL + GLES 3.0) replay the same `DisplayList` directly on GPU with offscreen capture and Effects pixel self-tests.
-- **Browser WebAssembly workbench (`examples/platforms/wasm/`)**: Built with `emcmake` (`./tools/setup_emsdk.sh` + `source .tools/emsdk/emsdk_env.sh` if Emscripten is not installed globally) and served via `python3 -m http.server --directory build/examples/wasm 8000` (see `examples/platforms/wasm/README.md`). Defaults to `MCUI_EXAMPLE_APP=all` with a sidebar switcher, draggable viewport dimensions and corner radius, and live WebGL 2.0 GPU (`GlesRenderer`) / CPU (`WasmBackend`) toggling.
-- **Emscripten 4+ ES module (`-sMODULARIZE=1 -sEXPORT_ES6=1`)**: Explicitly export `HEAPU8` (`-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8`) when JS reads `WasmBackend` RGBA pixels directly, and re-read `module.HEAPU8` on every frame draw if `-sALLOW_MEMORY_GROWTH=1` is enabled (cached typed-array views detach when WASM memory grows).
+- Check the exit code, `status`, `pixel_verify_enabled`, `frames_executed` and `pixel_mismatches`.
+  Zero mismatches is meaningful only when verification ran and the intended scene rendered.
+- The PNG shows the final image. The overlay shows the last presentation, even after idle ticks. The JSON
+  totals cover the entire run. Use different `--frames` values and output paths to sample motion.
+- Omit `--strip-rows` for direct mode. Add `--round` for an elliptical mask and `--swapped`
+  for swapped RGB565 when those match the target.
+- To inspect another supported example, change `MCUI_EXAMPLE_APP` at configure time and rebuild.
+  Use a separate directory per app. For examples with optional downloads,
+  `-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` uses fallback assets. Verify final typography and artwork
+  with the intended assets.
+
+## 3. Verify application frames
+
+For a CMake subproject, enable `MCUI_BUILD_HEADLESS` before `add_subdirectory` and link
+`mcui_headless` as in the [host example](architecture-and-layering.md). Keep the compositor
+and its history alive across frames. Run the actual view with fixed inputs, timestamps and
+seeds. Cover movement across strip boundaries, removal, interruption and settling as relevant.
+
+1. Record once. Before `RenderFrameSwap` consumes the list, replay it with `RenderToSurface`
+   into an independent full-size reference surface. Match the clear color, format, mask and
+   enabled features. Check both render statuses. Compare visible pixels row by row against
+   `backend.Framebuffer()` after submission, accounting for reference stride.
+2. For an unchanged scene with valid history and no pending damage, expect `kIdle` and an
+   unchanged `PresentCallCount()`. A host that skips recording altogether has no new frame stats.
+3. Check the return values of `SavePng` and `SaveDirtyOverlayPng`. For per-frame diagnostics use
+   `backend.ExportStatsJson(stats, canvas.IgnoredTransformCount())`. Inspect command counts,
+   dirty area, replayed pixels and unexpected full redraws. Pixel parity alone cannot detect
+   a control omitted from both renders.
+
+### Interactive and GPU testing
+
+For the browser workbench, use the checkout's local SDK. Run `./tools/setup_emsdk.sh` if needed.
+The root `wasm` preset builds the library. The interactive host has a separate build.
+
+```sh
+source .tools/emsdk/emsdk_env.sh
+emcmake cmake -S examples/platforms/wasm -B build/examples/wasm -DCMAKE_BUILD_TYPE=Release
+cmake --build build/examples/wasm --parallel
+python3 -m http.server --bind 127.0.0.1 --directory build/examples/wasm 8000
+```
+
+Open `http://127.0.0.1:8000/`, choose the app, set the viewport and compare CPU and WebGL 2.
+Confirm the active renderer after fallback. For a custom JS host with memory growth, export
+`HEAPU8` and reacquire the view after growth. For native GPU checks, see the checkout's
+`examples/platforms/sdl_gles/` or `examples/platforms/linux_drm_gles/` and the
+[renderer contract](api/backends.md).
 
 ### Cross-Framework Migration Verification (e.g. LVGL -> MooncakeUI)
 
@@ -37,9 +82,9 @@ The repository ships decoupled `examples/apps/ × examples/platforms/` hosts you
 - **Audit side-by-side screenshots**: Export old and new frames at identical resolutions across light/dark themes and portrait/landscape orientations, checking actual rendered text pixel height, line spacing, container heights, and clipping boundaries.
 - **Isolate deterministic vs stochastic scenes**: Lock RNG seeds or separate randomized animation scenes from pixel-hash regression gates, and track `dirty_pixels` alongside pixel hashes to catch hidden over-invalidation regressions.
 
-## 3. Deterministic Hardware-in-the-Loop (HIL) Profiling
+## 4. Deterministic hardware profiling
 
-Manual touch or encoder gestures are non-repeatable and hide regressions. For reliable on-device benchmarking:
+Use host instrumentation for the timing fields below. The library’s `FrameStats` reports work counts and status. Only claim hardware performance from measurements on the target.
 
 1. **Inject deterministic input scripts**: Add an optional diagnostic mode that feeds a fixed timestamped sequence of `InputEvent`s (warm-up -> active interaction -> release/coast -> settled idle) into the real firmware UI.
 2. **Emit structured per-frame telemetry**: Log one compact CSV or JSON line per submitted frame over serial:
@@ -51,4 +96,4 @@ Manual touch or encoder gestures are non-repeatable and hide regressions. For re
    - Optional framebuffer/strip CRC (disable during timing runs or subtract measured CRC overhead)
 3. **Aggregate P50 and P95 by phase**: Parse logs on the host, separating active interaction, inertial coast, and settled idle phases, and excluding cross-phase boundary intervals.
 4. **Run same-binary A/B tests**: Compare candidate optimizations on the same board under identical compiler flags (`-O2`), bus clocks, and input scripts before keeping any complexity.
-5. **Live visual sign-off**: Pixel CRCs validate buffer contents, not scanout synchronization. Always verify tearing, flicker, hardware `offset_x/y` alignment, and screen handoffs visually on the real display.
+5. **Inspect the real display** for tearing, flicker, panel offsets and handoffs. Framebuffer checks cannot verify scanout timing.

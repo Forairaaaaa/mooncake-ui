@@ -10,7 +10,7 @@ Never diagnose from total FPS alone. Instrument every frame into three non-overl
 2. **`present_wait_us`**: Strip/tile submission (`Present()`), DMA slot waits (`WaitSurfaceReady()`), and TE/VSYNC waits.
 3. **`end_frame_us`**: End-of-frame DMA drain and bus release (`EndFrame()`).
 
-Also record per-frame **commit interval** (wall-clock time between consecutive presents), **`dirty_pixels`**, **`replayed_pixels`**, **present call count**, and **free internal SRAM / external PSRAM**.
+Also record per-frame **commit interval** (wall-clock time between consecutive frame commits, excluding intra-frame strip boundaries), **`dirty_pixels`**, **`replayed_pixels`**, **present call count**, and **free internal SRAM / external PSRAM**.
 
 ### Diagnostic Decision Tree
 
@@ -22,7 +22,7 @@ Trace where `Present()` sends a dirty strip. If the backend copies it into an in
 
 ## 2. Seven First-Principles Performance Rules
 
-1. **Confirm compiler optimization first**: Always compile `mooncake-ui` and hot view code with **`-O2`** (and Flash at full rated QIO speed when reading baked fonts/icons). Profiling under `-Og` distorts CPU raster time by 3-5x.
+1. **Confirm compiler optimization first**: Compare builds using the same production optimization settings, clock rates and asset placement. Check both the library and the application compile commands.
 2. **Audit the real display pipeline**: `RenderMode::kPartialStrip` only tells `Compositor` to render in strips; it does not automatically disable a panel driver's PSRAM framebuffer or enable async DMA. Verify the full pixel path from strip buffer to glass.
 3. **Align pixel formats end-to-end (never convert only one end)**: On big-endian RGB565 buses (SPI/QSPI), keep panel bus, strip target, and opaque static textures all in `PixelFormat::kRgb565Swapped`. Switching only the strip buffer while leaving opaque assets unswapped shifts byte-swapping into software blit inner loops and can make frame times *worse* than before—convert assets and render targets together.
 4. **Keep hot raster targets in fast internal SRAM**: External SPI/OPI PSRAM has high read-modify-write latency. Rasterizing strips in internal SRAM and DMA-copying out is typically far faster than rendering directly into PSRAM.
