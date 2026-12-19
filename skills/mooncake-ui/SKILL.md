@@ -1,6 +1,6 @@
 ---
 name: mooncake-ui
-description: Design, integrate, debug, and profile embedded C++20 UIs with MooncakeUI (mooncake-ui, mcui::render, mcui::core, mcui::kit). Use for MooncakeUI adoption decisions, custom graphics and controls, display backends, headless or WASM simulation, and rendering or input issues on MCUs and embedded Linux.
+description: Design, integrate, debug, and profile embedded C++20 UIs with MooncakeUI (mooncake-ui, mcui::render, mcui::core, mcui::kit). Use for MooncakeUI adoption decisions, custom graphics and controls, interruptible motion, display backends, headless or WASM simulation, and rendering or input issues on MCUs and embedded Linux.
 license: MIT
 ---
 
@@ -17,6 +17,7 @@ the viewport, input method, and most important value or action before choosing a
 | Assess adoption or migrate an existing UI | [Architecture and layering](references/architecture-and-layering.md). Identify a representative screen, integration work, and a measurable trial on the target. Preserve the host's routing and state model. |
 | Draw a gauge, waveform, or custom animation | Use L1 `mcui::render`. Check [drawing and composition](references/api/render-core.md), [memory and streams](references/api/render-memory.md), or [extensions](references/api/render-extensions.md) for vectors, 2.5D meshes, backdrop blur, TTF and codecs. |
 | Add touch, key or encoder navigation to custom visuals | Combine L1 with [L2 interaction](references/api/core.md) for gestures, focus, scrolling, bindings and transitions. |
+| Reverse a transition or tap a moving control | Use [interruptible motion](references/interruptible-motion.md) for spring retargeting, hit testing through deformation, preview lifetimes and input replay. |
 | Build settings, lists or dialogs on a fixed screen | Use [L3 controls](references/api/kit.md). Keep specialized regions in `CustomCanvas` or `CustomInteractive`. Compute complex responsive layouts in the host. |
 | Design or polish a screen | Use [visual and motion guidance](references/craft-and-anti-slop.md). Check the actual display shape, typography, focus and pressed states at target size. |
 | Configure a build or bring up a display | Check [build flags](references/api/index.md), [backend APIs](references/api/backends.md) and the matching [board or bus guide](references/hardware-and-acceleration.md). |
