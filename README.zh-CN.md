@@ -9,9 +9,9 @@ MooncakeUI 是面向嵌入式设备的 Agent-native C++20 图形引擎与 UI 工
 <p align="center">
   <a href="https://forairaaaaa.github.io/mooncake-ui/">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/05fe8501-6d3c-448f-955a-06f7c112e371">
-      <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/2e9eee73-212a-48e3-ad0c-f293d5e17125">
-      <img alt="MooncakeUI 交互示例预览" src="https://github.com/user-attachments/assets/2e9eee73-212a-48e3-ad0c-f293d5e17125" width="960">
+      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/2f34e9ba-2e72-47ca-a42b-39929f801437">
+      <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/9a3c4506-9989-4fd1-a725-6918f95ad1ab">
+      <img alt="MooncakeUI 交互示例预览" src="https://github.com/user-attachments/assets/9a3c4506-9989-4fd1-a725-6918f95ad1ab" width="960">
     </picture>
   </a>
 </p>
