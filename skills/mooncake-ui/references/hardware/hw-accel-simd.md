@@ -36,3 +36,11 @@ virtual void FinishSurface(const Surface& target) {}
 5. **Separate exact vs approximate verification**:
    - Verify solid fills, 1:1 blits, and orthogonal rotations as **bit-exact** (`0` mismatched pixels against `SoftwareRasterizer`).
    - Verify alpha blends, A8 tinting, and bilinear scaling with explicit per-channel LSB error bounds.
+
+## 3. Specializing a measured bottleneck
+
+When an animated element (such as a moving panel) repeatedly reads the same background and writes the same pixels several times, a host rasterizer can combine the background, shadow, and foreground in one strip pass. Keep the ordinary path available for comparison and fallback.
+
+- In `PrepareFrame`, check the complete composition you intend to replace. Validate source versions, ordering, clips, masks, and blend modes. A notification or cursor above the element invalidates a shortcut that assumes it is topmost—recheck on each prepared frame.
+- Skip underlying pixels only inside proven opaque coverage. Keep rounded edges, shadows, and gaps between adjacent or separating elements; remember that a strip can start halfway through an element.
+- Replay the same opening, reversal, and overlay sequence with the optimization on and off. Check output and fallback first. On hardware, compare frame times and bytes actually read or copied—identical dirty areas can have very different memory traffic.

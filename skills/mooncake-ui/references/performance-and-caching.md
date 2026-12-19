@@ -14,9 +14,10 @@ Also record per-frame **commit interval** (wall-clock time between consecutive f
 
 ### Diagnostic Decision Tree
 
-- **`present_wait_us + end_frame_us` dominates**: Your bottleneck is the display bus or intermediate framebuffer copying. Fix the backend (disable intermediate PSRAM FB, enable dual internal-SRAM DMA strips, align byte order, tune TE/strip height) before touching UI code.
+- **`present_wait_us + end_frame_us` dominates**: Separate bus transfer time from framebuffer copying and scanout waits. A command-mode panel may allow direct strip transfers; a video-mode panel needs a complete image for [scanout](hardware/rgb-dsi-video.md).
 - **`render_us` dominates with low `dirty_pixels`**: Individual draw commands are expensive (e.g. heavy bilinear transforms, large blur passes, unoptimized debug `-Og` builds, or direct rasterization into slow PSRAM).
 - **`render_us` dominates with high `dirty_pixels`**: Too much of the screen is invalidating every frame (missing stable `DrawId`s, unintended `InvalidateAll()`, overly aggressive dirty-rect merging, or full-screen animations).
+- **Expected damage with repeated overdraw**: When the dirty area is unavoidable but the same region is composited repeatedly, check whether a [specialized strip pass](hardware/hw-accel-simd.md#3-specializing-a-measured-bottleneck) can eliminate redundant reads and writes.
 
 Trace where `Present()` sends a dirty strip. If the backend copies it into an intermediate PSRAM framebuffer before transfer, check whether that buffer can be disabled in favor of direct asynchronous submission from two DMA-capable internal SRAM strips. Verify that `WaitSurfaceReady()` releases each strip only after DMA finishes. Compare copy and wait times, bytes transferred, and the largest free internal DMA block before and after the change.
 
@@ -44,6 +45,13 @@ Trace where `Present()` sends a dirty strip. If the backend copies it into an in
 ### Cache Invalidation Hygiene
 
 Key every cache on all inputs that affect its pixels: data value, dimensions, theme colors, scale/rotation, and target `PixelFormat`. When pixel-exact parity with live rendering matters (e.g. cached region overlapping a live transition), bake the offscreen surface aligned to the same screen coordinate grid.
+
+### Sharing large buffers across phases
+
+Draw a timeline of the last reader and next writer before sharing storage across modes. For example, a closing panel may still sample a snapshot while a camera or media pipeline starts, and a stopped producer may still have a frame on loan to the UI. Budget for that overlap, including any DMA in flight.
+
+- If phases rarely overlap, use a fixed pool of compatible surfaces and release each slot only after its last reader finishes. If all slots are busy, defer acquisition or fall back to a cheaper preview with an explicit budget.
+- Replay close → immediate reopen while holding the last frame. Verify that its pixels stay intact, stale callbacks cannot overwrite the new session's image, and slots become reusable after release. For display pages, also check [scanout ownership](hardware/rgb-dsi-video.md#2-double-buffered-scanout).
 
 ### Oversized Glyphs & Large Clock Digits (TTF Atlas Anti-Pattern)
 
