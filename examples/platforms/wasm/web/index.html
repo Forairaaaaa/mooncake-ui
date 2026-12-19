@@ -378,10 +378,14 @@
       --screen-w: 480px;
       --screen-h: 800px;
       --screen-r: 44px;
+      --ring-width: 1px;
+      --ring-color: var(--display-ring);
       --radius-grip: calc(20px + var(--screen-r) * 0.293);
       position: relative;
       width: var(--screen-w);
       height: var(--screen-h);
+      border-radius: var(--screen-r);
+      box-shadow: 0 0 0 var(--ring-width) var(--ring-color), 0 20px 60px var(--shadow);
       touch-action: none;
     }
 
@@ -395,12 +399,39 @@
       overflow: hidden;
       border-radius: var(--screen-r);
       background: var(--display-bg);
-      box-shadow: 0 0 0 1px var(--display-ring), 0 20px 60px var(--shadow);
-      transition: box-shadow 180ms ease, background-color 180ms ease;
+      transition: background-color 180ms ease;
     }
 
-    .display:has(canvas:focus-visible) {
-      box-shadow: 0 0 0 1.5px var(--handle), 0 20px 60px var(--shadow);
+    .frame:has(canvas:focus-visible) {
+      --ring-width: 1.5px;
+      --ring-color: var(--handle);
+    }
+
+    .frame.phone {
+      box-shadow: 0 20px 60px var(--shadow);
+    }
+
+    .phone-ring {
+      display: none;
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+      pointer-events: none;
+      fill: none;
+      stroke: var(--ring-color);
+      stroke-width: calc(2 * var(--ring-width));
+    }
+
+    .frame.phone .phone-ring {
+      display: block;
+    }
+
+    .frame.phone .display {
+      border-radius: 0;
+      background: transparent;
+      clip-path: url(#phone-outline);
     }
 
     .display canvas {
@@ -575,6 +606,23 @@
   <script type="module" src="./workbench.js"></script>
 </head>
 <body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <!-- App Opening's continuous corners at 402 × 874, r62. See l1_app_opening/NOTICE. -->
+      <path id="phone-shape" vector-effect="non-scaling-stroke" d="
+          M307.22 0 C334.51 0 348.16 0 362.85 4.64 378.88 10.48 391.52 23.12 397.36 39.15
+            402 53.84 402 67.49 402 94.78
+          V779.22 C402 806.51 402 820.16 397.36 834.85 391.52 850.88 378.88 863.52 362.85 869.36
+            348.16 874 334.51 874 307.22 874
+          H94.78 C67.49 874 53.84 874 39.15 869.36 23.12 863.52 10.48 850.88 4.64 834.85
+            0 820.16 0 806.51 0 779.22
+          V94.78 C0 67.49 0 53.84 4.64 39.15 10.48 23.12 23.12 10.48 39.15 4.64
+            53.84 0 67.49 0 94.78 0 Z"/>
+      <clipPath id="phone-outline" clipPathUnits="objectBoundingBox">
+        <use href="#phone-shape" transform="scale(.00248756219 .00114416476)"/>
+      </clipPath>
+    </defs>
+  </svg>
   <div class="app" id="app">
     <aside class="sidebar" id="sidebar" aria-label="Workbench controls">
       <div class="sb-head">
@@ -596,7 +644,7 @@
         <div>
           <div class="section-label">Viewport Presets</div>
           <div class="presets" id="presets">
-            <button class="preset-btn" type="button" data-preset="390,750,60"><span>Phone</span><span class="preset-meta">390×750 · r60</span></button>
+            <button class="preset-btn" type="button" data-preset="402,874,62" id="phone-preset"><span>Phone</span><span class="preset-meta">402×874 · r62</span></button>
             <button class="preset-btn" type="button" data-preset="360,360,180"><span>Watch</span><span class="preset-meta">360×360 · round</span></button>
             <button class="preset-btn" type="button" data-preset="480,320,18"><span>Landscape</span><span class="preset-meta">480×320 · r18</span></button>
             <button class="preset-btn" type="button" data-preset="320,240,12"><span>Compact</span><span class="preset-meta">320×240 · r12</span></button>
@@ -640,6 +688,9 @@
       </button>
 
       <main class="frame" id="frame" aria-label="Simulated embedded display">
+        <svg class="phone-ring" viewBox="0 0 402 874" preserveAspectRatio="none" aria-hidden="true">
+          <use href="#phone-shape"/>
+        </svg>
         <div class="display" id="display" data-renderer="cpu">
           <canvas id="canvas-gl" tabindex="0" aria-label="WebGL2 simulated display"></canvas>
           <canvas id="canvas-2d" tabindex="0" aria-label="CPU simulated display"></canvas>

@@ -33,9 +33,7 @@ constexpr Color kTrackRail = Color::FromHex(0x2c2c30);
 constexpr Color kTrackFill = Color::FromHex(0xb8b8be);
 constexpr Color kControlMuted = Color::FromHex(0x7e7e84);
 constexpr Color kPressHalo = Color::FromHex(0x2c2c32);
-constexpr Color kToggleLightBorder = Color::FromHex(0xd6d6da);
 constexpr Color kToggleLightInk = Color::FromHex(0x8a8a8e);
-constexpr Color kToggleDarkBorder = Color::FromHex(0x2e2e32);
 constexpr Color kToggleDarkInk = Color::FromHex(0x76767c);
 
 // Ground-truth logical dimensions measured from iPhone 17 Pro (402 pt wide, iOS 26.5).
@@ -96,7 +94,6 @@ enum Id : uint32_t {
   kIdPlay,
   kIdNext,
   kIdRoute,
-  kIdThemeBg,
   kIdThemeIcon,
 };
 
@@ -835,14 +832,9 @@ class App final : public IExampleApp {
     canvas.AlphaMask(id, origin, mask, ink);
   }
 
-  // Understated hairline outline button so it never competes visually with the Dynamic Island.
   void DrawThemeToggle(Canvas& canvas) const {
     const Rect rect = ThemeToggleRect();
-    const Color fill = Color::Lerp(kLightBackdrop, kDarkBackdrop, theme_t_);
-    const Color border = Color::Lerp(kToggleLightBorder, kToggleDarkBorder, theme_t_);
     const Color ink = Color::Lerp(kToggleLightInk, kToggleDarkInk, theme_t_);
-    canvas.RoundRect(kIdThemeBg, rect, static_cast<int16_t>(rect.height / 2), fill,
-                     std::max<int16_t>(1, Px(1.25f)), border);
     const Point center{static_cast<int16_t>(rect.x + rect.width / 2),
                        static_cast<int16_t>(rect.y + rect.height / 2)};
     DrawIcon(canvas, kIdThemeIcon, dark_mode_ ? Icon::kSun : Icon::kMoon, center, ink);

@@ -7,6 +7,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -33,6 +34,7 @@ namespace mcui::examples {
 IExampleApp& GetExampleApp_l1_dynamic_island();
 IExampleApp& GetExampleApp_l1_m3_chat();
 IExampleApp& GetExampleApp_l1_cover_flow();
+IExampleApp& GetExampleApp_l1_app_opening();
 IExampleApp& GetExampleApp_l3_settings();
 IExampleApp& GetExampleApp_l3_meters();
 IExampleApp& GetExampleApp_l1_thinking_orb();
@@ -62,12 +64,24 @@ struct AppEntry {
   IExampleApp& (*get_app)();
 };
 
+constexpr int16_t kPhoneWidth = 402;
+constexpr int16_t kPhoneHeight = 874;
+constexpr int16_t kPhoneRadius = 62;
+
+constexpr AppEntry PhoneEntry(const char* id, IExampleApp& (*get_app)()) {
+  const bool opening = std::string_view(id) == "l1_app_opening";
+  const char* title = opening ? "App Opening" : "Dynamic Island";
+  const char* subtitle =
+      opening ? "Tap an icon, tap again to close" : "Fluid music capsule & springs";
+  return {id, title, "L1", subtitle, kPhoneWidth, kPhoneHeight, kPhoneRadius, get_app};
+}
+
 #if MCUI_WASM_ALL_APPS
-constexpr std::array<AppEntry, 8> kApps{{
+constexpr std::array<AppEntry, 9> kApps{{
     {"l1_cover_flow", "Cover Flow", "L1", "2.5D perspective sleeves & Click Wheel", 480, 800, 44,
      &GetExampleApp_l1_cover_flow},
-    {"l1_dynamic_island", "Dynamic Island", "L1", "Fluid music capsule & springs", 390, 750, 60,
-     &GetExampleApp_l1_dynamic_island},
+    PhoneEntry("l1_app_opening", &GetExampleApp_l1_app_opening),
+    PhoneEntry("l1_dynamic_island", &GetExampleApp_l1_dynamic_island),
     {"l1_m3_chat", "M3 Expressive Chat", "L1", "Spring-morphed bubbles & themes", 410, 620, 12,
      &GetExampleApp_l1_m3_chat},
     {"l3_settings", "Settings", "L3", "Touch settings, sliders & dialogs", 360, 480, 24,
@@ -82,9 +96,12 @@ constexpr std::array<AppEntry, 8> kApps{{
      &GetExampleApp_l1_benchmark},
 }};
 #else
+constexpr std::string_view kSingleAppId = MCUI_WASM_SINGLE_APP_ID;
 constexpr std::array<AppEntry, 1> kApps{{
-    {MCUI_WASM_SINGLE_APP_ID, MCUI_WASM_SINGLE_APP_ID, "Demo", "Single example build", 480, 320,
-     20, &GetExampleApp},
+    kSingleAppId == "l1_app_opening" || kSingleAppId == "l1_dynamic_island"
+        ? PhoneEntry(MCUI_WASM_SINGLE_APP_ID, &GetExampleApp)
+        : AppEntry{MCUI_WASM_SINGLE_APP_ID, MCUI_WASM_SINGLE_APP_ID, "Demo", "Single example build",
+                   480, 320, 20, &GetExampleApp},
 }};
 #endif
 
@@ -632,7 +649,12 @@ class WasmHost {
         RenderStatus::kOk) {
       return false;
     }
-    backend_.emplace(caps_);
+    // Keep the layout mask, but let the browser clip both phone canvases after scaling.
+    DisplayCaps raster_caps = caps_;
+    if (width == kPhoneWidth && height == kPhoneHeight && mask_.Radius() == kPhoneRadius) {
+      raster_caps.mask = nullptr;
+    }
+    backend_.emplace(raster_caps);
     if (backend_->RgbaFramebuffer() == nullptr) {
       return false;
     }
