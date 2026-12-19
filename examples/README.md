@@ -12,6 +12,7 @@ Examples follow a decoupled `apps/` × `platforms/` layout:
 | :--- | :--- | :--- |
 | `l1_benchmark` | L1 (`mcui::render`) | 15 deterministic rasterization and dirty-region benchmarks with a timing and coverage report |
 | `l1_cover_flow` | L1 rendering with L2 input and motion | Perspective album sleeves, fading reflections, and a reversible flip to a tracklist (plus portrait Click Wheel mode on tall displays). Runs on `headless`, `sdl`, `sdl_gles`, `linux_drm_gles`, `wasm`, and `m5stack_tab5_esp32p4`. |
+| `l1_app_opening` | L1 mesh with L2 springs | Tap an icon to expand it into a full-screen card. Reverse mid-flight or tap another visible icon to switch. [Web only](platforms/wasm/README.md#app-opening). |
 | `l1_m3_chat` | L1 rendering with L2 input and motion | Material 3 Expressive three-speaker chat showcase with spring-morphed grouped bubbles/tails, inertial scrolling, and live floating theme switching. Runs on `headless`, `sdl`, `sdl_gles`, `wasm`, and `m5stack_tab5_esp32p4`. |
 | `l1_dynamic_island` | L1 rendering with L2 input | Music capsule with spring transitions, album-tinted waveform, and playback controls. Runs on `headless`, `sdl`, `sdl_gles`, `wasm`, and `m5stack_tab5_esp32p4`. |
 | `l1_confetti` | L1 (`mcui::render`) | Falling confetti with tumbling paper pieces (inspired by [canvas-confetti](https://github.com/catdad/canvas-confetti)); no input required |
@@ -22,7 +23,7 @@ Examples follow a decoupled `apps/` × `platforms/` layout:
 ## Assets
 
 `-DMCUI_EXAMPLE_FETCH_ASSETS=OFF` skips asset downloads. All apps except
-`l1_benchmark` and `l1_confetti` use Python 3. Offline, `l1_m3_chat` and
+`l1_benchmark`, `l1_confetti` and `l1_app_opening` use Python 3. Offline, `l1_m3_chat` and
 `l1_dynamic_island` still need Pillow and suitable fonts (e.g. DejaVu Sans
 Regular and Bold). The other apps have built-in or generated fallbacks.
 

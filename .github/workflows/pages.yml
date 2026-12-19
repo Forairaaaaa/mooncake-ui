@@ -66,13 +66,14 @@ jobs:
              build/examples/wasm/workbench.js \
              build/examples/wasm/mcui_example.js \
              build/examples/wasm/mcui_example.wasm \
+             examples/apps/l1_app_opening/NOTICE \
              dist/
           touch dist/.nojekyll
           "$EMSDK_NODE" --input-type=module -e '
             import createMcuiWasm from "./dist/mcui_example.js";
             const wasm = await createMcuiWasm();
             const apps = JSON.parse(wasm.UTF8ToString(wasm._mcui_app_info_json()));
-            if (apps.length !== 8) throw new Error(`Expected 8 apps, got ${apps.length}`);
+            if (apps.length !== 9) throw new Error(`Expected 9 apps, got ${apps.length}`);
             if (!wasm._mcui_init(apps[0].width, apps[0].height, apps[0].radius, 0, 0)) {
               throw new Error("WASM init failed");
             }

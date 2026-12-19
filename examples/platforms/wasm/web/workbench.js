@@ -18,6 +18,8 @@ const btnThemeLight = document.getElementById("btn-theme-light");
 const btnThemeDark = document.getElementById("btn-theme-dark");
 const presetsEl = document.getElementById("presets");
 const presetButtons = [...document.querySelectorAll("[data-preset]")];
+const [phoneWidth, phoneHeight, phoneRadius] =
+  document.getElementById("phone-preset").dataset.preset.split(",").map(Number);
 const toggleLock = document.getElementById("toggle-lock");
 const dirtyRow = document.getElementById("dirty-row");
 const toggleDirty = document.getElementById("toggle-dirty");
@@ -70,9 +72,17 @@ function maxCornerRadius(width, height) {
   return Math.floor(shortSide * ratio);
 }
 
-function fitToStage(shape) {
+function isPhoneSize({ width, height }) {
+  return width === phoneWidth && height === phoneHeight;
+}
+
+function previewScale({ width, height }) {
   const { maxW, maxH } = stageLimits();
-  const scale = Math.min(1, maxW / shape.width, maxH / shape.height);
+  return Math.min(1, maxW / width, maxH / height);
+}
+
+function fitToStage(shape) {
+  const scale = isPhoneSize(shape) ? 1 : previewScale(shape);
   const width = Math.max(minPixels, Math.round(shape.width * scale));
   const height = Math.max(minPixels, Math.round(shape.height * scale));
   const radius = clamp(Math.round(shape.radius * scale), 0, maxCornerRadius(width, height));
@@ -129,11 +139,17 @@ async function start() {
   let measuredFps = 0;
   let lastStatsUpdate = 0;
 
+  function fitPreview() {
+    const scale = previewScale(shape);
+    frame.style.setProperty("--screen-w", `${shape.width * scale}px`);
+    frame.style.setProperty("--screen-h", `${shape.height * scale}px`);
+    frame.style.setProperty("--screen-r", `${shape.radius * scale}px`);
+    frame.style.setProperty("--radius-grip", `${20 + cornerInset * shape.radius * scale}px`);
+    frame.classList.toggle("phone", isPhoneSize(shape) && shape.radius === phoneRadius);
+  }
+
   function applyCanvasSizes() {
-    frame.style.setProperty("--screen-w", `${shape.width}px`);
-    frame.style.setProperty("--screen-h", `${shape.height}px`);
-    frame.style.setProperty("--screen-r", `${shape.radius}px`);
-    frame.style.setProperty("--radius-grip", `${20 + cornerInset * shape.radius}px`);
+    fitPreview();
     for (const c of [canvasGl, canvas2d, canvasDirty]) {
       if (c.width !== shape.width || c.height !== shape.height) {
         c.width = shape.width;
@@ -149,6 +165,16 @@ async function start() {
     throw new Error("WASM host initialization failed.");
   }
   statusEl.textContent = "";
+
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const isAppOpening = () => apps[currentApp].id === "l1_app_opening";
+  function syncMotion() {
+    if (isAppOpening()) {
+      wasm._mcui_key(100, reducedMotion.matches ? 1 : 0);
+    }
+  }
+  syncMotion();
+  reducedMotion.addEventListener("change", syncMotion);
 
   function syncLockUi() {
     toggleLock.checked = viewportLocked;
@@ -218,6 +244,7 @@ async function start() {
       applyCanvasSizes();
     }
     wasm._mcui_select_app(index, shape.width, shape.height, shape.radius);
+    syncMotion();
     if (apps.length > 1) {
       history.replaceState(null, "", `#${meta.id}`);
     }
@@ -229,13 +256,10 @@ async function start() {
     if (viewportLocked && !force) {
       return;
     }
-    const { maxW, maxH } = stageLimits();
-    const w = clamp(Math.round(width), minPixels, maxW);
-    const h = clamp(Math.round(height), minPixels, maxH);
+    const w = clamp(Math.round(width), minPixels, maxWidth);
+    const h = clamp(Math.round(height), minPixels, maxHeight);
     const r = clamp(Math.round(radius), 0, maxCornerRadius(w, h));
-    if (w === shape.width && h === shape.height && r === shape.radius) {
-      return;
-    }
+    if (w === shape.width && h === shape.height && r === shape.radius) return;
     shape = { width: w, height: h, radius: r };
     applyCanvasSizes();
     wasm._mcui_resize(w, h, r);
@@ -319,6 +343,8 @@ async function start() {
 
   function resizedShape(origin, handle, dx, dy) {
     let { width, height, radius } = origin;
+    dx /= origin.scale ?? 1;
+    dy /= origin.scale ?? 1;
     if (handle === "r") {
       radius += (dx + dy) / (2 * cornerInset);
     } else {
@@ -339,6 +365,7 @@ async function start() {
       handle.dataset.dragging = "";
       drag = {
         ...shape,
+        scale: previewScale(shape),
         target: handle,
         pointer: e.pointerId,
         handle: handle.dataset.handle,
@@ -390,12 +417,19 @@ async function start() {
   display.addEventListener("pointermove", (e) => {
     if (canvasPointer === e.pointerId) sendPointer(1, e);
   });
+  function cancelCardPress() {
+    if (canvasPointer !== null && isAppOpening()) {
+      canvasPointer = null;
+      wasm._mcui_key(101, 1);
+    }
+  }
+  window.addEventListener("blur", cancelCardPress);
   for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) {
     display.addEventListener(ev, (e) => {
-      if (canvasPointer === e.pointerId) {
-        sendPointer(2, e);
-        canvasPointer = null;
-      }
+      if (canvasPointer !== e.pointerId) return;
+      if (ev !== "pointerup" && isAppOpening()) return cancelCardPress();
+      sendPointer(2, e);
+      canvasPointer = null;
     });
   }
   display.addEventListener("wheel", (e) => {
@@ -453,10 +487,11 @@ async function start() {
   }
 
   window.addEventListener("resize", () => {
-    if (viewportLocked) return;
+    if (viewportLocked || isPhoneSize(shape)) return;
     const fitted = fitToStage(shape);
     resize(fitted.width, fitted.height, fitted.radius);
   });
+  new ResizeObserver(fitPreview).observe(stage);
 
   renderSidebar();
   syncRendererUi();
