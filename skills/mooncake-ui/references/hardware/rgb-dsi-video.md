@@ -6,17 +6,17 @@ Use this guide for video-mode RGB or MIPI-DSI displays (typically higher resolut
 
 ## 1. Render targets
 
-Video scanout requires a full image. Render into a persistent surface (`kDirectBuffer`)
-or copy reusable strips (`kPartialStrip`) into scanout memory. Two strips can still
-feed a single scanout buffer, as on [Tab5](boards/m5stack-tab5-esp32p4.md).
+Video scanout requires a full image. Render into a persistent surface (`kDirectBuffer`) or copy reusable strips (`kPartialStrip`) into scanout memory. Two strips can still feed a single scanout buffer, as in the [Tab5 example host](boards/m5stack-tab5-esp32p4.md). Check how many pages the panel driver actually allocates.
 
 ## 2. Double-buffered scanout
 
-- Draw the first frame in full. After each flip, the back buffer lacks the previous frame's changes.
-- With a persistent surface, copy the union of previous and current damage. With strips, restore
-  previous damage from the front buffer before applying new strips, or redraw in full.
-- Finish writes before requesting a flip. Wait for the frame-boundary swap event before
-  reusing the old front buffer. DMA completion alone only confirms the copy.
+For two alternating pages, draw the first frame in full. After each flip, the back page is one update behind. Track damage from the last confirmed frame (`previous`) and this frame (`current`) in physical coordinates after rotation. Exclude repairs from damage history or the first full redraw will keep propagating forever.
+
+- With a separate persistent render surface, copy `previous ∪ current` from that surface.
+- With strips, either restore `previous` from the front page before drawing or save traffic by finishing the new writes first and repairing only `previous − current` from the front page. Subtract only pixels fully overwritten—a bounding box around disjoint writes can hide a gap that still needs repair. For a tile bitset, count only fully written tiles as covered.
+- Wait for DMA before reusing a strip and finish all page writes before requesting a flip. Advance history and reuse the old front page only after the panel confirms the swap. A timeout leaves ownership unresolved: keep pending buffers reserved until completion or driver reset, then force a full redraw if history is uncertain.
+
+Test a large update followed by two separated small updates, a full overwrite, and a stalled flip. Compare complete pages against a full redraw, and verify during a stall that neither page changes. See the [Tab5 UserDemo scanout tests](https://github.com/m5stack/M5Tab5-UserDemo/blob/5bff566f0166032a9c1c5a23644a7ae075028091/tests/platform/scanout.cpp).
 
 ## 3. External-RAM Bandwidth, Cache & Underrun Hygiene
 
