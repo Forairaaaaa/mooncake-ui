@@ -28,42 +28,27 @@ AI agents can consult the [architecture guide](docs/ARCHITECTURE.md), [API refer
 
 ### Quick Overview
 
-Paste the prompt below into any AI agent that can read URLs to evaluate the library's design trade-offs, practical value, and boundaries.
+For an AI agent that can read web pages.
 
 ```text
-Read these three MooncakeUI documents (no need to crawl the rest of the repo):
+What kinds of embedded projects is MooncakeUI a good fit for?
+Use an example to explain which problems it solves and which decisions it leaves to the application.
 
-- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
-- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
-- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/skills/mooncake-ui/SKILL.md
-
-Explain MooncakeUI in plain language in 3 short paragraphs (under 250 words):
-
-1. What is MooncakeUI, and why does it separate rendering, interaction, and widgets into three layers? Use a concrete scenario to explain how the layers combine—instead of reciting L1/L2/L3 like a spec sheet—and what that means for UI customization and rendering costs.
-2. What it gives you in rendering capability and backend scalability (from CPU/DMA MCUs to GPU/WebGL2 `DisplayList` replay and opt-in visual extensions), memory control, and the Agent-native workflow — and what trade-offs or integration work stay on your side.
-3. When it is worth adopting and when you should skip it.
-
-Stick strictly to what these docs support — no API lists, no marketing fluff, and no invented benchmarks.
+https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
 ```
 
-### Evaluate on Your Existing Project
+### Evaluate MooncakeUI for Your Project
 
-Paste the prompt below into a coding agent with access to your repository to assess MooncakeUI's integration value and adoption path under real engineering constraints.
+For a coding agent with access to your project.
 
 ```text
-Read these three MooncakeUI documents, then inspect the relevant parts of my project (hardware/MCU/GPU, display driver, memory limits, and current UI):
+Look at this project's code and hardware constraints. Is adopting MooncakeUI worth it compared with keeping the current approach? Why?
+If the decision depends on how it performs on the device, what's the simplest way to test that?
 
-- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
-- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
-- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/skills/mooncake-ui/SKILL.md
+Keep the review read-only.
 
-Tell me in plain language whether MooncakeUI is worth using here, in 3 short paragraphs (under 220 words):
-
-1. Start with your recommendation (adopt, try selectively, or pass) and the main reason.
-2. If it is worth trying, name 1–2 concrete parts to start with, which layer fits, and the smallest on-device test to verify the gain. If not, explain why and what to check in the current stack first.
-3. Call out the biggest hardware, memory, driver, or migration risk (or missing fact) that could change this decision.
-
-Skip any library recap, do not output migration code, and do not modify project files. Only look up specific API docs if needed, and do not guess APIs or performance numbers.
+https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
+https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/skills/mooncake-ui/SKILL.md
 ```
 
 ### Install the Agent Skill

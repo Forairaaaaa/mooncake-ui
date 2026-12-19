@@ -28,42 +28,27 @@ MooncakeUI 是面向嵌入式设备的 Agent-native C++20 图形引擎与 UI 工
 
 ### 快速了解 MooncakeUI
 
-将以下提示词交给任意支持网页读取的 AI Agent，快速提炼框架的设计取舍、实际价值与适用边界。
+适用于能读取网页的 AI Agent。
 
 ```text
-阅读以下三份 MooncakeUI 文档（不用遍历仓库其他文件）：
+MooncakeUI 适合什么样的嵌入式项目？
+举个例子，讲讲它解决了哪些问题，又把哪些决定留给了应用。
 
-- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
-- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
-- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/skills/mooncake-ui/SKILL.md
-
-用直白的话，分 3 个短自然段讲清 MooncakeUI（380 字以内）：
-
-1. MooncakeUI 是什么，为什么把绘制、交互和控件分成三层？用具体场景说明这三层怎么按需组合（不要按 L1/L2/L3 报菜名），以及这种设计对界面定制和渲染开销的影响。
-2. 它在渲染能力与后端扩展性（从 MCU 软渲/DMA 到 GPU/WebGL2 `DisplayList` 重放及按需视觉扩展）、内存控制和 Agent-native 工作流上真正带来了什么价值，又把哪些取舍和集成工作留给了应用侧。
-3. 什么项目值得用，什么情况直接劝退。
-
-严格基于这三份文档回答，不罗列 API，不写空泛宣传语，不编造性能数据。
+https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
 ```
 
 ### 结合现有项目进行技术选型
 
-将以下提示词交给能够访问当前项目仓库的编码 Agent，结合实际工程约束，评估 MooncakeUI 的集成价值与实施路径。
+适用于能读取当前项目代码的 AI Agent。
 
 ```text
-先阅读以下三份 MooncakeUI 文档，再查看我当前项目的硬件平台（MCU/SBC/GPU）、显示驱动、资源约束和现有 UI 实现：
+看看当前项目的代码和硬件约束。相比沿用现有方案，值得引入 MooncakeUI 吗？为什么？
+如果需要在实机上验证这个判断，最简单的办法是什么？
 
-- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
-- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/api/index.md
-- https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/skills/mooncake-ui/SKILL.md
+只做评估，不修改项目文件。
 
-用直白的话，分 3 个短自然段告诉我这个项目值不值得引入 MooncakeUI（350 字以内）：
-
-1. 开头直接给出结论（值得引入、局部试用或建议放弃）以及最核心的理由。
-2. 如果值得试，指出最值当的 1～2 个切入模块、对应层级，以及判断有没有收益的最小实机验证；如果不值得，说明原因并给出在现有方案里眼下最该先查什么。
-3. 点出最可能改变这个判断的硬件、内存、驱动或迁移风险（或当前缺失的关键信息）。
-
-不复述框架介绍，不输出完整迁移代码，不修改项目文件。具体 API 按需查阅，不强行推荐，不猜测 API 或性能数据。
+https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/docs/ARCHITECTURE.md
+https://raw.githubusercontent.com/Forairaaaaa/mooncake-ui/main/skills/mooncake-ui/SKILL.md
 ```
 
 ### 安装 Agent Skill
