@@ -1,6 +1,6 @@
 # mooncake-ui architecture overview
 
-`mooncake-ui` is an embedded C++20 graphics library (MIT License, `-fno-exceptions -fno-rtti`, zero OS dependencies) centered on a 2D compositing engine (`mcui::render`), with an optional headless interaction core (`mcui::core`) and a lightweight widget kit (`mcui::kit`). It targets color-display MCUs (ESP32, ESP32-S3, ESP32-P4, RP2350, STM32H7), Embedded Linux SBCs (such as Raspberry Pi), and host desktop or browser simulation. It is designed for agent-driven development: it leaves UI and motion largely open to the agent while staying lightweight and fast, and pairs well with external UI/UX design skills.
+`mooncake-ui` is an embedded C++20 graphics library (MIT License, `-fno-exceptions -fno-rtti`, zero OS dependencies) centered on a 2D compositing engine (`mcui::render`), with an optional headless interaction core (`mcui::core`) and a lightweight widget kit (`mcui::kit`). It targets color-display MCUs (ESP32, ESP32-S3, ESP32-P4, RP2350, STM32H7), Embedded Linux SBCs (such as Raspberry Pi), and host desktop or browser simulation.
 
 Related documentation:
 
@@ -14,6 +14,18 @@ Related documentation:
 ## 1. Core design: 2D engine with optional upper layers
 
 `mooncake-ui` provides a standalone renderer and two optional layers. The host owns the application architecture and event loop.
+
+### What belongs in the engine?
+
+When AI agents handle much of the implementation work, tailoring visuals and interactions to a single product becomes practical instead of relying on fixed, one-size-fits-all widgets. MooncakeUI therefore keeps product-specific look and behavior in the application, and puts only reusable building blocks in the engine.
+
+Take two very different interfaces: a panel that bends as it opens, and a rotary dial with tactile detents. Each application defines its own geometry, hit mapping, and peripheral triggers, while both reuse the same spring physics, dirty-tracked compositor, and drawing primitives. Underneath, the host remains in charge of hardware policy—where pixel buffers live and when a transfer buffer is safe to reuse.
+
+This draws a practical boundary for new capabilities:
+
+* **Application**: Product-specific visual design, motion curves, hit-test rules, and device side effects.
+* **Agent skill ([`SKILL.md`](../skills/mooncake-ui/SKILL.md))**: Reusable engineering patterns (such as interruptible motion, double-buffered scanout repair, or specialized strip passes) that adapt across projects without freezing an API.
+* **Engine public API**: General primitives with a contract that holds across designs, straightforward verification, and resource costs the host can still control.
 
 ### Layer roles
 
