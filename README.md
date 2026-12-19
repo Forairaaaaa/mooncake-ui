@@ -6,6 +6,11 @@ English | [中文](README.zh-CN.md)
 
 MooncakeUI is an Agent-native C++20 graphics engine and UI toolkit for embedded devices. Built around a lightweight 2D compositor with opt-in interaction and widget layers, it leaves how the interface looks, moves, and feels up to your application—while keeping memory layout, rendering paths, and display updates directly tunable for your hardware.
 
+<img width="960" height="240" alt="mooncake-ui-light" src="https://github.com/user-attachments/assets/9a3c4506-9989-4fd1-a725-6918f95ad1ab" />
+
+<img width="960" height="240" alt="mooncake-ui-dark" src="https://github.com/user-attachments/assets/2f34e9ba-2e72-47ca-a42b-39929f801437" />
+
+
 <p align="center">
   <a href="https://forairaaaaa.github.io/mooncake-ui/">
     <picture>
