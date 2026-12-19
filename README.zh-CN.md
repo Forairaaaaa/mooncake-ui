@@ -2,9 +2,9 @@
 
 # MooncakeUI
 
-面向嵌入式设备的 Agent-native C++20 图形引擎与 UI 开发工具集。
+**赋予嵌入式 UI 游戏引擎般的创作自由，同时精准掌控每一像素、每一字节、每一帧。**
 
-为配合 AI Agent 开发而设计：在保持轻量和渲染性能的同时，尽量给 Agent 留出界面与动效的自由度，适合搭配 [impeccable](https://github.com/pbakaus/impeccable) 等 UI/UX 设计 skill 使用。
+MooncakeUI 是面向嵌入式设备的 Agent-native C++20 图形引擎与 UI 工具集。它以轻量的 2D 合成引擎为核心，交互框架与控件库按需接入；界面的风格、动效与手感完全由应用定义，从内存分配、渲染管线到屏幕刷新也都能直接针对目标硬件调优。
 
 <p align="center">
   <a href="https://forairaaaaa.github.io/mooncake-ui/">
@@ -24,7 +24,7 @@
 
 ## Agent-native 开发体验
 
-从架构理解、技术选型到界面实现与仿真验证，MooncakeUI 提供面向 AI Agent 的文档与工程技能，让 Agent 更准确地理解框架能力，并参与完整的嵌入式 UI 开发流程。
+从技术选型到界面实现，AI Agent 可以按需查阅[架构说明](docs/ARCHITECTURE.md)、[API 参考](docs/api/index.md)和内置的 [`mooncake-ui` Skill](skills/mooncake-ui/SKILL.md)，并借助无头模拟器导出的截图、脏区标注与逐帧统计，验证画面效果、重绘范围与渲染工作量。
 
 ### 快速了解 MooncakeUI
 
@@ -39,7 +39,7 @@
 
 用直白的话，分 3 个短自然段讲清 MooncakeUI（380 字以内）：
 
-1. 它到底是什么、为什么这样设计（配合 Agent 做高自由度 UI，同时保持轻量与性能），三层之间怎么配合——讲清真实项目里怎么按需组合，不要按 L1/L2/L3 报菜名。
+1. MooncakeUI 是什么，为什么把绘制、交互和控件分成三层？用具体场景说明这三层怎么按需组合（不要按 L1/L2/L3 报菜名），以及这种设计对界面定制和渲染开销的影响。
 2. 它在渲染能力与后端扩展性（从 MCU 软渲/DMA 到 GPU/WebGL2 `DisplayList` 重放及按需视觉扩展）、内存控制和 Agent-native 工作流上真正带来了什么价值，又把哪些取舍和集成工作留给了应用侧。
 3. 什么项目值得用，什么情况直接劝退。
 
@@ -66,19 +66,15 @@
 不复述框架介绍，不输出完整迁移代码，不修改项目文件。具体 API 按需查阅，不强行推荐，不猜测 API 或性能数据。
 ```
 
-### 安装 Agent Skill，进入工程实践
+### 安装 Agent Skill
 
-安装项目内置的 [`mooncake-ui`](skills/mooncake-ui/SKILL.md) 技能包，为编码 Agent 提供面向 MooncakeUI 的完整工程工作流，覆盖硬件约束与内存预算分析、架构选层、视觉与动效实现、API 准确调用、模拟器验证及性能调优。
+[`mooncake-ui`](skills/mooncake-ui/SKILL.md) 涵盖 API 用法、硬件与内存预算、仿真验证和性能分析，可搭配 [impeccable](https://github.com/pbakaus/impeccable) 等设计技能使用。
 
 ```sh
 npx skills add Forairaaaaa/mooncake-ui --skill mooncake-ui
 ```
 
-让 Agent 不仅能够生成 UI 代码，还能在明确的工程约束下完成设计、实现、验证与迭代。
-
 ## 核心特性
-
-以高效 2D 合成为基础，提供灵活的视觉与动效定制能力，结合 Agent-native 工作流与模拟器验证闭环，满足嵌入式界面的个性化设计与开发需求。
 
 * **高效 2D 合成渲染引擎（`mcui::render`）**：支持 O(N) 自动脏区 Diff、O(1) Ping-Pong 显示列表交换，提供整帧刷新、窄脏区 DMA 暂存及异步双条带调度机制。内置 SDF 抗锯齿、多行文本排版、九宫格与 `Alpha8` 蒙版，渲染热路径零隐式堆分配。
 * **按需集成的渲染扩展**：提供矢量路径、2.5D 透视网格贴图（`BlitMesh` / `BlitQuad`）、声明式圆角背景模糊（`BackdropBlur`）、模糊与阴影滤镜、运行时 TTF 字体渲染（支持懒校验与单字形降级跳过），以及 QOI / PNG / JPEG / GIF 图像解码。所有扩展默认关闭，仅在显式启用后编入产物，按需控制资源开销。

@@ -2,9 +2,9 @@ English | [中文](README.zh-CN.md)
 
 # MooncakeUI
 
-An Agent-native C++20 graphics engine and UI development toolkit for embedded devices.
+**Game-engine creative freedom for embedded UI, with full control over every pixel, byte, and frame.**
 
-Designed to work with AI agents: it gives them as much freedom over UI and motion as possible while staying lightweight and fast, and pairs well with UI/UX design skills such as [impeccable](https://github.com/pbakaus/impeccable).
+MooncakeUI is an Agent-native C++20 graphics engine and UI toolkit for embedded devices. Built around a lightweight 2D compositor with opt-in interaction and widget layers, it leaves how the interface looks, moves, and feels up to your application—while keeping memory layout, rendering paths, and display updates directly tunable for your hardware.
 
 <p align="center">
   <a href="https://forairaaaaa.github.io/mooncake-ui/">
@@ -24,7 +24,7 @@ Designed to work with AI agents: it gives them as much freedom over UI and motio
 
 ## Agent-native Development Experience
 
-From architecture comprehension and technical evaluation to UI implementation and simulation, MooncakeUI ships agent-oriented documentation and engineering skills so AI agents understand the library accurately and participate in the full embedded UI workflow.
+AI agents can consult the [architecture guide](docs/ARCHITECTURE.md), [API reference](docs/api/index.md), and bundled [`mooncake-ui` skill](skills/mooncake-ui/SKILL.md) to evaluate MooncakeUI and implement interfaces directly, then check visual output, dirty regions, and rendering workload using screenshots, overlays, and per-frame stats from the headless simulator.
 
 ### Quick Overview
 
@@ -39,7 +39,7 @@ Read these three MooncakeUI documents (no need to crawl the rest of the repo):
 
 Explain MooncakeUI in plain language in 3 short paragraphs (under 250 words):
 
-1. What it actually is, why it is designed this way (high UI freedom for agent-driven work while staying lightweight and fast), and how its three layers fit together — focus on how a real product mixes them instead of reciting L1/L2/L3 like a spec sheet.
+1. What is MooncakeUI, and why does it separate rendering, interaction, and widgets into three layers? Use a concrete scenario to explain how the layers combine—instead of reciting L1/L2/L3 like a spec sheet—and what that means for UI customization and rendering costs.
 2. What it gives you in rendering capability and backend scalability (from CPU/DMA MCUs to GPU/WebGL2 `DisplayList` replay and opt-in visual extensions), memory control, and the Agent-native workflow — and what trade-offs or integration work stay on your side.
 3. When it is worth adopting and when you should skip it.
 
@@ -66,19 +66,15 @@ Tell me in plain language whether MooncakeUI is worth using here, in 3 short par
 Skip any library recap, do not output migration code, and do not modify project files. Only look up specific API docs if needed, and do not guess APIs or performance numbers.
 ```
 
-### Install the Agent Skill for Production Workflows
+### Install the Agent Skill
 
-Install the bundled [`mooncake-ui`](skills/mooncake-ui/SKILL.md) skill to equip coding agents with MooncakeUI's end-to-end engineering workflow — hardware and memory budgeting, layer selection, visual and motion implementation, exact API usage, simulator verification, and performance tuning.
+The [`mooncake-ui`](skills/mooncake-ui/SKILL.md) skill covers API usage, hardware and memory budgets, simulation, and profiling. It can be used alongside design skills such as [impeccable](https://github.com/pbakaus/impeccable).
 
 ```sh
 npx skills add Forairaaaaa/mooncake-ui --skill mooncake-ui
 ```
 
-This lets agents move beyond code generation to design, implement, verify, and iterate under explicit engineering constraints.
-
 ## Highlights
-
-Built on fast 2D compositing with flexible visual and motion customization, pairing an Agent-native workflow with a closed-loop simulator for bespoke embedded UI design and development.
 
 * **Fast 2D compositing engine (`mcui::render`)**: Supports O(N) automatic dirty-rect diffing, O(1) Ping-Pong display-list swapping, and full-frame, narrow-rect DMA staging, and async dual-strip scheduling. Includes SDF anti-aliasing, multiline text layout, nine-slice scaling, and `Alpha8` masking with zero implicit heap allocation on hot paths.
 * **Opt-in rendering extensions**: Provides vector paths, 2.5D perspective mesh blitting (`BlitMesh` / `BlitQuad`), declarative rounded `BackdropBlur`, blur and shadow filters, runtime TTF rendering (with lazy validation and per-glyph overflow skip), and QOI / PNG / JPEG / GIF decoding. All extensions default to `OFF` and compile in only when enabled to keep resource usage controlled.
